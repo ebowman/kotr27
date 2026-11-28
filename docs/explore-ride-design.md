@@ -1,5 +1,320 @@
 # Explore the ride — experience contract v1
 
+## Qualified candidate handoff — 2026-11-28, kotr27-qy7.4
+
+**Ready for fresh independent review, not independent PASS or publication.**
+The parent retained the literal half-viewport criterion and authorized the
+bounded compact-layout correction. The initial blocked handoff below remains
+historical; its geometry blocker and previously unreachable integration steps
+are now resolved. Root, branch, HEAD and already-owned assignment remain as
+recorded below. No task/Git/publication writes were performed.
+
+### Final artifact and bounded changes
+
+`Q=/tmp/kotr27-qy7-4-qualification.2ndh7k`; use **`$Q/candidate-release`**,
+not any earlier candidate directory.
+
+- Release: **`380a0c830538e53610ea1442c301ba17c1d69123e75b48ea4c3c672ea3c6a488`**
+- Full sorted-tree SHA-256:
+  `9e0bda11a1c16cea529056c33e3f1e6cf6719b0453cf8dc23ff763666172a5da`
+- `node tools/build-release.mjs "$Q/candidate-release"` and
+  `node tools/build-release.mjs "$Q/release-rebuild"` produced **76 identical
+  files / 73 manifest resources**. Compared sorted inventories and every byte;
+  tree digest hashes each relative `path + NUL + bytes + NUL`.
+
+The camera utilities now share a compact row, with a reserved Return slot that
+does not move the seven persistent viewpoint/zoom targets. Cadence/gear are a
+fourth telemetry reading; phone gearing and effort share a row. Actual label
+widths fit without reducing text size. Removed unnecessary phone credit margin
+and the now-empty private-replay gearing container's 12px padding. Private
+cadence remains visible; simulated gear/effort controls remain unavailable as
+before. No physics, provider, terrain-proof or route-data changes.
+
+Clear-road checks now subtract the lowest of header, camera strip and status,
+not camera controls counted as road. **No half-height threshold was lowered.**
+These existing checks explicitly collapse Profile before measuring. Default
+Profile remains visible and **96px** high; it meets the separate useful-road
+criterion, not a claim of half-height road while open.
+
+| Rendered condition | Desktop 1440×900 | Phone 375×812 |
+|---|---:|---:|
+| Root-live, Profile collapsed | 476.16px | 416.83px |
+| Integrated, collapsed with baseline HUD | 459.92px | 407.75px |
+| Default visible 96px Profile, compact journey | 376.16px | 316.83px |
+
+### Actual final validation and rendered evidence
+
+All commands below use `node --test --test-reporter=tap`. For final browser
+commands, `KOTR_INTEGRATION_BUILD="$Q/candidate-release"`; evidence directories
+were `$Q/root-final` and `$Q/integrated-final-ready`. Relive checks emit TAP
+evidence but do not save screenshots through the evidence-directory variable.
+
+| Exact command / selection | Actual result |
+|---|---|
+| `node --test --test-reporter=tap --test-name-pattern='built Relive scrub\|built Relive (1440\|375):' tests/ride-relive-browser.mjs` | **4 passed**, 33.32s. Both source-time scrub and layout/private checks, zero external requests; recorded cadence retained. |
+| `node --test --test-reporter=tap --test-name-pattern='built root live Chrome\|built camera layout' tests/rider-home.mjs` | **2 passed**, 76.61s. Root-live covers both sizes, native pan/Return, route changes and Back. Seven targets stable with wrapped notices and visible Return at both sizes and 100%/200% text. |
+| `node --test --test-reporter=tap tests/explore-integration.mjs` | **3 passed**, 119.91s after the readiness-fixture correction below. Both complete journeys reached private import, recorded replay and public return; zero private provider inputs and zero queued public requests in these runs. |
+| `node --test --test-reporter=tap --test-name-pattern='release/offline graph\|real pack has seven\|closed publication graph' tests/release.mjs tests/route-pack.mjs` | **3 passed**, 6.82s; unchanged route bytes, pinned resources and closed publication graph. |
+
+The immediately preceding compact-v5 package also passed **11 native checks**
+in 303.05s, with
+`KOTR_INTEGRATION_BUILD="$Q/candidate-compact-v5"`
+and `RIDE_EXPLORER_EVIDENCE_DIR="$Q/native-v5"`:
+`node --test --test-reporter=tap --test-name-pattern='built camera layout|built compact cockpit|built five viewpoints|built transactional scrub|built 375px enlarged|built root live Chrome|built baseline:|built sections:' tests/rider-home.mjs`.
+This covered five-view journeys, native mouse/touch/key scrubbing, prior-play
+restoration, 200% text, mechanics, baseline/2D return and seven identities.
+Final runtime differs from that package only in hiding the empty Relive gear
+container; the directly affected Relive checks and full integration/root
+journeys were rerun above. The earlier **111 model/package**, three controlled
+14-second delays, offline and legacy/missing-data results below remain evidence
+for unchanged areas, not falsely reported as rerun on this final hash.
+
+Final 30-second integrated motion runs each produced **1,800 poses**, p95
+19.0/18.8ms, with zero ≥200ms holds, hidden-map samples, model mismatches or
+status churn. Both Asolo manual pan/Return journeys passed. Root-live recorded
+720 poses per 12-second interval. These are bounded observations, not a
+long-duration or physical-phone performance certification.
+
+Final rendered inspection at **1440×1000** used
+`node "$Q/journey.mjs" candidate-release` and native screenshot-visible controls:
+Fly, drag to the Grappa climb, five views, zoom while playing, pause, harder
+gear, collapse Profile and Routes. Screenshots
+`qualified-1440x1000-{entry,fly,rider,chase,aerial,side,cinematic,mechanics,collapsed,returned}.png`
+show stable controls, visible default profile, 165W / 41rpm / 34×24 after the
+gear change, and the actual returned route page. The final Cinematic frame
+honestly says terrain detail unverified; it is not claimed as near-road proof.
+No horizontal overflow was observed.
+
+Also opened and inspected final
+`integrated-final-ready/integrated-{1440,375}-grappa-ghost.png` and
+`integrated-final-ready/integrated-375-private-actual.png`, plus
+`native-v5/compact-{1440,375}-text200-controls.png`.
+Public phone controls/status remain readable with genuine clear road. At 200%
+text, scrolling retains access rather than forcing everything onscreen.
+Advisory polish: enlarged desktop “Steady” and phone private cadence provenance
+wrap awkwardly, but values, provenance and controls remain visible/readable.
+No new panel or broader product change was pursued.
+
+### Failed corrections retained as history, not relabelled green
+
+- Compact v1/v2 improved desktop but phone remained **393.75px < 406px**.
+  Strengthened Return/200% coverage exposed another **2.45px** target movement.
+  Measured actual label widths and removed an inline-button baseline strut by
+  using a flex Return slot, rather than weakening target comparisons.
+- v3 root-live passed, but Coasting provenance wrapped and failed compact
+  geometry. v4 fixed that width; full desktop integration passed, while phone
+  with pinned HUD remained **399.75px < 406px**.
+- v5 removed unnecessary 8px credit spacing: full integration **3 passed**
+  (134.55s) and native selection **11 passed**. Follow-up Relive was **3 passed /
+  1 failed**, phone `309.953125 + 96 < 406`; removing the empty gearing padding
+  restored the existing criterion. Final Relive is **4 passed** above.
+- First final-hash integration was **2 passed / 1 failed**: desktop observer
+  setup ran before terrain markup existed. The fixture used
+  `!document.getElementById('fly')?.disabled`, which accepts absent markup
+  (`!undefined`). Changed it to `?.disabled===false`, requiring an actual
+  enabled Fly before setup. No added sleep, timeout inflation or automatic
+  assertion retry. The subsequent complete run passed both sizes.
+
+All runners exited naturally, with unchanged 60s bootstrap / 15s command
+deadlines. Corrections used concrete changed hypotheses and measurable checks;
+no unchanged-finding retry loop was used. Historical unexplained phone SDK
+failure below remains uncertainty, not silently classified as unrelated.
+
+### Parent handoff
+
+Same seven owned paths listed below; no discovered beads or new planning file.
+`node --check prototypes/rider-first/app.mjs`, both changed test files, and
+`git diff --check` passed. Final comparison against `correction-baseline.json`
+found exactly those seven changed paths, all other **281** fingerprints and
+the exact index/HEAD preserved. An initial comparison to the older baseline
+also flagged `.beads/issues.jsonl`: reconciled against the parent's intervening
+disposition handoff, its current bytes exactly match the correction baseline.
+No child Beads write occurred. Final read verification remained
+`kotr27-qy7.4 / in_progress / Eric Bowman`.
+Candidate and evidence remain available; owned helper/browser exited normally
+with zero reported exceptions. Existing preview/user browsers were preserved.
+Fresh independent reviewer must repeat black-box packaged desktop/phone
+journeys **before source inspection**, then assess the diff and child/root
+prepublication criteria. Independent PASS, commit/closure and publication are
+still parent responsibilities.
+
+Public smoke after approved publication: compare live manifest and every
+resource hash; cold/warm desktop and phone Grappa/Asolo/D1; Fly, five views,
+moving zoom, bidirectional scrub/play restoration, power/cadence/gear and Back;
+delayed-data recovery plus private/offline behavior. Record live URL/hash and
+actual outcomes before root closure. This handoff makes no live-site claim.
+
+## Initial blocked qualification — 2026-11-28, kotr27-qy7.4 (historical)
+
+**BLOCKED, not a publication PASS.** Owned assignment read-verified as
+`in_progress / Eric Bowman`, physical root
+`/Users/eric.bowman/Projects/src/kotr27`, branch `epic/kotr27-qy7`,
+HEAD `012cc565439b3036c27b5a71ddd5dcb540ce6e00`. No claim, Beads write,
+stage, commit, close, merge, push or deployment by this child. Earlier sections
+are historical evidence, not claims that this candidate has independent review.
+
+### Candidate and exact byte identity
+
+Owned evidence directory `Q=/tmp/kotr27-qy7-4-qualification.2ndh7k`.
+
+- Initial, pre-correction artifact: `$Q/candidate`, release
+  `9ebecc1746c27ae497640eca8dd369a81843e95bea5cdc79069c6e682e24d99f`.
+- Handoff candidate: `$Q/candidate-final`, release
+  **`eb577601348950cd591e2ea93121697e416d0f79d48cd337667f7de3363e40af`**.
+- Independent second build: `$Q/rebuild`; all **76 files byte-identical**,
+  including HTML, worker and manifest, with 73 manifest resources. Full tree
+  SHA-256 `c3fd00f4097742f9f771f6ab138a3c14d1015ca2b74d14854424a1d70f849d21`
+  uses sorted relative paths, each hashed as `path + NUL + bytes + NUL`.
+  This is a local candidate, **not the live Pages artifact**.
+
+Commands: `node tools/build-release.mjs "$Q/candidate"`, then after the
+layout correction `node tools/build-release.mjs "$Q/candidate-final"` and
+`node tools/build-release.mjs "$Q/rebuild"`. A Node `readdir/readFile`
+comparison asserted identical sorted inventories and every file's bytes;
+the release IDs above came from the built `offline-release.json`.
+
+### First-person rendered journeys and bounded correction
+
+Before player selector/source inspection, the initial exact package was
+explored through screenshot-visible controls using native CDP mouse/touch/key
+input, in a fresh isolated Chrome profile. Desktop **1440×1000** and touch
+**375×812** both reached Grappa, Asolo and D1 Vicentine Hills, entered Fly and
+returned to Routes. Initial route loading briefly disabled Fly; an early
+Asolo click landed before loading completed, so the subsequent actual Fly
+journey was recorded separately, not counted from that missed click.
+
+The visible profile made finding the mountain easy without Details. Desktop
+all-five comparisons, zoom while playing, forward/backward dragging, immediate
+grade/cadence feedback and release-to-resume worked. Gear/effort controls showed
+34×24 / 49 rpm / 198 W on the phone climb after a harder gear/Hard selection.
+Birds-eye supplied orientation; Chase looked along the climb; Side exposed its
+flank; Cinematic changed the oblique bearing without fast spinning. At the flat
+start the oblique views were less obviously different than on the climb.
+Rider sometimes remained honestly disclosed elevated/unverified framing while
+data arrived, not an always-near-road promise.
+
+**Concrete disruption found:** on the phone the longer Rider/terrain notice
+moved camera/zoom targets about **40.16 px**. Two intended camera taps at the
+previous position missed; screenshots retain those misses rather than falsely
+counting their filenames as successful selections. Retargeting worked.
+
+The scoped correction places the camera strip before the variable-height
+status in both entries, moves the existing clear-road margin after the status,
+and positions the SDK compass below both panels. No text is hidden, no extra
+panel, physics, renderer proof or provider behavior changed. The new
+`built camera layout` test failed on the original layout at 375px/100%, then
+passed at both widths and 100%/200% text. It is an explicit DOM-layout negative
+control, not invented terrain proof. Native final-package journeys separately
+exercise enabled buttons.
+
+Final mixed repeats (`node "$Q/mixed.mjs" http://127.0.0.1:64331`, helper retained
+for evidence, **server now stopped**) used 30 preset selections with moving
+zoom, 36 bidirectional drags, paused/playing restoration and native keyboard
+seeks. Six active observation windows totalled **90.3 s / 5,431 RAF samples**:
+zero hidden-map/disabled-camera samples; camera-button y was constant at
+119px desktop / 84.5px phone despite changing notices. Desktop repeated Grappa,
+Asolo, Asolo (the attempted native third-route selection did not change it;
+not falsely counted as D1). Phone repeated Grappa, Asolo, D1. The earlier
+black-box desktop D1 and final focused high-DPI D1 journeys provide separate
+D1 coverage. Both actual play restoration assertions passed throughout.
+This is bounded mixed-use evidence, not a long-duration performance guarantee.
+
+Opened and inspected screenshots include initial
+`desktop-{entry,first-fly,rider,chase,birds-eye,side,cinematic,scrub-preview,scrub-released}.png`,
+phone equivalents, Asolo/D1 entry/Fly captures, final
+`final-375-{rider,chase,aerial,side,cinematic}.png`,
+`final-1440-cinematic.png`, and
+`focused/scrub-375-text200-{road,controls}.png`.
+The 200% views retain readable controls with vertical scrolling, not simultaneous
+visibility of everything. A rapid distant Rider scrub captured temporarily
+blank/pale imagery with a truthful loading notice; subsequent views recovered
+imagery without map/2D toggling. The misleadingly named
+`final-phone-rider-recovered.png` actually shows **elevated/unverified** D1
+framing after five seconds, not proof of recovered near-road terrain.
+The controlled delayed cases below establish automatic verified recovery.
+
+### Actual checks (all Node browser checks used TAP and natural runner exits)
+
+For artifact-aware commands below:
+`KOTR_INTEGRATION_BUILD="$Q/candidate-final"` and
+`RIDE_EXPLORER_EVIDENCE_DIR="$Q/focused"` (or the named `delays`, `private`,
+`integrated` evidence subdirectory) were supplied in the command environment.
+No deadline inflation, retries to obtain green, force-exit flag or altered
+safety/privacy assertion was used. Shared 60s bootstrap / 15s ordinary CDP
+limits remain unchanged.
+
+| Exact command / selection | Actual result |
+|---|---|
+| `node --test --test-reporter=tap --test-name-pattern='built camera layout' tests/rider-home.mjs` | Red before fix: 1 failed, 40.16px target movement. Green after fix: 1 passed, 0 failed. |
+| `node --test --test-reporter=tap tests/ride-simulation.mjs tests/recorded-replay.mjs tests/ride-comparison.mjs tests/ride-insights.mjs tests/route-flyover.mjs tests/ride-clock.mjs tests/route-playback.mjs tests/release.mjs tests/route-pack.mjs` | **111 passed**, 144.69s; accounting, physics, safe camera geometry, source clocks, packaging allowlist/closure, all route bytes and release invalidation. |
+| `node --test --test-reporter=tap --test-name-pattern='built camera layout\|built five viewpoints\|built transactional scrub\|built compact cockpit\|built 375px enlarged\|built root live Chrome\|built D1 Long\|built moving camera' tests/rider-home.mjs` | **10 passed, 1 failed**, 188.41s. Both five-preset, both transactional scrub, both compact cockpit, enlarged text, moving native wheel/pinch/key and high-DPI checks passed. Root live failed the spatial assertion described below. Maximum actual depth allocation 3,999,930 pixels under the unchanged 4m ceiling. Both scrub SDK loads returned HTTP 200; 38/69 render samples retained scene and controls. |
+| `RIDER_ENTRY_CASE=metadata:14000 node --test --test-reporter=tap --test-name-pattern='built Rider entry ordering' tests/rider-home.mjs`, then `tile:14000`, `satellite:14000` | **All 3 cases passed** (6 TAP tests including parent groups); 85/84/91 samples, zero hidden/disabled/falsely-current samples; each recovered verified proof without reentry. |
+| `node --test --test-reporter=tap --test-name-pattern='built Relive scrub\|built public terrain → private → public' tests/ride-relive-browser.mjs` | **3 passed**, 40.12s. Native source-time/gap/cancel/endpoint semantics; zero requests after private boundary, zero queued public requests in this run, zero private provider inputs. Synthetic recording only. |
+| `node --test --test-reporter=tap --test-name-pattern='opt-in → truly disconnected\|offline navigation waits\|offline save waits' tests/offline-packs.mjs` | **3 passed**, 94.89s. Fixture builds current release itself; real disconnected reload/profile/export/delete, no private/provider cache; unchanged navigation/atomic-save checks. |
+| `node --test --test-reporter=tap --test-name-pattern='native Chrome packaged controls\|native focus refresh\|native same-preset\|native manual and follow missing DEM' tests/route-flyover-browser.mjs` | **8 passed** including 4 missing-data subcases, 120.17s. Real missing DEM/imagery HTTP failures in manual/follow remain recoverable with honest proof and no storms; ordered legacy focus/reselection cases exited normally. |
+| `node --test --test-reporter=tap tests/explore-integration.mjs` | Initial **1 passed / 2 failed**: obsolete unconditional Profile toggle closed the now-default-visible profile. Corrected fixture explicitly requires visible initial profile and opens Details; second run **1 passed / 2 failed** at the unchanged half-screen assertion, after both 30s motion checks passed. Subsequent integrated private/return steps were **not reached**, not counted as passing. |
+| `KOTR_INTEGRATION_BUILD="$Q/candidate" node --test --test-reporter=tap --test-name-pattern='built root live Chrome' tests/rider-home.mjs` | Pre-correction comparison **failed**, but later at obsolete pitch `20 !== 45`. Desktop old spatial assertion passed (501.55px), despite counting the camera strip as spatial content. Its 12s motion sample had 718 poses, p95 18.8ms. This does **not** baseline away the new spatial failure. |
+| `node --check prototypes/rider-first/app.mjs`; `node --check tests/rider-home.mjs`; `node --check tests/explore-integration.mjs`; `git diff --check` | Passed. |
+
+Two intentionally superseded fixture expectations are corrected: initial
+Profile is visible (qy7.3), and selected Birds-eye remains **20°**, not retired
+45° follow (qy7.2), consistent with the already updated baseline journey.
+Later integrated Profile accesses now open only when hidden. The final pitch
+assertion edits are syntax-checked but blocked from end-to-end execution by the
+earlier spatial assertion; no final full-suite PASS is inferred.
+
+### Remaining acceptance blocker / narrow disposition required
+
+The root-live test and integrated journeys require
+`playerBottom.top - status.bottom >= height / 2`. With status now after the
+camera controls, desktop root-live measured **430.05 / 900px**, below 450px.
+The old metric included the intervening camera strip and was not a truthful
+clear-terrain measurement. Current compact/profile criteria and accepted child
+evidence instead describe a useful viewport with accessible five cameras and
+persistent profile; those focused checks pass. This does not authorize quietly
+changing the older half-screen requirement. **All half-screen assertions are
+left intact; publication remains blocked.**
+
+Parent/reviewer must decide whether to explicitly reconcile those old layout
+assertions with the current compact-profile policy, or retain the literal
+half-screen constraint and authorize a bounded layout correction. Required
+success check: rerun root-live and both integrated journeys, including their
+currently unreached steps, then obtain fresh independent PASS. No blind retry
+can resolve this numeric/policy conflict. No nonprogress recovery attempt was
+spent on it; the ordinary corrective passes made measurable progress, and the
+user's extended recovery authorization is not treated as an old two-pass cap.
+
+The prior child's unexplained one-phone “Map library unavailable” remains
+historical uncertainty, not an unrelated-baseline claim. It did not recur in
+this qualification; this run's observed SDK loads were HTTP 200. No physical
+phone/Safari certification, continuous screenshot video or public deployment
+is claimed.
+
+### Parent/reviewer handoff
+
+Changed paths: `index.html`, `prototypes/rider-first/{index.html,style.css,app.mjs}`,
+`tests/{rider-home.mjs,explore-integration.mjs}`, this document. No new planning
+document or discovered bead; Beads writes were prohibited. Owned helpers and
+candidate artifacts remain in `$Q`; both helper servers/browsers exited cleanly.
+User preview `127.0.0.1:4177`, tabs, private files and unrelated installer/
+instruction changes were not touched. Initial 288 visible-file fingerprints
+and exact index were recorded in `$Q/baseline.json` for preservation checking.
+Final comparison found exactly these seven changed paths, all other **281**
+fingerprints unchanged, exact index and HEAD unchanged. Final read verification
+still reports `kotr27-qy7.4 / in_progress / Eric Bowman`.
+
+Fresh independent reviewer must start with black-box packaged desktop/phone
+journeys **before source inspection**, then inspect these seven paths, the
+remaining blocker and child/root prepublication criteria. No commit/closure
+until independent PASS.
+
+Minimal public smoke after parent publication: verify live manifest release
+and every served resource hash against the approved candidate; check ordinary
+cold/warm Pages entry on desktop and phone; Grappa/Asolo/D1 Fly, all five views,
+moving zoom, bidirectional scrub and paused/playing restoration, mechanics and
+Back; verify delayed-data recovery and local private/offline behavior. Parent
+records public URL/hash and desktop/phone outcomes before closing the root.
+
 ## Persistent transactional profile — 2026-11-28, kotr27-qy7.3
 
 Implementation candidate **ready for independent review**, uncommitted on

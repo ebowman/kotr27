@@ -1135,6 +1135,37 @@ async function screenshot(b,name) {
   await writeFile(join(dir,name+'.png'),Buffer.from(data,'base64'));
 }
 
+test('built camera layout: changing terrain notices never moves viewpoint or zoom targets',async t=>{
+  const f=await fixture(t),b=await f.chrome();
+  await b.cmd('Page.enable');
+  await b.cmd('Page.navigate',{url:f.base});await ready(b);
+  // Layout-only negative control: no provider entry or fabricated terrain proof.
+  // Natural native journeys separately exercise enabled controls and recovery.
+  await b.js(`document.getElementById('player').hidden=false`);
+  for(const [width,height] of [[1440,1000],[375,812]]) {
+    await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+    for(const text of ['100%','200%']) {
+      const layout=await b.js(`(()=>{
+        document.documentElement.style.fontSize=${JSON.stringify(text)};
+        const status=document.getElementById('terrain-status'),notice=document.getElementById('ride-notice');
+        const targets=()=>[...document.querySelectorAll('.camera-distance button')]
+          .filter(el=>el.id!=='return-rider')
+          .map(el=>({id:el.id,rect:el.getBoundingClientRect().toJSON()}));
+        document.getElementById('return-rider').hidden=true;
+        status.textContent='Approximate terrain';notice.textContent='Paused';
+        const before=targets();
+        status.textContent='Rider · elevated framing while terrain loads; near-road view unverified.';
+        notice.textContent='Preview · release for new segment; Esc cancels';
+        document.getElementById('return-rider').hidden=false;
+        return {before,after:targets(),overflow:document.getElementById('player').scrollWidth>innerWidth};
+      })()`);
+      assert.deepEqual(layout.after,layout.before,`${width}px / ${text}: status wrapping must not move camera targets`);
+      assert.equal(layout.overflow,false);
+    }
+  }
+  assert.deepEqual(b.exceptions,[]);
+});
+
 for(const [width,height] of [[1440,900],[375,812]])
 test(`built five viewpoints ${width}: native presets, moving zoom, transition replacement and state isolation`,async t=>{
   const f=await fixture(t),b=await f.chrome();
@@ -1306,7 +1337,7 @@ test(`built compact cockpit ${width}: native paused controls, road/profile, disc
   })`);
   const space=()=>b.js(`(()=>{
     const rect=s=>document.querySelector(s).getBoundingClientRect().toJSON();
-    return {camera:rect('.camera-distance'),bottom:rect('.player-bottom'),cockpit:rect('#cockpit'),
+    return {camera:rect('.camera-distance'),status:rect('.player-status'),bottom:rect('.player-bottom'),cockpit:rect('#cockpit'),
       profile:rect('#profile-panel'),player:rect('#player'),scroll:document.getElementById('player').scrollWidth,
       top:document.getElementById('player').scrollTop};
   })()`);
@@ -1317,7 +1348,7 @@ test(`built compact cockpit ${width}: native paused controls, road/profile, disc
   await screenshot(b,`compact-${width}-closed`);
   t.diagnostic(JSON.stringify(await b.js(`[...document.querySelectorAll('.telemetry,#road-card,.ride-actions,.gears,.efforts,.playbar,.player-status')]
     .map(e=>({el:e.className||e.id,text:e.textContent,rect:e.getBoundingClientRect().toJSON()}))`)));
-  assert.ok(layout.bottom.top-layout.camera.bottom>=height*.3,JSON.stringify(layout));
+  assert.ok(layout.bottom.top-Math.max(layout.camera.bottom,layout.status.bottom)>=height*.3,JSON.stringify(layout));
   assert.equal(layout.top,0);assert.equal(layout.scroll,width);
   await screenshot(b,`compact-${width}-closed`);
   assert.equal(await b.js(`document.getElementById('profile-panel').hidden`),false);
@@ -1328,7 +1359,7 @@ test(`built compact cockpit ${width}: native paused controls, road/profile, disc
   layout=await space();
   assert.ok(layout.profile.bottom<=layout.cockpit.top,'Profile never overlays the cockpit');
   assert.ok(layout.profile.height<=100,JSON.stringify(layout));
-  assert.ok(layout.profile.top-layout.camera.bottom>=height*.3,JSON.stringify(layout));
+  assert.ok(layout.profile.top-Math.max(layout.camera.bottom,layout.status.bottom)>=height*.3,JSON.stringify(layout));
   assert.equal(layout.top,0);
   assert.match(await b.js(`document.getElementById('road-current').textContent`),/Climb 22.*km.*m left/);
   assert.match(await b.js(`document.getElementById('road-ahead').textContent`),/Next 1.0 km.*%/);
@@ -2185,7 +2216,8 @@ test(`built transactional scrub ${width}: trusted continuous capture, cancel, ac
   await tap('#view-side');await tap('#zoom-nearer');await currentTerrain(b);
   await screenshot(b,`scrub-${width}-initial`);
   const layout=await b.js(`({
-    road:document.querySelector('.player-bottom').getBoundingClientRect().top-document.querySelector('.camera-distance').getBoundingClientRect().bottom,
+    road:document.querySelector('.player-bottom').getBoundingClientRect().top-
+      Math.max(...['.player-header','.camera-distance','.player-status'].map(s=>document.querySelector(s).getBoundingClientRect().bottom)),
     profile:document.getElementById('profile-panel').getBoundingClientRect().height,
     scroll:document.getElementById('player').scrollTop,width:document.getElementById('player').scrollWidth
   })`);
@@ -2368,7 +2400,8 @@ test('built root live Chrome: Grappa play, off-rider manual pan/zoom/return, rou
     await screenshot(b,`sections-${width}-main-climb-terrain-closed`);
     const sectionLayout=await b.js(`(()=>{
       const marker=document.querySelector('#terrain .route-rider').getBoundingClientRect();
-      const top=document.querySelector('.player-status').getBoundingClientRect().bottom;
+      const top=Math.max(...['.player-header','.camera-distance','.player-status']
+        .map(s=>document.querySelector(s).getBoundingClientRect().bottom));
       const bottom=document.querySelector('.player-bottom').getBoundingClientRect().top;
       return {top,bottom,marker:marker.toJSON(),spatial:bottom-top};
     })()`);
@@ -2406,7 +2439,7 @@ test('built root live Chrome: Grappa play, off-rider manual pan/zoom/return, rou
     assert.equal(motion.hidden,0);assert.equal(motion.mismatch,0);
     assert.ok(motion.renders.at(-1).center.some((n,i)=>n!==motion.renders[0].center[i]));
     const spatial=await b.js(`document.querySelector('.player-bottom').getBoundingClientRect().top-
-      document.querySelector('.player-status').getBoundingClientRect().bottom`);
+      Math.max(...['.player-header','.camera-distance','.player-status'].map(s=>document.querySelector(s).getBoundingClientRect().bottom))`);
     assert.ok(spatial>=height/2,`Live terrain spatial height ${spatial}/${height}`);
     await screenshot(b,`cockpit-${width}-grappa-climb-terrain`);
     t.diagnostic(JSON.stringify({width,height,spatial,modelRate:16,climbMotion:{
@@ -2456,7 +2489,8 @@ test('built root live Chrome: Grappa play, off-rider manual pan/zoom/return, rou
     assert.ok(await b.js(`observedTerrain.getSource('route')._data.geometry.coordinates.every(p=>observedTerrain.getBounds().contains(p))`));
     await select(b,'camera','follow');await terrainReady();
     assert.equal((await state()).distance,manual.distance);
-    assert.equal(await b.js(`observedTerrain.getPitch()`),45);
+    assert.equal(await b.js(`observedTerrain.getPitch()`),20,
+      'Return preserves the shared Birds-eye preset, not the retired 45-degree follow');
     await select(b,'player-route','rwgps-57873112');await ready(b);await terrainReady();
     assert.equal(await b.js(`maps.length===2 && maps[0]._removed`),true);
     await click(b,'profile-toggle');await click(b,'main-climb');await terrainReady();

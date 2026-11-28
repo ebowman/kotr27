@@ -126,7 +126,9 @@ for (const [width,height] of [[1440,900],[375,812]]) {
         }});
       }});`});
     await b.cmd('Page.navigate',{url:base});
-    await until(()=>b.js(`!document.getElementById('fly')?.disabled`));
+    // Missing markup is not readiness: !undefined could install the terrain
+    // observer in the previous/unfinished document immediately after navigate.
+    await until(()=>b.js(`document.getElementById('fly')?.disabled===false`));
     const external=()=>network.filter(r=>/^https?:/.test(r.url)&&!r.url.startsWith(base));
     assert.equal(external().length,0,'No external request before explicit provider entry');
     const pointer=async(selector,scroll=false,fraction=.5)=>{
@@ -258,7 +260,9 @@ for (const [width,height] of [[1440,900],[375,812]]) {
     const normal=await state();
     assert.deepEqual([normal.seconds,normal.distance,normal.power],[initial.seconds,initial.distance,initial.power]);
     await select('playback-rate','4');await select('playback-rate','16');
-    await pointer('#profile-toggle');await pointer('#profile-details-toggle');await pointer('#main-climb',true);
+    assert.equal(await b.js(`document.getElementById('profile-panel').hidden`),false,
+      'The integrated player starts with its compact profile visible');
+    await pointer('#profile-details-toggle');await pointer('#main-climb',true);
     await pointer('#pin-baseline',true);await pointer('#profile-close',true);
     assert.equal((await terrainReady()).proof.mode,'follow','Main-climb seek already follows the rider');
     assert.equal(Number((await state()).distance),10750);
@@ -298,8 +302,8 @@ for (const [width,height] of [[1440,900],[375,812]]) {
     assert.ok(Number(hard.comparison.distanceDelta)>2&&Number(hard.comparison.arrivalDelta)<0&&Number(hard.comparison.workDelta)>0);
     await screenshot('grappa-ghost');
     const spatial=await b.js(`document.querySelector('.player-bottom').getBoundingClientRect().top-
-      document.querySelector('.player-status').getBoundingClientRect().bottom`);
-    assert.ok(spatial>=height/2);
+      Math.max(...['.player-header','.camera-distance','.player-status'].map(s=>document.querySelector(s).getBoundingClientRect().bottom))`);
+    assert.ok(spatial>=height/2,JSON.stringify({width,height,spatial}));
     await pointer('#gear-easier');await pointer('#play');
     await until(async()=>(await state()).cadence!==hard.cadence);await pointer('#play');
     assert.equal((await state()).speed,hard.speed);
@@ -313,7 +317,9 @@ for (const [width,height] of [[1440,900],[375,812]]) {
     await pointer('[data-effort="0.75"]');
     await until(async()=>Number((await state()).distance)>Number(stalled.distance));await pointer('#play');
     // Real pointer profile seek, then a late climbing/switchback segment.
-    await pointer('#profile-toggle');await pointer('#player-profile',true);
+    if(await b.js(`document.getElementById('profile-panel').hidden`))await pointer('#profile-toggle');
+    await pointer('#player-profile',true);
+    if(await b.js(`document.getElementById('profile-details').hidden`))await pointer('#profile-details-toggle',true);
     await key('ArrowRight','ArrowRight',39);
     assert.equal((await state()).playing,false);
     await screenshot('grappa-profile');
@@ -321,13 +327,14 @@ for (const [width,height] of [[1440,900],[375,812]]) {
     assert.ok(Number((await state()).distance)>16000&&Number((await state()).distance)<19000);
     await pointer('#profile-close',true);
     assert.equal((await terrainReady()).proof.mode,'follow','Profile seek already returns to Follow');
-    assert.equal(await b.js('map.getPitch()'),45);
+    assert.equal(await b.js('map.getPitch()'),20,
+      'Profile seek preserves the shared Birds-eye preset, not the retired 45-degree follow');
     await pointer('#play');await sleep(5000);await pointer('#play');await terrainReady();
     await screenshot('grappa-switchbacks');
     // Asolo must retain manual pan/scroll and paused Return, not reuse Grappa.
     await select('player-route','rwgps-57873112');
     await until(()=>b.js(`!document.getElementById('fly').disabled`));await terrainReady();
-    await pointer('#profile-toggle');
+    if(await b.js(`document.getElementById('profile-panel').hidden`))await pointer('#profile-toggle');
     if(await b.js(`document.getElementById('profile-details').hidden`))await pointer('#profile-details-toggle');
     await pointer('#main-climb',true);await pointer('#profile-close',true);
     assert.equal((await terrainReady()).proof.mode,'follow','Asolo main-climb seek already follows the rider');

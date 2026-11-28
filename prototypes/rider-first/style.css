@@ -79,8 +79,11 @@ figcaption,.map-footer{display:flex;justify-content:space-between;padding:0 28px
 #terrain:empty{visibility:hidden}
 .camera-distance{position:relative;display:flex;flex-wrap:wrap;gap:0;padding:0 4px;align-self:flex-start;margin:6px 24px 24dvh;flex-shrink:0;max-width:calc(100% - 48px)}
 .camera-distance button{min-width:44px;min-height:44px;padding:6px 8px;font-size:.75rem}
-.camera-label{flex-basis:100%;padding:5px 8px 0;font-size:.625rem;letter-spacing:1px;text-transform:uppercase;color:#bdcbbf}
-.camera-zoom{display:flex;margin-left:auto}
+.camera-tools{display:grid;grid-template-columns:minmax(0,1fr) 5rem 88px;align-items:center;width:16.25rem;max-width:100%}
+.camera-label{padding:0 4px;font-size:.625rem;letter-spacing:1px;text-transform:uppercase;color:#bdcbbf;overflow-wrap:anywhere}
+.camera-return{display:flex;align-items:center;min-height:44px}
+.camera-return #return-rider{width:100%;font-size:.7rem;padding:4px}
+.camera-zoom{display:flex}
 .camera-distance small{grid-column:1/-1;font-size:.625rem;line-height:1.3;padding:0 4px 2px;color:#bdcbbf}
 .camera-distance [aria-pressed=true]{color:#ffe097;background:#dfb76719;box-shadow:inset 0 -2px var(--ochre)}
 .player-header{position:absolute;top:24px;left:28px;right:28px;display:flex;align-items:start;gap:12px;pointer-events:none}
@@ -186,15 +189,25 @@ dialog p{margin:18px 0 24px}
 .player-bottom{position:relative;inset:auto;transform:none;align-self:center;margin: auto 0 12px;flex-shrink:0;width:min(720px,calc(100% - 48px))}
 /* Keep a useful unoccluded road strip even with enlarged text. The player
    scrolls rather than overlapping the primary controls or shrinking text. */
-.camera-distance{margin-bottom:18dvh}
+/* Notices can wrap during tile recovery or scrubbing. Keep them after the
+   camera strip so those updates cannot move a viewpoint/zoom touch target. */
+.camera-distance{margin-bottom:0}
+.player-status{margin-bottom:18dvh}
 #cockpit{padding:8px 12px 0;border-radius:4px 4px 0 0}
-.telemetry{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));text-align:center;gap:8px;font-variant-numeric:tabular-nums}
+.telemetry{display:flex;flex-wrap:wrap;text-align:center;gap:8px;font-variant-numeric:tabular-nums}
+.telemetry>div{flex:1 1 4.5rem;min-width:0}
+/* The power provenance is longer than the other labels. Give it its actual
+   width instead of wasting a second line; enlarged text still wraps in flow. */
+.telemetry>div:nth-child(2){flex-basis:6.25rem}
+.telemetry>div:first-child{flex-basis:5rem}
+.telemetry>div:last-child{flex-basis:4rem}
 .telemetry strong{display:block;font-size:1.55rem;font-weight:550;line-height:1.2;overflow-wrap:anywhere}
+.telemetry .drivetrain-reading strong{font-size:1rem;line-height:1.6}
 .telemetry small{display:block;font-size:.7rem;color:#c7d4ca}
 .ride-context{display:flex;justify-content:space-between;gap:8px;font-size:.7rem;color:#d0dace;margin-top:3px;flex-wrap:wrap}
 #progress{margin:0;font-size:inherit}
 .ride-actions{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:10px}
-.gears{display:grid;grid-template-columns:1fr 1.4fr 1fr;align-items:center;gap:4px;font-size:.75rem}
+.gears{display:flex;align-items:center;gap:0;font-size:.75rem}
 .gears>span{text-align:center}
 .gears>span,.gears button{min-width:0;overflow-wrap:anywhere}
 .gears button{padding:6px;min-width:64px}
@@ -249,23 +262,26 @@ dialog p{margin:18px 0 24px}
 @media(max-width:800px){
   .player-header{margin:8px 12px 0}
   .camera-distance{margin-left:12px;margin-right:12px;max-width:calc(100% - 24px)}
+  .camera-tools{width:100%;flex-basis:100%}
   .player-route{padding:2px 8px}
   .player-route label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
   .player-route select{font-size:.8125rem}
   #back{height:50px;min-width:44px}
-  .player-status{margin:6px 12px 0;max-width:calc(100% - 24px);font-size:.65rem;padding:5px 8px}
+  .player-status{margin:6px 12px 18dvh;max-width:calc(100% - 24px);font-size:.65rem;padding:5px 8px}
   #ride-notice{font-size:.7rem}
   .player-bottom,.online .player-bottom{bottom:auto;width:calc(100% - 24px);margin-bottom:8px}
   .online .player-bottom{margin-bottom:22px}
   #cockpit{padding:2px 8px 0}
-  .ride-actions{display:flex;flex-direction:column;gap:0;align-items:stretch}
+  .telemetry{gap:4px}
+  .ride-actions{display:flex;flex-wrap:wrap;gap:4px;align-items:stretch}
   .telemetry strong{font-size:1.35rem}
   .telemetry small{font-size:.65rem}
   .ride-context{font-size:.65rem}
   #road-card{font-size:.65rem}
   .gears{font-size:.75rem}
   .gears button{padding:4px 8px}
-  .efforts button{font-size:.75rem}
+  .efforts{flex:1;min-width:min(100%,12rem);gap:0}
+  .efforts button{font-size:.75rem;padding:2px}
   .playbar{gap:4px}
   .playbar{padding:2px 6px}
   .playbar .primary{min-width:76px;min-height:44px}
@@ -273,7 +289,7 @@ dialog p{margin:18px 0 24px}
   .playback-rate select{padding:4px 12px 4px 6px;min-width:52px;width:4.5em}
   #profile-toggle,#tools-toggle{font-size:.75rem;padding:6px}
   #tools-panel{width:100%}
-  .player-credit{font-size:.5rem}
+  .player-credit{font-size:.5rem;margin-top:0}
   #comparison-hud{font-size:.65rem}
   #comparison-arrival{display:none} /* Full common-distance basis stays in Profile. */
   .player-bottom:has(#comparison-hud:not([hidden])){margin-bottom:4px}
@@ -298,7 +314,8 @@ dialog p{margin:18px 0 24px}
 #local-files button{display:block;width:100%;margin:6px 0}
 #local-status,#relive-message{color:#ffe097}
 .reliving .efforts,.reliving .gears button,.reliving #ride-gear{display:none}
-.reliving .gears{display:block;text-align:center;padding:6px}
+.reliving .drivetrain-reading small{display:none}
+.reliving .gears{display:none}
 .reliving .ride-actions{display:block}
 .reliving #profile-panel details,.reliving #profile-panel .section-actions:not(:has(#profile-close)),
 .reliving #main-climb,.reliving #comparison-notice,.reliving #comparison-detail,

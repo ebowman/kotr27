@@ -30,7 +30,8 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const credit = document.querySelector('.player-credit');
 function layoutSheets() {
   $('player').style.setProperty('--terrain-controls-top',
-    `${document.querySelector('.camera-distance').getBoundingClientRect().bottom+$('player').scrollTop+8}px`);
+    `${Math.max(document.querySelector('.camera-distance').getBoundingClientRect().bottom,
+      document.querySelector('.player-status').getBoundingClientRect().bottom)+$('player').scrollTop+8}px`);
 }
 const sheetLayout = new ResizeObserver(layoutSheets);
 for (const el of [document.querySelector('.player-header'),document.querySelector('.player-status'),document.querySelector('.camera-distance'),$('player')])
@@ -69,7 +70,7 @@ for (const [view] of rideViews)
 let manual = false;
 const returnRider = document.createElement('button');
 returnRider.id = 'return-rider';returnRider.textContent = 'Return to rider';returnRider.hidden = true;
-$('terrain-status').parentElement.append(returnRider);
+document.querySelector('.camera-return').append(returnRider);
 function followRider() {
   frameRoute('follow');
 }
