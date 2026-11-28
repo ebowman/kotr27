@@ -56,8 +56,8 @@ export function installRideRelive({beforeOpen,open,removed,changed,cancelled,see
   const shelf=element('details',root,'relive-library');
   element('summary',shelf,'relive-library-title','Import / remembered library / remove');
   shelf.append(library.root,$('local-details'));shelf.open=true;
-  let record,replay,clock,plan,match,estimate,comparisonBasis,project;
-  const actual=()=>clock?.getSnapshot().recordedClock;
+  let record,replay,clock,plan,match,estimate,comparisonBasis,project,previewSecond;
+  const actual=()=>previewSecond === undefined ? clock?.getSnapshot().recordedClock : replay.atSecond(previewSecond);
   function clearComparison() {
     plan=match=estimate=comparisonBasis=undefined;basis.value='';
     text('relive-alignment','');text('relive-difference','No comparison applied.');
@@ -77,6 +77,7 @@ export function installRideRelive({beforeOpen,open,removed,changed,cancelled,see
     render();
   };
   function clear() {
+    previewSecond=undefined;
     clock?.pause();clock=record=replay=project=undefined;controls.hidden=true;alternative.hidden=true;
     clearComparison();text('relive-message','');text('relive-source','');text('relive-sample','');
     text('relive-totals','');text('relive-plan','');
@@ -142,7 +143,8 @@ export function installRideRelive({beforeOpen,open,removed,changed,cancelled,see
       known?'Last-known source position only; sensors unavailable':'No position or sensors inferred');
     text('relive-sample',`${sample}. ${exact?'Exact source sample.':known?'Last-known position only, NOT current telemetry.':'Position unknown inside recording gap.'}`);
     text('relive-totals',`Speed-qualified moving ${a.movingSeconds.toFixed(1)} s · paused ${a.pausedSeconds.toFixed(1)} s · unknown ${a.unknownSeconds.toFixed(1)} s. Not a complete device moving-time total.`);
-    text('ride-notice',`${clock.getSnapshot().phase} · recorded ${source}`);
+    text('ride-notice',`${previewSecond !== undefined ? 'Preview · release to seek; Esc cancels' :
+      a.elapsedSeconds === a.durationSeconds ? 'finished' : clock.getSnapshot().phase} · recorded ${source}`);
     text('progress',a.distanceStatus==='unavailable-in-gap'?'Distance unknown':`${(a.distanceM/1000).toFixed(3)} km subtotal`);
     text('position',`${a.elapsedSeconds.toFixed(1)} s source elapsed`);
     text('height',Number.isFinite(known?.elevationM)?`${known.elevationM.toFixed(0)} m raw sample`:'Height unknown');
@@ -153,6 +155,8 @@ export function installRideRelive({beforeOpen,open,removed,changed,cancelled,see
     $('profile-cursor')?.setAttribute('x1',x);$('profile-cursor')?.setAttribute('x2',x);
     $('player-profile').setAttribute('aria-valuenow',String(1000*a.elapsedSeconds/a.durationSeconds));
     $('player-profile').setAttribute('aria-valuetext',`${a.elapsedSeconds.toFixed(1)} recorded seconds; ${source}`);
+    $('player-profile').setAttribute('aria-disabled','false');
+    $('seek').setAttribute('aria-valuetext',`${a.elapsedSeconds.toFixed(1)} recorded seconds; ${source}`);
     const dot=$('outline-rider');dot?.setAttribute('visibility',known?'visible':'hidden');
     if(known&&project){const [x,y]=project(known);dot?.setAttribute('cx',x);dot?.setAttribute('cy',y);}
     Object.assign($('cockpit').dataset,{status:'available',motion:a.interval,seconds:String(a.elapsedSeconds),
@@ -166,5 +170,6 @@ export function installRideRelive({beforeOpen,open,removed,changed,cancelled,see
     }
   }
   return {library,root,load,clear,clearComparison,draw,render,actual,
+    preview(seconds) {previewSecond=seconds;},
     get replay(){return replay;},get clock(){return clock;},get record(){return record;}};
 }

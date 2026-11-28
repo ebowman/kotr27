@@ -98,15 +98,15 @@
       <small id="zoom-help" class="sr-only">Camera requires online terrain</small>
     </div>
     <div class="player-bottom">
-      <section id="profile-panel" class="glass" aria-label="Elevation profile" hidden>
-        <div class="profile-heading"><span>Elevation <output id="height" aria-live="off"></output></span><button id="profile-details-toggle" aria-expanded="false" aria-controls="profile-details">Details</button><button id="profile-close">Close ×</button></div>
+      <section id="profile-panel" class="glass" aria-label="Elevation profile">
+        <div class="profile-heading"><span>Drag elevation <output id="height" aria-live="off"></output></span><button id="profile-details-toggle" aria-expanded="false" aria-controls="profile-details">Details</button><button id="profile-close" aria-label="Collapse elevation profile">−</button></div>
         <svg id="player-profile" viewBox="0 0 640 100" preserveAspectRatio="none" role="slider" tabindex="0" aria-label="Seek on elevation profile" aria-valuemin="0" aria-valuemax="1000" aria-valuenow="0" aria-describedby="profile-help"></svg>
         <div id="profile-details" hidden>
         <label for="seek" class="sr-only">Position along route</label>
         <input id="seek" type="range" min="0" max="1000" value="0">
         <div class="profile-scale"><span>Start</span><output id="position" aria-live="off"></output><span>Finish</span></div>
         <p>Ride elapsed <span id="ride-elapsed">0:00:00</span> · <span id="progress">0.0 km</span></p>
-        <p id="profile-help">Tap the profile to seek paused. Arrow keys: 250 m; Page keys: 1 km; Home / End. Live rides start here with time and work reset. Elevation is from the source track.</p>
+        <p id="profile-help">Drag to preview; release resumes only if previously playing. Escape cancels and restores the original ride. Arrow keys: 250 m; Page keys: 1 km; Home / End. Each committed Experiment seek starts a new segment/trial, resetting time and work and clearing the baseline. Explore shows steady arrival accounting. Elevation is from the source track.</p>
         <div class="section-actions"><button id="main-climb">Try the main climb</button></div>
         <div class="section-actions" role="group" aria-label="Baseline strategy">
           <button id="pin-baseline">Pin baseline</button><button id="repin-baseline" disabled>Repin</button><button id="remove-baseline" disabled>Remove baseline</button>
@@ -157,7 +157,7 @@
       <div class="playbar glass">
         <button id="play" class="primary" aria-label="Play route preview">▶ <span>Play</span></button>
         <label class="playback-rate">Playback<select id="playback-rate" aria-label="Playback rate, not riding speed"><option value="1">1×</option><option value="4">4×</option><option value="16" selected>16×</option><option value="60">60×</option></select></label>
-        <button id="profile-toggle" aria-expanded="false" aria-controls="profile-panel">Profile <span aria-hidden="true">⌃</span></button>
+        <button id="profile-toggle" aria-expanded="true" aria-controls="profile-panel">Profile <span aria-hidden="true">⌃</span></button>
         <button id="tools-toggle" aria-expanded="false" aria-controls="tools-panel" aria-label="Rider setup and player options">Setup</button>
       </div>
       <section id="tools-panel" class="glass" aria-label="Player options" hidden>

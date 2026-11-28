@@ -26,6 +26,50 @@ const run = (model, seconds = 86400) => {model.play(); return model.advance(seco
 const physical = s => [s.distanceM, s.simulationSeconds, s.pedalWorkKJ, s.speedMps, s.cadenceRpm];
 const compare = (a, b, eps = 1e-7) => physical(a).forEach((v, i) => near(v, physical(b)[i], eps));
 
+test('spatial preview uses shared local physics without changing trial, clock, work, controls or pending commands',()=>{
+  const analysis=analyzeRoute({...binding,points:points().map((p,i)=>
+    ({...p,elevationM:i<10 ? 1000+i*10 : 1100-(i-10)*8}))});
+  for (const mode of ['experiment','explore']) {
+    const sim=make({analysis,mode}),scheduler=createSimulationScheduler(sim);
+    if(mode==='experiment') {
+      sim.command({type:'gear',value:{frontTeeth:34,rearTeeth:34}});
+      sim.command({type:'effort',value:.9});
+      sim.command({type:'coast',atSeconds:100});
+    }
+    scheduler.play();scheduler.frame(0);scheduler.frame(100);scheduler.pause();
+    const original=sim.snapshot(),trial=sim.exportTrial();
+    for (const distance of [1500,250,analysis.distanceM,0,1800,500]) {
+      const preview=sim.preview(distance);
+      assert.equal(preview.distanceM,distance);
+      for (const key of ['simulationSeconds','pedalWorkKJ','historyLength','sequence','trialOriginM','effortFraction'])
+        assert.equal(preview[key],original[key],key);
+      assert.deepEqual(preview.gear,original.gear);
+      assert.deepEqual(sim.snapshot(),original);
+      assert.deepEqual(sim.exportTrial(),trial);
+      const reference=make({analysis,mode,originM:distance,scenario:'custom',
+        fraction:original.effortFraction,gear:original.gear}).snapshot();
+      for(const key of ['speedMps','cadenceRpm','pedalPowerW','grade','motion'])
+        assert.equal(preview[key],reference[key],key);
+    }
+    assert.throws(()=>sim.preview(NaN),RangeError);
+    assert.throws(()=>sim.preview(-1),RangeError);
+    // Cancel is simply discarding the preview. Pending commands still fire.
+    if(mode==='experiment') {
+      sim.play();sim.advance(100);
+      assert.equal(sim.snapshot().coast,true);
+      const before=sim.snapshot();
+      const local=sim.preview(250);
+      assert.equal(local.motion,'stalled');assert.equal(local.pedalWorkKJ,before.pedalWorkKJ);
+      sim.seek(250);
+      assert.equal(sim.snapshot().simulationSeconds,0);
+      assert.equal(sim.snapshot().pedalWorkKJ,0);
+      assert.equal(sim.snapshot().historyLength,0);
+      assert.equal(sim.snapshot().trialOriginM,250);
+      assert.equal(sim.snapshot().coast,true);
+    }
+  }
+});
+
 test('positive motion reconciles legacy estimates, shared Explore clock and horizontal projection', () => {
   for (const rise of [-400, -70, -20, 0, 200, 900]) {
     const analysis = slope(rise);

@@ -38,6 +38,7 @@ for (const el of [document.querySelector('.player-header'),document.querySelecto
 let pack, selected, analysis, inPlayer = false, playing = false, distance = 0;
 let generation = 0, routeController, terrainController, terrainHandle, frame, projection;
 let simulation, scheduler, notice = '';
+let scrub, scrubSnapshot;
 let comparison, comparisonSample, comparisonHistory, presentedSeconds, comparisonNotice = '';
 let selectedChapterId, highlightedChapterId, insights, lastHUD = -Infinity;
 let mode = 'experiment';
@@ -151,10 +152,10 @@ function drawMap(svg, rider = false) {
   $('peak-label').textContent = `${format(peak.elevationM)} m`;
 }
 function snapshot() {
-  return {...(simulation?.status === 'available' ? simulation.snapshot() : {}),
+  return {...(scrubSnapshot || (simulation?.status === 'available' ? simulation.snapshot() : {})),
     identity:analysis.identity,position:positionAt(analysis,distance),distanceM:distance,
     phase:playing?'playing':'paused',cameraMode:camera,selectedChapterId:highlightedChapterId,
-    baseline:comparisonSample?.status === 'available' ?
+    baseline:!scrub && comparisonSample?.status === 'available' ?
       {distanceM:comparisonSample.ghost.distanceM,position:positionAt(analysis,comparisonSample.ghost.distanceM)} : null};
 }
 const text = (id, value) => {if ($(id).textContent !== value) $(id).textContent = value;};
@@ -278,6 +279,7 @@ function renderCockpit() {
   if (mode === 'relive') {
     delete $('cockpit').dataset.work; // No modeled work may leak into actual replay.
     const available = !!relive.clock;
+    $('player-profile').setAttribute('aria-disabled',String(!available));
     for (const id of ['seek','restart','play']) $(id).disabled = !available;
     for (const button of document.querySelectorAll('[data-effort], #coast, #gear-easier, #gear-harder, #main-climb, #retry-section, [data-frame="section"]'))
       button.disabled = true;
@@ -285,6 +287,8 @@ function renderCockpit() {
     $('cockpit').setAttribute('aria-label','Recorded riding cockpit');
     if (available) relive.render();
     else {
+      $('player-profile').setAttribute('aria-valuenow','0');
+      $('player-profile').setAttribute('aria-valuetext','No recording selected');
       for (const id of ['ride-speed','ride-power','ride-grade','ride-gear','ride-cadence','ride-elapsed','progress'])
         text(id,'—');
       text('speed-provenance','km/h · recorded');
@@ -299,8 +303,8 @@ function renderCockpit() {
   $('cockpit').setAttribute('aria-label','Modeled riding cockpit');
   for (const key of ['sample','age','exact']) delete $('cockpit').dataset[key];
   const available = simulation?.status === 'available';
-  const s = available ? simulation.snapshot() : null;
-  const interactive = available && mode === 'experiment' && s.motion !== 'finished';
+  const s = available ? scrubSnapshot || simulation.snapshot() : null;
+  const interactive = available && !scrub && mode === 'experiment' && s.motion !== 'finished';
   $('seek').disabled = !analysis;$('restart').disabled = !analysis;
   $('play').disabled = !available || (s.motion === 'finished' && s.trialOriginM === analysis.distanceM);
   for (const button of document.querySelectorAll('[data-effort], #coast, #gear-easier, #gear-harder'))
@@ -319,7 +323,7 @@ function renderCockpit() {
   text('ride-gear', s ? `${s.gear.frontTeeth}×${s.gear.rearTeeth}` : '—');
   text('ride-cadence', s ? `${Math.round(s.cadenceRpm)} rpm` : '— rpm');
   text('ride-elapsed', s ? `${duration(s.simulationSeconds)}` : 'Estimates unavailable');
-  text('ride-remaining', s ? (s.remainingSeconds === null ? 'ETA unknown · live choices' :
+  text('ride-remaining', scrub ? 'Preview · time & work unchanged until release' : s ? (s.remainingSeconds === null ? 'ETA unknown · live choices' :
     `${duration(s.remainingSeconds)} remaining`) : 'Profile & seek still available');
   text('model-provenance', s ? `${mode === 'experiment' ? 'Experiment' : 'Explore · Steady'} · ${
     s.provenance.telemetry === 'example-model' ? 'Example model' : 'Personal inputs · model'}` : 'Model unavailable');
@@ -335,7 +339,9 @@ function renderCockpit() {
   for (const button of document.querySelectorAll('[data-effort]'))
     pressed(button,!!s && s.effortFraction === Number(button.dataset.effort));
   pressed($('coast'),!!s?.coast);
-  text('ride-notice', !available ? (simulation?.unavailableReasons?.join(' ') || 'Loading model…') :
+  text('ride-notice', scrub ? (mode === 'experiment' ? 'Preview · release for new segment; Esc cancels' :
+    'Preview · release for steady arrival; Esc cancels') :
+    !available ? (simulation?.unavailableReasons?.join(' ') || 'Loading model…') :
     s.motion === 'finished' ? 'Finished · restart or seek' :
     s.motion === 'stalled' ? 'Coasting · stopped; choose effort' :
     notice || (playing ? 'Playing' : 'Paused'));
@@ -356,6 +362,7 @@ function clearComparison(reason) {
     delete $('comparison-hud').dataset[key];
 }
 function sampleComparison() {
+  if (scrub) return; // A preview is not a new trial or a comparison sample.
   if (!comparison || simulation?.status !== 'available') {comparisonSample = undefined;return;}
   const s = simulation.snapshot();
   if (comparisonHistory !== s.historyLength) {
@@ -376,11 +383,11 @@ function sampleComparison() {
   }
 }
 function renderComparison() {
-  const enabled = simulation?.status === 'available' && mode === 'experiment';
+  const enabled = !scrub && simulation?.status === 'available' && mode === 'experiment';
   $('pin-baseline').disabled = !enabled || !!comparison;
   $('repin-baseline').disabled = !enabled || !comparison;
-  $('remove-baseline').disabled = !comparison;
-  $('comparison-hud').hidden = !comparisonSample;
+  $('remove-baseline').disabled = !!scrub || !comparison;
+  $('comparison-hud').hidden = !!scrub || !comparisonSample;
   text('comparison-notice',comparisonNotice || 'Pin the applied strategy, then change effort. Nothing is saved.');
   if (!comparisonSample) {
     text('comparison-detail','No active baseline.');return;
@@ -437,6 +444,7 @@ function buildModel(originM = distance) {
   renderCockpit();
 }
 function command(action) {
+  cancelScrub(false);
   if (simulation?.status !== 'available' || mode !== 'experiment') return;
   const before = simulation.snapshot(), s = simulation.command(action);
   notice = action.type === 'gear' ?
@@ -456,7 +464,9 @@ function updatePosition(force = false) {
   if (force || !playing || performance.now()-lastHUD >= 100) {
     renderInsights();renderCockpit();lastHUD = performance.now();
     $('player-profile').setAttribute('aria-valuenow',String(Math.round(distance/analysis.distanceM*1000)));
-    $('player-profile').setAttribute('aria-valuetext',`${km(distance)} · ${sectionName(analysis,insights.current)} · seek pauses`);
+    const label = `${km(distance)} · ${sectionName(analysis,insights.current)}${scrub ? ' · preview, release for new segment' : ''}`;
+    $('player-profile').setAttribute('aria-valuetext',label);
+    $('seek').setAttribute('aria-valuetext',label);
   }
   const p = positionAt(analysis,distance), xy = projection(p);
   $('outline-rider')?.setAttribute('cx',xy[0]);
@@ -470,7 +480,7 @@ function updatePosition(force = false) {
   }
   const ghost = $('outline-ghost');
   if (ghost) {
-    ghost.setAttribute('visibility',comparisonSample ? 'visible' : 'hidden');
+    ghost.setAttribute('visibility',comparisonSample && !scrub ? 'visible' : 'hidden');
     if (comparisonSample && mapScale > 0) {
       const xy = projection(positionAt(analysis,comparisonSample.ghost.distanceM));
       ghost.setAttribute('transform',`translate(${xy[0]} ${xy[1]}) scale(${1/mapScale})`);
@@ -494,6 +504,7 @@ function updatePosition(force = false) {
   terrainHandle?.update(snapshot(),force,{sectionPadding});
 }
 function pause() {
+  cancelScrub(false);
   relive.clock?.pause();
   scheduler?.pause();
   playing = false;cancelAnimationFrame(frame);
@@ -600,6 +611,7 @@ async function terrain() {
   }
 }
 async function choose(id) {
+  cancelScrub(false);
   const request = ++generation;
   pause();stopTerrain();
   rideCamera.reset();
@@ -709,6 +721,7 @@ $('back').addEventListener('click',back);
 $('landing-route').addEventListener('change',e=>choose(groups[Number(e.target.value)].routes[0]));
 $('player-route').addEventListener('change',e=>choose(e.target.value));
 $('play').addEventListener('click',()=>{
+  cancelScrub(false);
   if (playing) {pause();return;}
   if (mode === 'relive') {
     if (!relive.clock) return;
@@ -729,41 +742,149 @@ $('play').addEventListener('click',()=>{
   $('play').setAttribute('aria-label','Pause route preview');
   frame = requestAnimationFrame(tick);
 });
-$('seek').addEventListener('input',e=>{
-  if (mode === 'relive') {seekRecorded(Number(e.target.value)/1000*relive.replay.durationSeconds);return;}
-  if (!analysis) return;
-  seekTo(Number(e.target.value)/1000*analysis.distanceM);
-});
-$('player-profile').addEventListener('pointerdown',e=>{
-  if (mode === 'relive' && relive.clock && e.button === 0) {
-    const box=e.currentTarget.getBoundingClientRect();
-    seekRecorded((e.clientX-box.left)/box.width*relive.replay.durationSeconds);
-    e.currentTarget.focus({preventScroll:true});return;
+// One gesture owns one route/model/clock. Preview never writes into that model
+// or source clock; losing the route, focus or document cancels before replacement.
+function scrubLimit() {
+  return mode === 'relive' ? relive.replay?.durationSeconds : analysis?.distanceM;
+}
+function beginScrub(element, pointerId) {
+  if (scrub || !scrubLimit()) return false;
+  const wasPlaying = playing;
+  pause(); // Flush interpolation to the exact model boundary once.
+  scrub = {generation,mode,simulation,clock:relive.clock,wasPlaying,element,pointerId,
+    distance,notice,target:mode === 'relive' ? relive.actual().elapsedSeconds : distance};
+  $('player').dataset.scrubbing = 'true';
+  return true;
+}
+function currentScrub() {
+  return scrub && scrub.generation === generation && scrub.mode === mode &&
+    scrub.simulation === simulation && scrub.clock === relive.clock;
+}
+function previewScrub(target) {
+  if (!currentScrub() || !Number.isFinite(target)) return;
+  scrub.target = Math.max(0,Math.min(scrubLimit(),target));
+  if (mode === 'relive') relive.preview(scrub.target);
+  else {
+    distance = scrub.target;
+    scrubSnapshot = simulation?.status === 'available' ? simulation.preview(distance) : undefined;
   }
-  if (!analysis || e.button !== 0) return;
+  updatePosition();
+}
+function releaseScrub() {
+  const saved = scrub;
+  scrub = scrubSnapshot = undefined;
+  lastHUD = -Infinity;
+  delete $('player').dataset.scrubbing;
+  relive.preview(undefined);
+  if (saved?.pointerId !== undefined && saved.element.hasPointerCapture(saved.pointerId))
+    saved.element.releasePointerCapture(saved.pointerId);
+  return saved;
+}
+function resumeScrub(wasPlaying) {
+  if (!wasPlaying || !inPlayer || document.hidden) return;
+  if (mode === 'relive') {
+    if (!relive.clock || relive.actual().elapsedSeconds >= relive.replay.durationSeconds) return;
+    relive.clock.play();
+  } else {
+    if (!scheduler || ['finished','stalled'].includes(simulation.snapshot().motion)) return;
+    scheduler.play();presentedSeconds = simulation.snapshot().simulationSeconds;
+  }
+  playing = true;
+  $('play').innerHTML = 'Ⅱ <span>Pause</span>';
+  $('play').setAttribute('aria-label',mode === 'relive' ? 'Pause recorded replay' : 'Pause route preview');
+  frame = requestAnimationFrame(tick);
+}
+function finishScrub() {
+  if (!currentScrub()) {cancelScrub(false);return;}
+  const saved = releaseScrub();
+  if (mode === 'relive') relive.clock.seekRecordedSeconds(saved.target);
+  else {
+    distance = saved.target;
+    selectedChapterId = undefined;
+    if (simulation?.status === 'available') simulation.seek(distance);
+    clearComparison('Seek starts a new segment/trial; time and work reset in Experiment.');
+    notice = mode === 'experiment' ? 'New segment/trial · time & work reset' : 'Steady arrival at selected position';
+  }
+  resumeScrub(saved.wasPlaying);
+  updatePosition();renderCockpit();
+}
+function cancelScrub(restorePlayback = true) {
+  if (!scrub) return;
+  const valid = currentScrub(), saved = releaseScrub();
+  if (!valid) return;
+  distance = saved.distance;notice = saved.notice;
+  if (restorePlayback) resumeScrub(saved.wasPlaying);
+  updatePosition();renderCockpit();
+}
+const profileTarget = e => {
   const box = e.currentTarget.getBoundingClientRect();
-  seekTo((e.clientX-box.left)/box.width*analysis.distanceM);
-  e.currentTarget.focus({preventScroll:true});
+  return (e.clientX-box.left)/box.width*scrubLimit();
+};
+const profileElement = $('player-profile');
+profileElement.addEventListener('pointerdown',e=>{
+  if (e.button !== 0 || !e.isPrimary || !beginScrub(e.currentTarget,e.pointerId)) return;
+  e.preventDefault();e.currentTarget.focus({preventScroll:true});
+  e.currentTarget.setPointerCapture(e.pointerId);
+  previewScrub(profileTarget(e));
 });
-$('player-profile').addEventListener('keydown',e=>{
+profileElement.addEventListener('pointermove',e=>{
+  if (scrub?.element === e.currentTarget && scrub.pointerId === e.pointerId) previewScrub(profileTarget(e));
+});
+profileElement.addEventListener('pointerup',e=>{
+  if (scrub?.element !== e.currentTarget || scrub.pointerId !== e.pointerId) return;
+  previewScrub(profileTarget(e));finishScrub();
+});
+for (const type of ['pointercancel','lostpointercapture']) profileElement.addEventListener(type,e=>{
+  if (scrub?.element === e.currentTarget && scrub.pointerId === e.pointerId) cancelScrub();
+});
+$('seek').addEventListener('input',e=>{
+  if (scrub && scrub.element !== e.currentTarget) return;
+  const target = Number(e.target.value)/1000*scrubLimit();
+  if (!scrub) beginScrub(e.currentTarget);
+  previewScrub(target);
+});
+$('seek').addEventListener('pointerdown',e=>{
+  if (e.button === 0 && e.isPrimary) beginScrub(e.currentTarget);
+});
+$('seek').addEventListener('pointerup',()=>{if (scrub?.element === $('seek')) finishScrub();});
+$('seek').addEventListener('pointercancel',()=>{if (scrub?.element === $('seek')) cancelScrub();});
+$('seek').addEventListener('change',()=>{if (scrub?.element === $('seek')) finishScrub();});
+for (const element of [profileElement,$('seek')])
+  element.addEventListener('blur',()=>{if (scrub?.element === element) cancelScrub(false);});
+const scrubKeys = /^(Arrow(Left|Right|Up|Down)|Page(Up|Down)|Home|End)$/;
+function scrubKeydown(e) {
+  if (scrubKeys.test(e.key) && (scrub?.pointerId !== undefined ||
+      scrub && scrub.element !== e.currentTarget || !scrub && e.repeat)) {
+    e.preventDefault();return; // A held key cannot begin again on a replacement route.
+  }
   if (mode === 'relive' && relive.clock) {
     const a=relive.actual(), times=relive.replay.times;
     const targets={Home:0,End:relive.replay.durationSeconds,
       ArrowLeft:times[Math.max(0,a.sampleIndex-1)],ArrowDown:times[Math.max(0,a.sampleIndex-1)],
       ArrowRight:times[Math.min(times.length-1,a.sampleIndex+1)],ArrowUp:times[Math.min(times.length-1,a.sampleIndex+1)],
       PageDown:a.elapsedSeconds-10,PageUp:a.elapsedSeconds+10};
-    if (e.key in targets) {e.preventDefault();seekRecorded(targets[e.key]);}
+    if (e.key in targets) {
+      e.preventDefault();if (!scrub) beginScrub(e.currentTarget);previewScrub(targets[e.key]);
+    }
     return;
   }
   if (!analysis) return;
   const targets = {ArrowLeft:distance-250,ArrowDown:distance-250,ArrowRight:distance+250,ArrowUp:distance+250,
     PageDown:distance-1000,PageUp:distance+1000,Home:0,End:analysis.distanceM};
   if (!(e.key in targets)) return;
-  e.preventDefault();seekTo(targets[e.key]);
-});
+  e.preventDefault();if (!scrub) beginScrub(e.currentTarget);previewScrub(targets[e.key]);
+}
+for (const element of [profileElement,$('seek')]) {
+  element.addEventListener('keydown',scrubKeydown);
+  element.addEventListener('keyup',e=>{
+    if (scrubKeys.test(e.key) &&
+        scrub?.element === e.currentTarget && scrub.pointerId === undefined) finishScrub();
+  });
+}
 $('main-climb').addEventListener('click',()=>selectSection(insights?.mainClimb?.id));
 $('retry-section').addEventListener('click',()=>selectSection(insights?.selected?.id));
 $('profile-close').addEventListener('click',()=>{
+  cancelScrub(false);
   $('profile-panel').hidden = true;$('profile-toggle').setAttribute('aria-expanded','false');$('profile-toggle').focus();
 });
 $('profile-details-toggle').addEventListener('click',()=>{
@@ -774,13 +895,13 @@ $('profile-details-toggle').addEventListener('click',()=>{
 });
 for (const button of document.querySelectorAll('[data-frame]'))
   button.addEventListener('click',()=>{pause();frameRoute(button.dataset.frame);});
-for (const [button,panel,otherButton,otherPanel] of [
-  ['profile-toggle','profile-panel','tools-toggle','tools-panel'],
-  ['tools-toggle','tools-panel','profile-toggle','profile-panel'],
+for (const [button,panel] of [
+  ['profile-toggle','profile-panel'],
+  ['tools-toggle','tools-panel'],
 ]) $(button).addEventListener('click',()=>{
+  cancelScrub(false);
   $(panel).hidden = !$(panel).hidden;
   $(button).setAttribute('aria-expanded',String(!$(panel).hidden));
-  $(otherPanel).hidden = true;$(otherButton).setAttribute('aria-expanded','false');
   layoutSheets();
   if (!$(panel).hidden) $(panel === 'profile-panel' ? 'player-profile' : 'tools-close').focus();
 });
@@ -806,6 +927,7 @@ $('playback-rate').addEventListener('change',()=>{
   notice = 'Playback rate changed · paused. Riding speed is unchanged.';renderCockpit();
 });
 $('ride-mode').addEventListener('change',e=>{
+  cancelScrub(false);
   if (e.target.value === 'relive') {
     if (relive.record && relive.replay.status === 'available') {
       pause();mode='relive';configureRate(true);simulation=scheduler=undefined;
@@ -857,9 +979,11 @@ $('rider-reset').addEventListener('click',()=>{
   notice = 'Example rider restored · new model here, paused.';buildModel();updatePosition(true);
 });
 document.addEventListener('visibilitychange',()=>{if(document.hidden)pause();});
+window.addEventListener('blur',()=>pause());
 reduced.addEventListener('change',()=>pause());
 document.addEventListener('keydown',e=>{
   if (e.key !== 'Escape' || !inPlayer) return;
+  if (scrub) {e.preventDefault();cancelScrub();return;}
   for (const [panel,toggle] of [['tools-panel','tools-toggle'],['profile-panel','profile-toggle']]) {
     if (!$(panel).hidden) {
       $(panel).hidden = true;$(toggle).setAttribute('aria-expanded','false');$(toggle).focus();return;
@@ -883,7 +1007,7 @@ function configureRate(recorded) {
   $('playback-rate').value=recorded?'1':'16';
   document.querySelector('.playback-rate').firstChild.textContent=recorded?'Replay':'Playback';
   $('profile-help').textContent=recorded ?
-    'Raw source elevation dots by recorded elapsed. Tap to seek paused. Arrow keys step exact samples; Page keys 10 s; Home / End. Gaps remain unknown.' : profileHelp;
+    'Drag to preview recorded elapsed; release resumes only if previously playing. Escape cancels. Arrow keys step exact samples; Page keys 10 s; Home / End. Gaps remain unknown.' : profileHelp;
 }
 function beginPrivate() {
   // Dispose the public provider BEFORE the importer may parse/derive anything.

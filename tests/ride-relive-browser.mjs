@@ -22,7 +22,7 @@ function recording({sensors=true,times=[0,1,2,4,50,51,52]}={}) {
       (sensors?`<extensions><t:TrackPointExtension><t:speed>${i<2||i>4?0:8}</t:speed><t:power>${100+i}</t:power><t:cad>${80+i}</t:cad></t:TrackPointExtension></extensions>`:'')+
       '</trkpt>').join('')+'</trkseg></trk></gpx>';
 }
-async function fixture(t,{width=1440,height=900,terrain=false,deny=false}={}) {
+async function fixture(t,{width=1440,height=900,terrain=false,deny=false,traceScrub=false}={}) {
   const tmp=await mkdtemp(join(tmpdir(),'kotr-relive-')),out=join(tmp,'public'),downloads=join(tmp,'downloads'),cleanup=[];
   await mkdir(downloads);
   let server;
@@ -34,6 +34,15 @@ async function fixture(t,{width=1440,height=900,terrain=false,deny=false}={}) {
   await build('.',out);
   const files=(await readdir(out,{recursive:true})).filter(p=>extname(p));
   const bytes=new Map(await Promise.all(files.map(async p=>[p,await readFile(join(out,p))])));
+  if(traceScrub)for(const [pattern,from,to] of [
+    [/^js\/route-playback\./,'seekRecordedSeconds(value) {',
+      'seekRecordedSeconds(value) { window.recordedSeeks=(window.recordedSeeks||0)+1;'],
+    [/^js\/ride-relive\./,'const actual=()=>',
+      'window.readReplayClock=()=>clock?.getSnapshot(); const actual=()=>'],
+  ]) {
+    const path=files.find(p=>pattern.test(p)),source=bytes.get(path).toString();
+    assert.equal(source.split(from).length,2);bytes.set(path,Buffer.from(source.replace(from,to)));
+  }
   const requests=[],network=[],downloadsById=new Map();
   const types={'.html':'text/html','.mjs':'text/javascript','.js':'text/javascript','.css':'text/css','.json':'application/json','.gpx':'application/xml'};
   server=createServer(async(req,res)=>{
@@ -124,6 +133,69 @@ async function fixture(t,{width=1440,height=900,terrain=false,deny=false}={}) {
   return {...b,base,click,select,pointer,upload,elapsed,state,action,evalAsync,screenshot,network,requests,files,exported};
 }
 
+for(const width of [1440,375])test(`built Relive scrub ${width}: native elapsed preview, gap, cancel, resume, endpoint and private isolation`,async t=>{
+  const f=await fixture(t,{width,height:width===375?812:900,traceScrub:true});
+  await f.pointer('#fly');await f.pointer('#tools-toggle');await f.pointer('#relive-entry',{scroll:true});
+  await f.upload(recording());
+  await f.pointer('#tools-close');
+  await f.js(`document.getElementById('player').scrollTop=0;
+    window.recordedEvents=[];
+    for(const type of ['pointerdown','pointermove','pointerup','pointercancel'])
+      document.addEventListener(type,e=>recordedEvents.push({type,trusted:e.isTrusted}),true);`);
+  const requests=f.network.length,touch=width===375;
+  if(touch)await f.cmd('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+  const clock=()=>f.js(`({clock:readReplayClock(),seeks:window.recordedSeeks||0})`);
+  const gesture=async(type,second,yOffset=0)=>{
+    const p=await f.js(`(()=>{
+      const r=document.getElementById('player-profile').getBoundingClientRect();
+      return {x:Math.max(2,Math.min(innerWidth-2,r.x+r.width*${second}/52)),y:r.y+r.height/2+${yOffset}};
+    })()`),count=await f.js('recordedEvents.length');
+    if(touch)await f.cmd('Input.dispatchTouchEvent',{type:{down:'touchStart',move:'touchMove',up:'touchEnd',cancel:'touchCancel'}[type],
+      touchPoints:['up','cancel'].includes(type)?[]:[{...p,id:0}]});
+    else await f.cmd('Input.dispatchMouseEvent',{type:{down:'mousePressed',move:'mouseMoved',up:'mouseReleased'}[type],
+      ...p,button:'left',buttons:type==='up'?0:1,clickCount:type==='move'?0:1});
+    await until(()=>f.js(`recordedEvents.slice(${count}).some(e=>e.type==='pointer${type}'&&e.trusted)`));
+  };
+  const key=async key=>{
+    for(const type of ['keyDown','keyUp'])await f.cmd('Input.dispatchKeyEvent',{type,key,code:key});
+  };
+  const original=await clock();
+  await gesture('down',10);await gesture('move',25);await gesture('move',15);
+  assert.deepEqual(await clock(),original,'Preview never seeks or advances the recorded clock');
+  let state=await f.state();
+  assert.equal(state.motion,'gap');assert.equal(state.dot,'hidden');assert.equal(state.power,'— W');
+  await f.screenshot(`relive-scrub-${width}-gap`);
+  await key('Escape');await gesture('up',15);
+  assert.deepEqual(await clock(),original);
+  assert.equal((await f.state()).seconds,'0');assert.equal((await f.state()).power,'100 W');
+  await gesture('down',20);await gesture('move',30);await gesture('up',30,-80);
+  assert.equal((await clock()).seeks,original.seeks+1);
+  assert.ok(Math.abs(Number((await f.state()).seconds)-30)<.001);
+  assert.match((await f.state()).notice,/paused/);
+  // Keyboard sample navigation resolves to exact source timestamps/sensors.
+  await key('End');assert.equal((await f.state()).seconds,'52');assert.equal((await f.state()).power,'106 W');
+  await key('ArrowLeft');assert.equal((await f.state()).seconds,'51');assert.equal((await f.state()).power,'105 W');
+  await key('Home');
+  await f.pointer('#play');await until(async()=>Number((await f.state()).seconds)>.1);
+  await gesture('down',5);const stopped=await clock();
+  await gesture('move',10);await sleep(100);assert.deepEqual(await clock(),stopped);
+  await gesture('up',10,-80);
+  assert.match((await f.state()).notice,/playing/);
+  await until(async()=>Number((await f.state()).seconds)>10.05);
+  await gesture('down',20);const cancelling=await clock();
+  if(touch)await gesture('cancel',20);
+  else {await key('Escape');await gesture('up',20);}
+  assert.equal((await clock()).seeks,cancelling.seeks);assert.match((await f.state()).notice,/playing/);
+  await gesture('down',20);await gesture('move',60);await gesture('up',60);
+  assert.equal((await f.state()).seconds,'52');assert.match((await f.state()).notice,/finished/);
+  assert.equal(await f.js(`document.getElementById('play').getAttribute('aria-label')`),'Play route preview');
+  assert.equal(await f.js(`document.getElementById('cockpit').dataset.work`),undefined);
+  assert.equal(await f.js(`document.querySelectorAll('#terrain canvas').length`),0);
+  assert.deepEqual(f.network.slice(requests).filter(r=>!r.url.startsWith(f.base)),[]);
+  assert.deepEqual(await f.evalAsync('indexedDB.databases()'),[]);
+  assert.deepEqual(f.exceptions,[]);
+});
+
 for(const width of [1440,375])test(`built Relive ${width}: source samples, pauses/gaps, same cockpit/profile, controls and privacy`,async t=>{
   const f=await fixture(t,{width,height:width===375?812:900});
   const initialURL=await f.js('location.href');
@@ -157,7 +229,9 @@ for(const width of [1440,375])test(`built Relive ${width}: source samples, pause
   await f.elapsed(50);s=await f.state();assert.equal(s.power,'104 W');assert.equal(s.dot,'visible');
   await f.elapsed(2);await f.pointer('#tools-close');
   const spatial=await f.js(`document.querySelector('.player-bottom').getBoundingClientRect().top-document.querySelector('.player-status').getBoundingClientRect().bottom`);
-  assert.ok(spatial>=(width===375?812:900)/2,JSON.stringify({width,spatial}));
+  const compactProfile=await f.js(`document.getElementById('profile-panel').getBoundingClientRect().height`);
+  assert.ok(compactProfile>0 && compactProfile<=100,'Profile is now persistent by default');
+  assert.ok(spatial+compactProfile>=(width===375?812:900)/2,JSON.stringify({width,spatial,compactProfile}));
   await f.screenshot(`relive-${width}-sample`);
   await f.pointer('#play');await until(async()=>Number((await f.state()).seconds)>2.25);await f.pointer('#play');
   s=await f.state();assert.equal(s.power,'— W');assert.ok(Number(s.seconds)<4,'1× source clock, not movie fraction');
@@ -171,7 +245,8 @@ for(const width of [1440,375])test(`built Relive ${width}: source samples, pause
   await f.pointer('#play');
   await f.cmd('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
   await until(async()=>/paused/.test((await f.state()).notice));
-  await f.pointer('#profile-toggle');await f.js(`document.getElementById('player-profile').focus()`);
+  assert.equal(await f.js(`document.getElementById('profile-panel').hidden`),false);
+  await f.js(`document.getElementById('player-profile').focus()`);
   for(const type of ['keyDown','keyUp'])await f.cmd('Input.dispatchKeyEvent',{type,key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39});
   assert.equal((await f.state()).seconds,'4');assert.equal((await f.state()).power,'103 W');
   await f.pointer('#profile-close',{scroll:true});await f.pointer('#tools-toggle');

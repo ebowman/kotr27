@@ -1,5 +1,160 @@
 # Explore the ride — experience contract v1
 
+## Persistent transactional profile — 2026-11-28, kotr27-qy7.3
+
+Implementation candidate **ready for independent review**, uncommitted on
+`epic/kotr27-qy7`, based on `0ea16362b0ade17b4c7a38b4d257028a20fda109`.
+This section supersedes earlier tap-to-seek/closed-by-default profile semantics;
+earlier validation sections below remain historical evidence. No independent
+PASS, commit, task closure or publication is claimed by this implementation.
+
+### Interaction and accounting
+
+- Both player entries show the compact elevation profile immediately on Fly.
+  Details remain closed/secondary. The minus button or Profile toggle explicitly
+  collapses it; opening Setup does not silently discard the profile preference.
+  No new panel, dependency, provider or physics equation was added.
+- Primary mouse/touch pointers capture the profile. Every move previews a clamped
+  position, including outside its bounds; pointerup commits once. Arrow keys move
+  250 m, Page keys 1 km, Home/End reach endpoints. Key repeat previews one
+  transaction until keyup, including in the secondary range control. Escape
+  cancels; stale repeat/pointer events cannot resume a cancelled route gesture.
+- Gesture start flushes interpolation to the exact model boundary and pauses the
+  existing scheduler. `simulation.preview(distance)` reuses the same window
+  solver, applied effort and drivetrain. Position, terrain/outline, cursor,
+  grade, speed, cadence and local road insights update without a seek, elapsed
+  increment, pedal-work increment, history reset or comparison invalidation.
+  The original baseline is retained but its ghost/HUD is hidden during preview,
+  rather than present a fictitious comparison at the preview location.
+- Commit calls the established model seek exactly once. Experiment starts a
+  labelled **new segment/trial · time & work reset**, retains rider/effort/gear,
+  viewpoint/zoom/framing and playback rate, and clears a baseline once with the
+  explicit seek/new-trial reason. No skipped-section work is credited.
+  Explore retains its existing **steady arrival** time/work domain; it is not
+  presented as newly performed Experiment work.
+- Successful release resumes only if playback was previously running and the
+  destination is resumable: end/stall remains paused. Paused stays paused.
+  Escape/pointer cancellation restores original position, trial, comparison and
+  prior resumable playback. Focus loss, hidden document, route/Back, mode or
+  rider/control changes cancel safely **without** restarting playback. The
+  transaction binds the route generation, simulation and recorded clock.
+- Relive previews `replay.atSecond` without writing its recorded clock. Release
+  seeks that clock once; keyboard arrows select exact source samples, Page keys
+  step 10 source seconds. Source gaps, missing telemetry, exact endpoints and
+  supported-edge distance subtotals are unchanged. Endpoint feedback explicitly
+  says finished. Private routes stay first-party local 2D with no provider calls.
+
+### Rendered/native evidence
+
+Isolated installed Chrome profiles and ephemeral built-release servers only;
+the user's port 4177 preview was untouched. Screenshots are outside the checkout
+in `/tmp/kotr27-qy7-3-evidence/`. Opened and visually inspected:
+`scrub-{1440,375}-{initial,preview,text200-road,text200-controls}.png` and
+`relive-scrub-{1440,375}-gap.png` (representative images from each group).
+
+- Normal desktop/phone profile height is **96 px**, with **356.66 / 245.33 px**
+  clear road between the camera strip and profile. At 375×812 the initial
+  profile, all five viewpoint choices, zoom, play, gear/cadence and effort are
+  visible without scrolling or horizontal overflow.
+- At actual 200% CSS text, the phone keeps an unoccluded 18dvh road strip and
+  scrolls primary controls into native hit targets instead of overlapping or
+  shrinking text. The enlarged negative slope wraps its percent sign rather
+  than clipping it. Simultaneous visibility of every control at 200% is not
+  claimed; both road and scrolled play/cadence screenshots were inspected.
+- Trusted mouse/touch journeys cover continuous forward/backward motion,
+  paused/playing, Escape, native TouchCancel, keyboard repeat/cancel, secondary
+  range keyboard input, rapid repeated gestures, release above/outside the
+  profile, both clamped endpoints, stall, route replacement, Back and actual
+  Chrome-tab visibility loss while playing. Passive served-artifact probes
+  read the actual live model (not comparison replay models) and count seeks
+  and invalidations; no production test hooks or synthetic physics.
+- Final dedicated native run sampled **37 desktop / 60 phone render events**:
+  no hidden terrain, lost camera controls or changed selected Side/zoom while
+  scrubbing. Cancel restored the pinned ghost; committing cleared it once.
+  The standard five-preset/moving-zoom, baseline, cockpit and section journeys
+  also passed on this candidate.
+- Native Relive previews show disconnected source runs, no rider/sensors in a
+  timestamp gap, and exact telemetry only at source samples. Private-boundary
+  coverage observed **zero requests after the boundary and zero private
+  provider inputs**, with no implicit IndexedDB save. Disconnected saved-route
+  keyboard preview/commit retains the old origin until keyup and credits zero
+  skipped work.
+
+### Exact commands and results
+
+```sh
+node --test --test-reporter=tap tests/ride-simulation.mjs tests/recorded-replay.mjs tests/ride-comparison.mjs tests/ride-insights.mjs tests/route-flyover.mjs tests/ride-clock.mjs tests/route-playback.mjs
+```
+
+**101 passed**, including the new immutable spatial-preview test, queued-command
+preservation, shared-physics reconciliation, accounting, camera and source clocks.
+
+```sh
+RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-qy7-3-evidence \
+RIDE_RELIVE_EVIDENCE_DIR=/tmp/kotr27-qy7-3-evidence \
+node --test --test-reporter=tap --test-concurrency=1 \
+  --test-name-pattern='built transactional scrub|built compact cockpit|built sections:|built 375px enlarged|built cockpit:|built baseline:|built five viewpoints|built moving camera|built Relive|built public terrain → private → public|opt-in → truly disconnected|offline save waits for the real atomic commit' \
+  tests/rider-home.mjs tests/ride-relive-browser.mjs tests/offline-packs.mjs
+```
+
+**20 passed, 1 failed**, natural exit 1, 542.40 s. All offline, eight Relive/
+privacy journeys, moving camera, five viewpoints, compact layouts, comparison,
+sections, enlarged targets, cockpit and desktop scrub passed. The final phone
+scrub stopped at its **initial Fly**, before scrub interaction, with
+`Map library unavailable`. This aggregate run is not reported as green.
+One bounded external-read retry added passive SDK request/response diagnostics:
+
+```sh
+RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-qy7-3-evidence \
+node --test --test-reporter=tap --test-name-pattern='built transactional scrub' tests/rider-home.mjs
+```
+
+**2 passed**, natural exit 0, 71.21 s; SDK **HTTP 200 + completed download** on
+both desktop and phone, then the full final native transactions passed.
+No provider fallback, deadline inflation, credentials or model changes.
+External provider availability remains a test/environment limitation.
+
+```sh
+node --test --test-reporter=tap tests/release.mjs tests/route-pack.mjs
+```
+
+**10 passed**, natural exit 0. All shipped-module transitive invalidation and
+both entry markers, warm release switching, private-file exclusion, 73 offline
+resources, seven route identities and all 15 route-pack files verified.
+`node --check` passed for `prototypes/rider-first/app.mjs`,
+`js/ride-simulation.mjs`, `js/ride-relive.mjs`, `tests/rider-home.mjs`,
+`tests/ride-relive-browser.mjs`, `tests/ride-simulation.mjs` and
+`tests/offline-packs.mjs`; scoped `git diff --check` passed.
+
+### Corrections exposed during implementation
+
+Initial runs were not silently retried for green:
+
+- Fixed an actual coupled range-input bug: snapshot flushing during pause
+  overwrote the entered range value before preview read it. Capture the target
+  first, share transactional keyboard handling, and test native range keys.
+- Native touch dispatch can acknowledge before delivery. New scrub tests wait
+  for the actual trusted pointer event; the existing rapid-preset test now waits
+  for its actual trusted click before examining the last applied selection.
+  Assertions/deadlines remain intact.
+- Updated only superseded fixture assumptions: initial profile-opening clicks,
+  old closed-profile-only spatial budgets (now explicitly account for the 96px
+  persistent profile and assert collapse restores that road space), and one
+  legacy 45° expectation. Baseline HEAD's shared Birds-eye preset already has
+  pitch **20°**; the corrected test asserts both the selected preset and 20°.
+- A comparison test exposed delayed SDK storage initialization after readiness.
+  It now attributes the sole permitted new `mapbox.eventData.uuid:` key to an
+  observed `mapbox-gl.js` writer, retaining exact session/cookie/other-key
+  checks; it does not ignore arbitrary storage changes. No runtime storage or
+  provider behavior was changed.
+- The new unit fixture initially omitted required `scenario:'custom'` when
+  supplying an explicit fraction; corrected the fixture, not model validation.
+  Relive's new endpoint test also prompted truthful finished endpoint feedback.
+
+All changes remain in the assigned source/tests and this existing document.
+No new planning files, discovered beads, staging, commits, Beads writes, push or
+cleanup of unrelated/private workspace files.
+
 ## Five primary viewpoints — 2026-11-28, kotr27-qy7.2
 
 Implementation candidate: **ready for narrow independent offline re-review**.

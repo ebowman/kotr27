@@ -143,12 +143,12 @@ export function createRideSimulation(options) {
   }
   reset(originM, initialControl);
 
-  function snapshot() {
-    const finished = distanceM === base.distanceM;
-    const w = intervals[Math.min(index, intervals.length - 1)];
+  function snapshot(atM = distanceM, atIndex = index) {
+    const finished = atM === base.distanceM;
+    const w = intervals[Math.min(atIndex, intervals.length - 1)];
     const stopped = !finished && w.status === 'stopped';
-    const gradeWindow = stopped ? intervals[index + 1] : w;
-    const motion = finished || stopped ? null : motionAt(index, control.fraction);
+    const gradeWindow = stopped ? intervals[atIndex + 1] : w;
+    const motion = finished || stopped ? null : motionAt(atIndex, control.fraction);
     const speedMps = motion?.speedMps ?? 0, pedalPowerW = motion?.pedalPowerW ?? 0;
     // At a gravity-only cap there is no delivered pedal work, hence no
     // invented pedaling/cadence even if the requested effort remains positive.
@@ -158,7 +158,7 @@ export function createRideSimulation(options) {
       modelVersion: rideSimulationModel, mode, sequence, trialOriginM: originM,
       phase: finished ? 'finished' : playing ? 'playing' : 'paused',
       motion: finished ? 'finished' : stopped ? 'planned-stop' : motion.stalled ? 'stalled' : 'moving',
-      simulationSeconds: seconds, distanceM, position: positionAt(analysis, distanceM),
+      simulationSeconds: seconds, distanceM: atM, position: positionAt(analysis, atM),
       chapterId: w.chapterId, speedMps, horizontalSpeedMps: motion?.horizontalSpeedMps ?? 0,
       grade: (gradeWindow.endElevationM - gradeWindow.startElevationM) / (gradeWindow.endM - gradeWindow.startM),
       targetPowerW: assumptions.ftpW * control.fraction, pedalPowerW,
@@ -204,7 +204,16 @@ export function createRideSimulation(options) {
   }
   const api = {
     status: 'available', modelVersion: rideSimulationModel, modelIdentity,
-    snapshot,
+    snapshot: () => snapshot(),
+    // Spatial estimates only: use the very same window solver and applied
+    // controls, retaining all trial accounting/history and queued commands.
+    // No seek/reset, cloned model, clock advancement or skipped work.
+    preview(distance) {
+      number(distance, 0, base.distanceM, 'preview distance');
+      const i = intervals.findIndex(w => w.status === 'stopped' ? w.startM === distance :
+        distance >= w.startM && distance < w.endM);
+      return snapshot(distance, i < 0 ? intervals.length : i);
+    },
     play() { if (distanceM < base.distanceM) playing = true; sequence++; return snapshot(); },
     pause() { playing = false; sequence++; return snapshot(); },
     advance(dt) {

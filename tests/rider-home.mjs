@@ -69,7 +69,8 @@ const routes=[
   ['rwgps-57874076','D3 Brentha Valley','85.3'],
 ];
 const seek = (b,value)=>b.js(`document.getElementById('seek').value=${value};
-  document.getElementById('seek').dispatchEvent(new Event('input'))`);
+  document.getElementById('seek').dispatchEvent(new Event('input'));
+  document.getElementById('seek').dispatchEvent(new Event('change'))`);
 // A valid proof exists on the render event, then the next follow frame marks it
 // stale. Observe that event instead of aliasing the 200ms proof cadence with a
 // 500ms poll. No visibility/readiness/camera override.
@@ -969,7 +970,7 @@ test('built moving camera: trusted wheel/buttons/keyboard/pinch retain zoom and 
       rate:document.getElementById('playback-rate').value,route:document.getElementById('player-route').value
     })`);
     await pointer('fly');await currentTerrain(b);
-    await pointer('profile-toggle');await pointer('profile-details-toggle');await pointer('main-climb');await pointer('profile-close');
+    await pointer('profile-details-toggle');await pointer('main-climb');await pointer('profile-close');
     await pointer('return-rider');await currentTerrain(b);
     const start=await state();
     assert.equal(start.zoom,12.6);
@@ -1141,12 +1142,15 @@ test(`built five viewpoints ${width}: native presets, moving zoom, transition re
   await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
   if(width===375)await b.cmd('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
   await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+    window.trustedClickCount=0;
+    document.addEventListener('click',e=>{if(e.isTrusted)trustedClickCount++;},true);
     Object.defineProperty(window,'mapboxgl',{configurable:true,set(gl){
       Object.defineProperty(window,'mapboxgl',{value:gl,configurable:true});
       gl.Map=new Proxy(gl.Map,{construct(T,args){return window.observedTerrain=new T(...args);}});
     }});`});
   await b.cmd('Page.navigate',{url:f.base});await ready(b);
   const pointer=async id=>{
+    const clicks=await b.js('trustedClickCount');
     if(id.startsWith('#'))await b.js(`document.querySelector(${JSON.stringify(id)}).scrollIntoView({block:'center'})`);
     else if(['main-climb','pin-baseline','profile-close'].includes(id))
       await b.js(`document.getElementById('${id}').scrollIntoView({block:'center'})`);
@@ -1163,6 +1167,7 @@ test(`built five viewpoints ${width}: native presets, moving zoom, transition re
       await b.cmd('Input.dispatchMouseEvent',{type:'mousePressed',x:p.x,y:p.y,button:'left',clickCount:1});
       await b.cmd('Input.dispatchMouseEvent',{type:'mouseReleased',x:p.x,y:p.y,button:'left',clickCount:1});
     }
+    await until(()=>b.js(`trustedClickCount>${clicks}`));
   };
   const state=()=>b.js(`({
     ...document.getElementById('cockpit').dataset,
@@ -1181,7 +1186,7 @@ test(`built five viewpoints ${width}: native presets, moving zoom, transition re
     available:document.getElementById('player').classList.contains('online')
   })`);
   await pointer('fly');await currentTerrain(b);
-  await pointer('profile-toggle');await pointer('profile-details-toggle');
+  await pointer('profile-details-toggle');
   await pointer('main-climb');await pointer('pin-baseline');await pointer('profile-close');
   await pointer('return-rider');await currentTerrain(b);
   await b.js(`(()=>{
@@ -1312,10 +1317,10 @@ test(`built compact cockpit ${width}: native paused controls, road/profile, disc
   await screenshot(b,`compact-${width}-closed`);
   t.diagnostic(JSON.stringify(await b.js(`[...document.querySelectorAll('.telemetry,#road-card,.ride-actions,.gears,.efforts,.playbar,.player-status')]
     .map(e=>({el:e.className||e.id,text:e.textContent,rect:e.getBoundingClientRect().toJSON()}))`)));
-  assert.ok(layout.bottom.top-layout.camera.bottom>=height/2,JSON.stringify(layout));
+  assert.ok(layout.bottom.top-layout.camera.bottom>=height*.3,JSON.stringify(layout));
   assert.equal(layout.top,0);assert.equal(layout.scroll,width);
   await screenshot(b,`compact-${width}-closed`);
-  await pointer('#profile-toggle');
+  assert.equal(await b.js(`document.getElementById('profile-panel').hidden`),false);
   assert.equal(await b.js(`document.getElementById('profile-details').hidden`),true);
   await pointer('#player-profile',{fraction:.2});
   const proof=await currentTerrain(b);
@@ -1342,7 +1347,8 @@ test(`built compact cockpit ${width}: native paused controls, road/profile, disc
   assert.match(coast.notice,/Coasting · stopped; choose effort/);
   await pointer('#profile-close');
   const coastingLayout=await space();
-  assert.ok(coastingLayout.bottom.top-coastingLayout.camera.bottom>=height/2,JSON.stringify(coastingLayout));
+  assert.ok(coastingLayout.bottom.top>=layout.bottom.top+layout.profile.height,
+    'Explicit collapse returns the entire compact profile height to the road');
   await pointer('#profile-toggle');
   await pointer('[data-effort="0.6"]');const easy=await state();frozen(easy,initial);
   assert.equal(easy.power,132);assert.equal(easy.effort,'Easy');assert.equal(Number(easy.history),6);
@@ -1407,6 +1413,11 @@ test('built baseline: first Grappa what-if loop in 2D and terrain, coherent cloc
     await b.cmd('Page.enable');await b.cmd('Network.enable');
     await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
     await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+      window.storageWriters=[];
+      const store=Storage.prototype.setItem;
+      Storage.prototype.setItem=function(key,value){
+        storageWriters.push({key,stack:new Error().stack});return store.call(this,key,value);
+      };
       Object.defineProperty(window,'mapboxgl',{configurable:true,set(gl){
         Object.defineProperty(window,'mapboxgl',{value:gl,configurable:true});
         gl.Map=new Proxy(gl.Map,{construct(T,args){return window.observedTerrain=new T(...args);}});
@@ -1440,7 +1451,7 @@ test('built baseline: first Grappa what-if loop in 2D and terrain, coherent cloc
     };
     await pointer('#fly');await readyTerrain();
     const storageBefore=await b.js(`[Object.keys(localStorage).sort(),Object.keys(sessionStorage).sort(),document.cookie]`);
-    await pointer('#profile-toggle');await pointer('#profile-details-toggle');await pointer('#main-climb',true);
+    await pointer('#profile-details-toggle');await pointer('#main-climb',true);
     await pointer('#pin-baseline',true);
     let s=await state();
     assert.equal(s.origin,10750);assert.equal(s.elapsed,0);assert.equal(s.active,true);
@@ -1482,7 +1493,8 @@ test('built baseline: first Grappa what-if loop in 2D and terrain, coherent cloc
     await pointer('#play');s=await state();
     assert.ok(Number(s.distanceDelta)>2);assert.ok(Number(s.arrivalDelta)<0);assert.ok(Number(s.workDelta)>0);
     if (terrain) {
-      assert.equal(await b.js(`observedTerrain.getPitch()`),45);
+      assert.equal(await b.js(`document.getElementById('view-aerial').getAttribute('aria-pressed')`),'true');
+      assert.equal(await b.js(`observedTerrain.getPitch()`),20,'Shared Birds-eye preset, not the retired 45-degree follow');
       assert.equal(await b.js(`document.querySelector('.route-ghost').hidden`),false);
       assert.equal(await b.js(`!!(document.querySelector('.route-ghost').compareDocumentPosition(
         document.querySelector('.route-rider')) & Node.DOCUMENT_POSITION_FOLLOWING)`),true,
@@ -1585,8 +1597,17 @@ test('built baseline: first Grappa what-if loop in 2D and terrain, coherent cloc
     }
     assert.equal(await b.js(`document.documentElement.scrollWidth`),width);
     if (!terrain) assert.deepEqual(outside,[]);
-    assert.deepEqual(await b.js(`[Object.keys(localStorage).sort(),Object.keys(sessionStorage).sort(),document.cookie]`),storageBefore,
-      'No baseline storage beyond the already loaded terrain SDK');
+    const storageAfter=await b.js(`[Object.keys(localStorage).sort(),Object.keys(sessionStorage).sort(),document.cookie]`);
+    const added=storageAfter[0].filter(key=>!storageBefore[0].includes(key));
+    for(const key of added) {
+      assert.equal(terrain,true,'Offline/2D cannot write a provider key');
+      assert.equal(key,'mapbox.eventData.uuid:','Only the SDK UUID may arrive after terrain readiness');
+      assert.equal(await b.js(`storageWriters.filter(w=>w.key===${JSON.stringify(key)}).length>0 &&
+        storageWriters.filter(w=>w.key===${JSON.stringify(key)}).every(w=>w.stack.includes('mapbox-gl.js'))`),true,
+        'Attribute the delayed SDK write by caller, never ignore arbitrary storage changes');
+    }
+    assert.deepEqual([storageAfter[0].filter(key=>!added.includes(key)),...storageAfter.slice(1)],storageBefore,
+      'No baseline storage beyond independently attributed terrain SDK writes');
     assert.deepEqual(b.exceptions,[]);
     t.diagnostic(JSON.stringify({width,height,terrain,spatial,frames:motion.renders.length,
       p95:intervals[Math.floor(intervals.length*.95)],hidden:motion.hidden,statusChanges:motion.status}));
@@ -1630,7 +1651,7 @@ test('built sections: actual profile pointer/keyboard, shared paused trials, sev
   for (const [width,height] of [[1440,900],[375,812]]) {
     await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
     await b.cmd('Page.navigate',{url:f.base+'?terrain=off'});await ready(b);
-    await pointer('#fly');await pointer('#profile-toggle');await pointer('#profile-details-toggle');await pointer('#main-climb');
+    await pointer('#fly');await pointer('#profile-details-toggle');await pointer('#main-climb');
     let s=await state();
     assert.equal(s.distance,10750);assert.equal(s.seconds,0);assert.equal(s.history,0);
     assert.equal(s.play,'Play route preview');assert.equal(s.selected,'chapter-22');
@@ -1731,7 +1752,6 @@ test('built 375px enlarged Profile keeps navigation, seek and playback actual hi
   // Fly itself may be below the enlarged landing viewport.
   await b.js(`document.getElementById('fly').scrollIntoView({block:'center'})`);
   await pointer('fly');
-  await pointer('profile-toggle');
   await until(()=>b.js(`!document.getElementById('profile-panel').hidden`));
   const targets=[];
   for(const id of ['back','player-route','play','profile-toggle','player-profile','profile-close'])
@@ -1846,7 +1866,9 @@ test('built cockpit: actual Grappa effort/gear/coast, trial lifecycle, unavailab
           .map(e=>({id:e.id||e.textContent,r:e.getBoundingClientRect().toJSON()}))};
     })()`);
     assert.equal(layout.scroll,width);
-    assert.ok(layout.spatial>=height/2,JSON.stringify(layout));
+    const profileHeight=await b.js(`document.getElementById('profile-panel').getBoundingClientRect().height`);
+    assert.ok(profileHeight>0 && profileHeight<=100);
+    assert.ok(layout.spatial+profileHeight>=height/2,JSON.stringify(layout));
     assert.ok(layout.controls.every(({r})=>r.width>=44 && r.height>=44 && r.left>=0 && r.right<=width),JSON.stringify(layout));
     t.diagnostic(JSON.stringify({width,height,spatialPixels:layout.spatial,baseline,easier}));
     await click(b,'profile-toggle');
@@ -2057,6 +2079,256 @@ test('built root refuses malformed pointer and never substitutes a failed select
   assert.equal(await b.js(`document.getElementById('route-title').textContent`),'D2 Asolo');
   assert.equal(await b.js(`document.getElementById('cockpit').dataset.status`),'available');
   assert.deepEqual(b.exceptions,[]);
+});
+
+for(const [width,height] of [[1440,900],[375,812]])
+test(`built transactional scrub ${width}: trusted continuous capture, cancel, accounting, keyboard and route fencing`,async t=>{
+  const f=await fixture(t),libraryIds=new Set(),libraryEvents=[];
+  const b=await f.chrome(m=>{
+    const p=m.params;
+    if(m.method==='Network.requestWillBeSent' && new URL(p.request.url).pathname.endsWith('/mapbox-gl.js')) {
+      libraryIds.add(p.requestId);libraryEvents.push({type:'request'});
+    } else if(libraryIds.has(p?.requestId)) {
+      if(m.method==='Network.responseReceived')libraryEvents.push({type:'response',status:p.response.status});
+      if(m.method==='Network.loadingFailed')libraryEvents.push({type:'failure',error:p.errorText});
+      if(m.method==='Network.loadingFinished')libraryEvents.push({type:'complete',bytes:p.encodedDataLength});
+    }
+  });
+  t.after(()=>t.diagnostic(JSON.stringify({libraryEvents})));
+  // Passive counters/read-only snapshots in the served artifact; not production
+  // test hooks, alternate physics or synthetic input events.
+  for(const [pattern,from,to] of [
+    [/^js\/ride-simulation\./,'seek(distance) {',
+      'seek(distance) { if(window.scrubRead?.().model===api)window.scrubSeeks=(window.scrubSeeks||0)+1;'],
+    [/^js\/rider-home\./,"let simulation, scheduler, notice = '';",
+      "let simulation, scheduler, notice = ''; window.scrubRead=()=>({model:simulation});"],
+    [/^js\/rider-home\./,'function clearComparison(reason) {',
+      'function clearComparison(reason) { (window.scrubClears??=[]).push(reason);'],
+  ]) {
+    const path=[...f.files.keys()].find(p=>pattern.test(p));
+    assert.ok(path,String(pattern));
+    const source=f.files.get(path).toString();assert.equal(source.split(from).length,2);
+    f.files.set(path,Buffer.from(source.replace(from,to)));
+  }
+  await b.cmd('Page.enable');
+  await b.cmd('Network.enable');
+  await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+    window.scrubInput=[];
+    for(const type of ['pointerdown','pointermove','pointerup','pointercancel'])
+      document.addEventListener(type,e=>scrubInput.push({type,x:e.clientX,y:e.clientY,trusted:e.isTrusted}),true);
+    window.scrubFrames=[];
+    Object.defineProperty(window,'mapboxgl',{configurable:true,set(gl){
+      Object.defineProperty(window,'mapboxgl',{value:gl,configurable:true});
+      gl.Map=new Proxy(gl.Map,{construct(T,args){
+        const map=new T(...args);
+        map.on('render',()=>{
+          if(!window.observeScrubFrames)return;
+          const el=document.getElementById('terrain');
+          scrubFrames.push({visible:getComputedStyle(el).visibility,
+            online:document.getElementById('player').classList.contains('online'),
+            enabled:!document.getElementById('view-side').disabled,
+            ...JSON.parse(el.dataset.camera||'{}')});
+        });
+        return map;
+      }});
+    }});
+  `});
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+  const touch=width===375;
+  if(touch)await b.cmd('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
+  await b.cmd('Page.navigate',{url:f.base});await ready(b);
+  const rect=async(selector,scroll=false)=>{
+    if(scroll)await b.js(`document.querySelector('${selector}').scrollIntoView({block:'center'})`);
+    return b.js(`document.querySelector('${selector}').getBoundingClientRect().toJSON()`);
+  };
+  const input=async(type,x,y)=>{
+    const count=await b.js('scrubInput.length');
+    if(touch)await b.cmd('Input.dispatchTouchEvent',{type:{down:'touchStart',move:'touchMove',up:'touchEnd',cancel:'touchCancel'}[type],
+      touchPoints:['up','cancel'].includes(type)?[]:[{x,y,id:0}]});
+    else await b.cmd('Input.dispatchMouseEvent',{type:{down:'mousePressed',move:'mouseMoved',up:'mouseReleased'}[type],
+      x,y,button:'left',buttons:type==='up'?0:1,clickCount:type==='move'?0:1});
+    await until(()=>b.js(`scrubInput.slice(${count}).some(e=>e.type==='pointer${type}'&&e.trusted)`));
+  };
+  const tap=async(selector,scroll=false)=>{
+    const r=await rect(selector,scroll),x=r.x+r.width/2,y=r.y+r.height/2;
+    assert.ok(await b.js(`document.querySelector('${selector}').contains(document.elementFromPoint(${x},${y}))`),selector);
+    await input('down',x,y);await input('up',x,y);
+  };
+  const key=async(key,type='keyDown')=>b.cmd('Input.dispatchKeyEvent',{type,key,code:key});
+  const state=()=>b.js(`({
+    ...document.getElementById('cockpit').dataset,
+    model:window.scrubRead().model.snapshot(),trial:window.scrubRead().model.exportTrial(),
+    seeks:window.scrubSeeks||0,clears:window.scrubClears.length,
+    playing:document.getElementById('play').getAttribute('aria-label')==='Pause route preview',
+    baseline:!document.getElementById('pin-baseline').disabled,
+    camera:JSON.parse(document.getElementById('terrain').dataset.camera||'{}'),
+    slider:Number(document.getElementById('player-profile').getAttribute('aria-valuenow')),
+    rate:document.getElementById('playback-rate').value,
+    notice:document.getElementById('ride-notice').textContent,
+    comparison:document.getElementById('comparison-notice').textContent
+  })`);
+  const point=async fraction=>{
+    const r=await rect('#player-profile');return {x:Math.max(2,Math.min(width-2,r.x+r.width*fraction)),y:r.y+r.height/2};
+  };
+  const move=async(type,fraction)=>{
+    const p=await point(fraction);await input(type,p.x,p.y);
+  };
+  const frozen=(a,b)=>{
+    assert.equal(a.model.simulationSeconds,b.model.simulationSeconds);
+    assert.equal(a.model.pedalWorkKJ,b.model.pedalWorkKJ);
+    assert.deepEqual(a.trial,b.trial);
+    assert.equal(a.seeks,b.seeks);assert.equal(a.clears,b.clears);
+  };
+  await tap('#fly');await currentTerrain(b);
+  assert.equal(await b.js(`document.getElementById('profile-panel').hidden`),false);
+  assert.equal(await b.js(`document.getElementById('profile-details').hidden`),true);
+  await tap('#view-side');await tap('#zoom-nearer');await currentTerrain(b);
+  await screenshot(b,`scrub-${width}-initial`);
+  const layout=await b.js(`({
+    road:document.querySelector('.player-bottom').getBoundingClientRect().top-document.querySelector('.camera-distance').getBoundingClientRect().bottom,
+    profile:document.getElementById('profile-panel').getBoundingClientRect().height,
+    scroll:document.getElementById('player').scrollTop,width:document.getElementById('player').scrollWidth
+  })`);
+  assert.ok(layout.road>=height*.18,JSON.stringify(layout));
+  assert.ok(layout.profile<=100);assert.equal(layout.scroll,0);assert.equal(layout.width,width);
+  for(const selector of ['#play','#ride-cadence','#view-side','#zoom-nearer']) {
+    const r=await rect(selector);assert.ok(r.top>=0&&r.bottom<=height,JSON.stringify({selector,r}));
+  }
+  // Pin a nonempty trial. Close only Details; compact profile remains visible.
+  await tap('[data-effort="0.9"]');await tap('#gear-easier');
+  await tap('#profile-details-toggle');await tap('#pin-baseline',true);
+  await tap('#profile-details-toggle',true);
+  await b.js(`document.getElementById('player').scrollTop=0`);
+  const original=await state();
+  await b.js('window.observeScrubFrames=true');
+  await move('down',.2);let preview=await state();
+  const boundary=preview;
+  await move('move',.55);preview=await state();frozen(preview,boundary);
+  assert.ok(Number(preview.distance)>Number(boundary.distance));
+  assert.notEqual(preview.model.distanceM,Number(preview.distance));
+  assert.equal(preview.origin,original.origin);assert.equal(preview.history,original.history);
+  assert.equal(preview.slider,550);
+  assert.equal(await b.js(`document.querySelector('.route-ghost').hidden`),true);
+  await move('move',.1);const backward=await state();frozen(backward,boundary);
+  assert.ok(Number(backward.distance)<Number(preview.distance));
+  assert.equal(backward.camera.view,original.camera.view);
+  assert.equal(backward.camera.desiredZoom,original.camera.desiredZoom);
+  await sleep(100);frozen(await state(),boundary);
+  await screenshot(b,`scrub-${width}-preview`);
+  // Native Escape restores the original trial and pinned comparison. Release
+  // after cancellation cannot commit the now-stale pointer.
+  await key('Escape');await key('Escape','keyUp');await move('up',.1);
+  const cancelled=await state();frozen(cancelled,boundary);
+  assert.equal(cancelled.distance,original.distance);
+  assert.equal(cancelled.comparison,original.comparison);
+  assert.equal(cancelled.playing,false);
+  assert.equal(await b.js(`document.getElementById('comparison-hud').hidden`),false);
+  assert.equal(await b.js(`document.querySelector('.route-ghost').hidden`),false);
+  await move('down',.2);await move('move',.35);await move('move',.15);await move('up',.15);
+  const committed=await state();
+  assert.equal(committed.seeks,original.seeks+1);assert.equal(committed.clears,original.clears+1);
+  assert.equal(committed.seconds,'0');assert.equal(committed.work,'0');assert.equal(committed.history,'0');
+  assert.equal(committed.origin,committed.distance);assert.equal(committed.playing,false);
+  assert.match(committed.comparison,/Baseline cleared.*new segment\/trial/);
+  assert.match(committed.notice,/New segment\/trial/);
+  assert.deepEqual(committed.model.gear,original.model.gear);
+  assert.deepEqual(committed.model.assumptions,original.model.assumptions);
+  assert.equal(committed.model.effortFraction,original.model.effortFraction);
+  assert.equal(committed.rate,original.rate);
+  // Playing pauses at a model boundary for the whole gesture; release outside
+  // the profile vertically still commits once and resumes without catch-up.
+  await tap('#play');await until(async()=>Number((await state()).seconds)>1);
+  await move('down',.3);const playingBoundary=await state();
+  assert.equal(playingBoundary.playing,false);
+  await move('move',.6);await sleep(100);frozen(await state(),playingBoundary);
+  const outside=await point(.4);
+  await input('move',outside.x,outside.y-100);await input('up',outside.x,outside.y-100);
+  assert.equal((await state()).playing,true);
+  await until(async()=>Number((await state()).seconds)>1);
+  await tap('#play');const resumed=await state();
+  assert.equal(resumed.seeks,playingBoundary.seeks+1);
+  assert.ok(Number(resumed.work)>0);assert.ok(Number(resumed.seconds)<20,'No skipped work or gesture-time catch-up');
+  // TouchCancel is a real trusted browser cancellation, not a dispatched DOM
+  // event. Playing cancellation restores its original position/accounting.
+  await tap('#play');await move('down',.7);const cancelPlaying=await state();
+  if(touch)await input('cancel');
+  else {await key('Escape');await key('Escape','keyUp');await move('up',.7);}
+  assert.equal((await state()).playing,true);
+  await tap('#play');assert.equal((await state()).seeks,cancelPlaying.seeks);
+  // Keyboard repeat is one transaction until keyup, including reverse travel.
+  await b.js(`document.getElementById('player-profile').focus({preventScroll:true})`);
+  const beforeKey=await state();
+  await key('ArrowRight');await key('ArrowRight');await key('ArrowLeft');
+  frozen(await state(),beforeKey);
+  assert.equal(Number((await state()).distance),Number(beforeKey.distance)+250);
+  await key('ArrowLeft','keyUp');assert.equal((await state()).seeks,beforeKey.seeks+1);
+  const beforeKeyCancel=await state();
+  await key('ArrowRight');await key('Escape');await key('Escape','keyUp');await key('ArrowRight','keyUp');
+  frozen(await state(),beforeKeyCancel);assert.equal((await state()).distance,beforeKeyCancel.distance);
+  // Both clamped endpoints, repeated gestures, and the stall exception.
+  await move('down',.5);await move('move',-.1);await move('up',-.1);
+  assert.equal((await state()).distance,'0');
+  await tap('#play');await move('down',.5);await move('move',1.1);await move('up',1.1);
+  assert.equal((await state()).motion,'finished');assert.equal((await state()).playing,false);
+  await key('Home');await key('Home','keyUp');
+  await tap('#coast');await tap('#play');await move('down',.2);await move('up',.2);
+  assert.equal((await state()).motion,'stalled');assert.equal((await state()).playing,false);
+  const frames=await b.js('window.observeScrubFrames=false;scrubFrames');
+  assert.ok(frames.length>2);
+  assert.ok(frames.every(p=>p.visible==='visible'&&p.online&&p.enabled),'No terrain flashes or lost camera controls');
+  assert.ok(frames.every(p=>p.view===original.camera.view&&p.desiredZoom===original.camera.desiredZoom),
+    'Spatial previews never replace selected viewpoint/zoom');
+  // Route/back cancels and old pointerup cannot modify the replacement.
+  await tap('[data-effort="0.9"]');await tap('#play');
+  await move('down',.4);
+  await select(b,'player-route','rwgps-57873112');await ready(b);
+  const changed=await state();await move('up',.8);
+  assert.equal((await state()).distance,changed.distance);assert.equal(changed.distance,'0');
+  await currentTerrain(b);
+  await move('down',.4);
+  // Native keyboard navigation out of the gesture, then Back.
+  await key('Escape');await key('Escape','keyUp');await move('up',.4);
+  await tap('#back');await tap('#fly');await currentTerrain(b);
+  await move('down',.5);
+  await b.js(`document.getElementById('back').click()`); // lifecycle while pointer is held
+  await move('up',.8);await tap('#fly');await currentTerrain(b);
+  assert.equal((await state()).distance,'0');
+  // A second tab hides the document through Chrome's own lifecycle.
+  await tap('#play');
+  await move('down',.6);const beforeHidden=await state();
+  const {targetId}=await b.cmd('Target.createTarget',{url:'about:blank'});
+  const targets=await b.cmd('Target.getTargets');
+  const own=targets.targetInfos.find(t=>t.url===f.base);
+  await b.cmd('Target.activateTarget',{targetId});
+  await until(()=>b.js('document.hidden'));
+  await b.cmd('Target.closeTarget',{targetId});
+  await b.cmd('Target.activateTarget',{targetId:own.targetId});
+  await until(()=>b.js('!document.hidden'));
+  await move('up',.6);
+  assert.equal((await state()).distance,String(beforeHidden.model.distanceM));
+  assert.equal((await state()).seeks,beforeHidden.seeks);
+  assert.equal((await state()).playing,false);
+  // The secondary native range must read its new value BEFORE pausing flushes
+  // the old position. This also covers keyboard-only range users.
+  await tap('#profile-details-toggle');
+  await rect('#seek',true);
+  await b.js(`document.getElementById('seek').focus({preventScroll:true})`);
+  const beforeRange=await state();
+  await key('ArrowRight');await key('ArrowRight','keyUp');
+  assert.ok(Number((await state()).distance)>Number(beforeRange.distance));
+  assert.equal((await state()).seeks,beforeRange.seeks+1);
+  await tap('#profile-details-toggle',true);
+  await b.js(`document.documentElement.style.fontSize='200%';document.getElementById('player').scrollTop=0`);
+  await screenshot(b,`scrub-${width}-text200-road`);
+  for(const selector of ['#view-chase','#zoom-nearer','#player-profile','#play']) {
+    await tap(selector,true);
+    if(selector==='#play')await tap(selector);
+  }
+  const cadence=await rect('#ride-cadence',true);assert.ok(cadence.top>=0&&cadence.bottom<=height);
+  assert.equal(await b.js(`document.getElementById('player').scrollWidth`),width);
+  await screenshot(b,`scrub-${width}-text200-controls`);
+  assert.deepEqual(b.exceptions,[]);
+  t.diagnostic(JSON.stringify({layout,renderFrames:frames.length,counts:{seeks:(await state()).seeks,clears:(await state()).clears}}));
 });
 
 test('built root live Chrome: Grappa play, off-rider manual pan/zoom/return, route switch and back at desktop/375',async t=>{
