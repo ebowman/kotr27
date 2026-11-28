@@ -4,7 +4,7 @@ import { verifyAsset } from '../../js/route-catalog.mjs';
 import { validatePackPointer, validateRoutePack } from '../../js/route-pack-contract.mjs';
 import { createRideSimulation, createSimulationScheduler, rideRiderFromInput, exampleDrivetrain } from '../../js/ride-simulation.mjs';
 import { rideInsights, sectionName } from '../../js/ride-insights.mjs';
-import { routeSection, createRideCamera, flyoverLimits } from '../../js/route-flyover.mjs';
+import { routeSection, createRideCamera, rideViews, flyoverLimits } from '../../js/route-flyover.mjs';
 import { createRideComparison } from '../../js/ride-comparison.mjs';
 import { installRideRelive } from '../../js/ride-relive.mjs';
 
@@ -30,10 +30,10 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const credit = document.querySelector('.player-credit');
 function layoutSheets() {
   $('player').style.setProperty('--terrain-controls-top',
-    `${document.querySelector('.player-status').getBoundingClientRect().bottom+$('player').scrollTop+8}px`);
+    `${document.querySelector('.camera-distance').getBoundingClientRect().bottom+$('player').scrollTop+8}px`);
 }
 const sheetLayout = new ResizeObserver(layoutSheets);
-for (const el of [document.querySelector('.player-header'),document.querySelector('.player-status'),$('player')])
+for (const el of [document.querySelector('.player-header'),document.querySelector('.player-status'),document.querySelector('.camera-distance'),$('player')])
   sheetLayout.observe(el);
 let pack, selected, analysis, inPlayer = false, playing = false, distance = 0;
 let generation = 0, routeController, terrainController, terrainHandle, frame, projection;
@@ -47,7 +47,7 @@ let terrainReady = false;
 const rideCamera = createRideCamera();
 function cameraControls(available = terrainReady) {
   $('zoom-help').title='Satellite imagery and approximate terrain only. Road surfaces and road cuts are not modeled; this is not literal rider eyesight.';
-  for (const view of ['rider','aerial']) {
+  for (const [view] of rideViews) {
     $(`view-${view}`).disabled = !available;
     pressed($(`view-${view}`),available && !manual && camera==='follow' && rideCamera.view===view);
   }
@@ -55,12 +55,12 @@ function cameraControls(available = terrainReady) {
   $('zoom-farther').disabled = !available || rideCamera.zoom <= flyoverLimits.minZoom;
   text('zoom-help', available ? manual ? 'Manual exploration · Return to follow' :
     camera==='follow' && rideCamera.view==='rider' ? 'Approximate terrain · Rider 2–9 m' :
-    'Approximate terrain · Aerial' :
+    `Approximate terrain · ${rideViews.find(([id])=>id===rideCamera.view)[1]}` :
     privateView ? 'Private route · 2D only' : 'Camera requires online terrain');
 }
 for (const [id,delta] of [['zoom-nearer',.5],['zoom-farther',-.5]])
   $(id).addEventListener('click',()=>terrainHandle?.setZoom(rideCamera.zoom+delta));
-for (const view of ['rider','aerial'])
+for (const [view] of rideViews)
   $(`view-${view}`).addEventListener('click',()=>{
     if (!terrainReady) return;
     rideCamera.setView(view);cameraControls();frameRoute('follow');
@@ -565,7 +565,7 @@ async function terrain() {
     if (controller.signal.aborted) return;
     const handle = await mountRouteTerrain({
       container:$('terrain'),analysis,snapshot:snapshot(),signal:controller.signal,
-      camera:rideCamera,onCamera:()=>cameraControls(),
+      camera:rideCamera,presets:true,onCamera:()=>cameraControls(),
       onManual:()=>{
         if (controller.signal.aborted) return;
         manual = true;returnRider.hidden = false;cameraControls();pause();

@@ -84,11 +84,17 @@
       <span id="terrain-status" role="status">Route outline · 2D preview</span>
       <span id="ride-notice" role="status">Paused</span>
     </div>
-    <div class="camera-distance glass" role="group" aria-label="Camera distance" aria-describedby="zoom-help">
+    <div class="camera-distance glass" role="group" aria-label="Camera viewpoint and distance" aria-describedby="zoom-help">
+      <span class="camera-label">Viewpoint</span>
       <button id="view-rider" type="button" disabled aria-pressed="false">Rider</button>
-      <button id="view-aerial" type="button" disabled aria-pressed="true">Aerial</button>
-      <button id="zoom-nearer" type="button" disabled aria-label="Zoom nearer">+</button>
-      <button id="zoom-farther" type="button" disabled aria-label="Zoom farther">−</button>
+      <button id="view-chase" type="button" disabled aria-pressed="false">Chase</button>
+      <button id="view-aerial" type="button" disabled aria-pressed="true">Birds-eye</button>
+      <button id="view-side" type="button" disabled aria-pressed="false">Side</button>
+      <button id="view-cinematic" type="button" disabled aria-pressed="false">Cinematic</button>
+      <span class="camera-zoom">
+        <button id="zoom-nearer" type="button" disabled aria-label="Zoom nearer">+</button>
+        <button id="zoom-farther" type="button" disabled aria-label="Zoom farther">−</button>
+      </span>
       <small id="zoom-help" class="sr-only">Camera requires online terrain</small>
     </div>
     <div class="player-bottom">

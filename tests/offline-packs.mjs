@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {createServer} from 'node:http';
 import {mkdtemp, mkdir, readFile, readdir, rm} from 'node:fs/promises';
+import {appendFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join,extname} from 'node:path';
+import {join,extname,isAbsolute} from 'node:path';
 import {createHash} from 'node:crypto';
 import {canonical,validateOfflineManifest,selectedResources} from '../js/offline-contract.mjs';
 import {browser,until} from './browser.mjs';
@@ -12,8 +13,65 @@ import {buildOfflineRehearsal} from '../tools/offline-review.mjs';
 
 const types={'.html':'text/html','.mjs':'text/javascript','.js':'text/javascript','.css':'text/css',
   '.json':'application/json','.gpx':'application/gpx+xml'};
+// Observation of real page/worker message channels. A regression may attach a
+// progress hook to hold a real readonly transaction; replies/cache/UI stay real.
+const saveProbe=`(()=>{
+  const history=[],pending=new Map(),peers=new WeakMap();let id=0;
+  const record=(event,detail={})=>{
+    history.push({at:performance.now(),event,...detail});if(history.length>160)history.shift();
+  };
+  const NativeChannel=MessageChannel;
+  window.MessageChannel=function(){const channel=new NativeChannel();peers.set(channel.port2,channel.port1);return channel;};
+  window.MessageChannel.prototype=NativeChannel.prototype;
+  Object.setPrototypeOf(window.MessageChannel,NativeChannel);
+  const post=ServiceWorker.prototype.postMessage;
+  ServiceWorker.prototype.postMessage=function(message,transfer){
+    const port=peers.get(transfer?.[0]);
+    if(port) {
+      const request=++id,type=message.type;
+      pending.set(request,{request,type,at:performance.now()});record('request',{request,type});
+      const receive=({data})=>{
+        if(data.progress) {
+          window.__offlineProgress?.(data.progress);
+          if(data.progress.loaded===data.progress.total)record('bytes.complete',{request,type,...data.progress});
+          return;
+        }
+        pending.delete(request);port.removeEventListener('message',receive);
+        record('reply',{request,type,error:data.error,active:data.result?.active,
+          epoch:data.result?.epoch});
+      };
+      port.addEventListener('message',receive);
+    }
+    return post.call(this,message,transfer);
+  };
+  navigator.serviceWorker.addEventListener('message',e=>{
+    if(e.data?.type==='kotr-offline-change')record('broadcast');
+  });
+  let prior;
+  new MutationObserver(()=>{
+    const text=document.querySelector('#offline-status')?.textContent;
+    if(text!==prior){prior=text;record('ui.status',{text});}
+  }).observe(document,{subtree:true,childList:true,characterData:true});
+  window.__offlineSaveProbe=()=>({history,pending:[...pending.values()],
+    commitGate:window.__offlineCommitGate?{reads:__offlineCommitGate.reads,
+      released:__offlineCommitGate.released,active:__offlineCommitGate.active,staging:__offlineCommitGate.staging}:null,
+    ui:{status:document.querySelector('#offline-status')?.textContent,
+      progress:document.querySelector('#offline-progress')?.value,
+      total:document.querySelector('#offline-progress')?.max}});
+})();`;
 // Real Chrome, real SW/CacheStorage/IDB, and a socket-level network outage.
-async function fixture(t,scope='/kotr27/') {
+async function fixture(t,scope='/kotr27/',{probeSave=false}={}) {
+  const diagnosticPath=process.env.OFFLINE_DIAGNOSTICS;
+  if(diagnosticPath)assert.ok(isAbsolute(diagnosticPath),'Offline diagnostics require an absolute path');
+  let records=0;
+  const record=(event,detail)=>{
+    if(!diagnosticPath || records++>=100)return;
+    const entry={test:t.name,at:new Date().toISOString(),event,...detail};
+    const full=JSON.stringify(entry),line=full.length<=32768?full:JSON.stringify({
+      test:t.name,event,truncated:true,detail:full.slice(0,12000),
+    });
+    appendFileSync(diagnosticPath,line+'\n');console.log('Offline diagnostic: '+line);
+  };
   const tmp=await mkdtemp(join(tmpdir(),'kotr-offline-'));
   let cleanup;
   t.after(async()=>{if(cleanup)await cleanup();else await rm(tmp,{recursive:true,force:true});});
@@ -22,10 +80,14 @@ async function fixture(t,scope='/kotr27/') {
   await buildOfflineRehearsal(artifacts);
   const a=join(artifacts,'a'),b=join(artifacts,'b');
   const manifests=await Promise.all([a,b].map(p=>readFile(join(p,'offline-release.json'),'utf8').then(JSON.parse)));
-  const files=await readdir(a,{recursive:true}), requests=[], inflight=new Set();
+  const files=await readdir(a,{recursive:true}), requests=[], inflight=new Set(),local=[];
   const fault={path:null,mode:null,release:a,offline:false,manifest:null};
   let held=null;
   const server=createServer((req,res)=>{
+    const request={path:new URL(req.url,'http://localhost').pathname,start:performance.now()};
+    local.push(request);if(local.length>200)local.shift();
+    res.once('finish',()=>Object.assign(request,{status:res.statusCode,finished:performance.now()}));
+    res.once('close',()=>Object.assign(request,{closed:performance.now(),complete:res.writableFinished}));
     const operation=(async()=>{
       if(fault.offline){req.socket.destroy();return;}
       const url=new URL(req.url,'http://localhost'),path=url.pathname.slice(scope.length)||'index.html';
@@ -53,24 +115,70 @@ async function fixture(t,scope='/kotr27/') {
     await Promise.all([...inflight]);await rm(tmp,{recursive:true,force:true});
   };
   const events=[];
-  chrome=await browser(child,m=>events.push(m));
+  chrome=await browser(child,m=>{
+    events.push(m);
+    if(m.method==='Runtime.exceptionThrown')record('runtime.exception',m.params.exceptionDetails);
+  });
   const {cmd,js}=chrome;
   const evaluate=async expression=>{
     const r=await cmd('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});
     assert.ok(!r.exceptionDetails,JSON.stringify(r.exceptionDetails));return r.result.value;
   };
   await cmd('Page.enable');await cmd('Network.enable');
+  await cmd('Page.setLifecycleEventsEnabled',{enabled:true});
+  if(diagnosticPath || probeSave)await cmd('Page.addScriptToEvaluateOnNewDocument',{source:saveProbe});
   await cmd('Network.setBlockedURLs',{urls:['https://*']});
   await cmd('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:downloads,eventsEnabled:true});
   const base=`http://127.0.0.1:${server.address().port}${scope}`;
+  const shell=files.find(f=>f.startsWith('js/site-shell.'));
   const ready=()=>until(()=>js(`(document.querySelector('#landing') ||
     (document.querySelector('#site-shell')?.dataset.ready==='true' &&
     document.querySelector('#trip-planner')?.dataset.ready==='true')) &&
     !!document.querySelector('#offline-check')`));
   const go=async url=>{
-    await cmd('Page.navigate',{url});
-    await until(()=>js(`location.href===${JSON.stringify(url)} && document.readyState==='complete'`));
-    await ready();
+    const start=performance.now(),offset=events.length;
+    record('go.begin',{url});
+    try {
+      const navigation=await cmd('Page.navigate',{url});
+      record('go.navigated',{navigation,elapsed:performance.now()-start});
+      assert.ok(!navigation.errorText,navigation.errorText);
+      assert.ok(navigation.loaderId,'Offline go requires a destination document loader');
+      await until(()=>events.slice(offset).some(e=>e.method==='Page.lifecycleEvent' &&
+        e.params.loaderId===navigation.loaderId && e.params.name==='DOMContentLoaded'));
+      await until(()=>js(`location.href===${JSON.stringify(url)} && document.readyState==='complete'`));
+      record('go.document.complete',{elapsed:performance.now()-start});
+      // Document completion does not await the legacy shell's asynchronous
+      // catalog/storage initialization. Observe its existing authoritative
+      // promise within the unchanged ordinary CDP command deadline (15 s).
+      // Never import the legacy shell into the separate rider-first homepage.
+      if(await js(`!!document.querySelector('#site-shell')`)) {
+        await evaluate(`import('./${shell}').then(m=>m.shellReady).then(()=>true)`);
+        record('go.shell.ready',{elapsed:performance.now()-start});
+      }
+      await ready();
+      record('go.ready',{elapsed:performance.now()-start});
+    } catch(error) {
+      const recent=events.slice(offset);
+      record('go.failed',{url,elapsed:performance.now()-start,error:{message:error.message,stack:error.stack},
+        local,inflight:inflight.size,
+        exceptions:recent.filter(e=>e.method==='Runtime.exceptionThrown').map(e=>e.params.exceptionDetails),
+        lifecycle:recent.filter(e=>e.method==='Page.lifecycleEvent').map(e=>e.params)});
+      record('go.network',{network:recent.filter(e=>['Network.requestWillBeSent','Network.responseReceived','Network.loadingFailed','Network.loadingFinished'].includes(e.method))
+          .slice(-120).map(e=>({method:e.method,requestId:e.params.requestId,loaderId:e.params.loaderId,
+            url:e.params.request?.url??e.params.response?.url,status:e.params.response?.status,
+            error:e.params.errorText,canceled:e.params.canceled,blockedReason:e.params.blockedReason}))});
+      try {
+        record('go.page',{page:await js(`({
+          url:location.href,readyState:document.readyState,title:document.title,
+          shell:document.querySelector('#site-shell')?.dataset.ready??null,
+          planner:document.querySelector('#trip-planner')?.dataset.ready??null,
+          landing:!!document.querySelector('#landing'),offline:!!document.querySelector('#offline-check'),
+          errors:[...document.querySelectorAll('[role="alert"],#site-notice,#site-catalog-status,#trip-status,#offline-status')].slice(0,8).map(n=>({id:n.id,text:n.textContent.slice(0,1000)})),
+          scripts:[...document.scripts].map(s=>s.src),resourceCount:performance.getEntriesByType('resource').length
+        })`)});
+      } catch(probeError) {record('go.probe.failed',{message:probeError.message});}
+      throw error;
+    }
   };
   const client=files.find(f=>f.startsWith('js/offline-client.'));
   const api=code=>evaluate(`import('./${client}').then(async m=>{${code}})`);
@@ -79,7 +187,45 @@ async function fixture(t,scope='/kotr27/') {
   const save=(manifest=manifests[0],days=['kotr-d1'])=>api(`const s=await m.packStatus();
     try {await m.install(${JSON.stringify(days)},'${manifest.release}',s.epoch);return {ok:true};}
     catch(e){return {error:e.message};}`);
-  return {...chrome,evaluate,api,status,check,save,ready,go,base,tmp,artifacts,downloads,events,requests,fault,manifests,
+  // DOM click() discards the async handler's return value. Await the actual
+  // handler (including verification/commit/status refresh) within the existing
+  // 15 s CDP deadline, then keep the separate UI/pack assertions. No API save
+  // shortcut, synthesized reply, extra retry or enlarged polling limit.
+  const saveThroughUI=()=>evaluate(`(async()=>{
+    const button=document.querySelector('#offline-save'),handler=button.onclick;let completion;
+    button.onclick=function(event){completion=handler.call(this,event);return completion;};
+    try {
+      button.click();
+      if(!completion || typeof completion.then!=='function')throw Error('Save control did not start an async operation');
+      await completion;
+    } finally {button.onclick=handler;}
+  })()`);
+  const saveEvidence=async phase=>{
+    if(!diagnosticPath)return;
+    record('save.'+phase,{probe:await js('window.__offlineSaveProbe?.()'),inflight:inflight.size,local:local.slice(-80)});
+    // Read existing public lifecycle metadata only. Never open a missing DB or
+    // create a cache: the pre-opt-in assertions remain authoritative.
+    const storage=await evaluate(`(async()=>{
+      const name='kotr27-offline:'+location.pathname.slice(0,location.pathname.lastIndexOf('/')+1);
+      let state=null;
+      if((await indexedDB.databases()).some(d=>d.name===name)) {
+        const db=await new Promise((resolve,reject)=>{const r=indexedDB.open(name);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+        try {state=await new Promise((resolve,reject)=>{
+          const tx=db.transaction('state'),r=tx.objectStore('state').get('current');let value;
+          r.onsuccess=()=>{value=r.result;};tx.oncomplete=()=>resolve(value);tx.onabort=()=>reject(tx.error);
+        });} finally {db.close();}
+      }
+      const prefix='kotr27-pack:'+location.pathname.slice(0,location.pathname.lastIndexOf('/')+1)+':';
+      const cachesInfo=await Promise.all((await caches.keys()).filter(k=>k.startsWith(prefix)).map(async key=>
+        ({key,entries:(await (await caches.open(key)).keys()).length})));
+      const registration=await navigator.serviceWorker.getRegistration();
+      return {epoch:state?.epoch,active:state?.active,generations:Object.values(state?.generations??{}).map(g=>
+        ({key:g.key,staging:g.staging,savedAt:g.savedAt,bytes:g.bytes,days:g.days})),caches:cachesInfo,
+        worker:registration?{scope:registration.scope,active:registration.active?.state,installing:registration.installing?.state}:null};
+    })()`);
+    record('save.storage',{phase,storage,probe:await js('window.__offlineSaveProbe?.()')});
+  };
+  return {...chrome,evaluate,api,status,check,save,saveThroughUI,saveEvidence,ready,go,base,tmp,artifacts,downloads,events,requests,fault,manifests,
     releaseHold:()=>held?.(),held:()=>!!held,files};
 }
 
@@ -99,6 +245,103 @@ test('manifest binds complete allowlisted release; selected days omit unchosen g
   assert.throws(()=>selectedResources(m,['invented-date']),/Choose/);
 });
 
+test('offline navigation waits for shell initialization after document completion and rejects catalog failure',async t=>{
+  const f=await fixture(t);
+  f.fault.path=f.files.find(path=>/^assets\/route-pack\.[a-f0-9]+\.json$/.test(path));
+  assert.ok(f.fault.path);f.fault.mode='hold';
+  const navigation=f.go(f.base+'index.html?area=plan');
+  navigation.catch(()=>{}); // Observe the original promise below, never swallow its failure.
+  let release;
+  try {
+    await until(()=>f.held());
+    await until(()=>f.js(`document.readyState==='complete'`));
+    const state=await f.js(`({
+      readyState:document.readyState,shellReady:document.querySelector('#site-shell')?.dataset.ready??null,
+      planner:!!document.querySelector('#trip-planner'),offline:!!document.querySelector('#offline-check')
+    })`);
+    t.diagnostic('Held catalog after document completion: '+JSON.stringify(state));
+    assert.equal(state.readyState,'complete');
+    assert.notEqual(state.shellReady,'true');
+    assert.equal(state.planner,false);
+    // Controlled valid delayed response, not an app timeout increase. The shell
+    // promise remains pending until this request completes within the CDP bound.
+    release=setTimeout(()=>{f.fault.path=null;f.releaseHold();},8000);
+    await navigation;
+    assert.equal(await f.js(`document.querySelector('#site-shell').dataset.ready`),'true');
+    assert.equal(await f.js(`document.querySelector('#trip-planner').dataset.ready`),'true');
+    assert.deepEqual(await f.evaluate('indexedDB.databases()'),[]);
+    assert.deepEqual(await f.evaluate('caches.keys()'),[]);
+    assert.equal(await f.evaluate('navigator.serviceWorker.getRegistration().then(r=>!!r)'),false);
+  } finally {clearTimeout(release);f.fault.path=null;f.releaseHold();}
+  // shellReady settling alone is not success: keep the original DOM assertions
+  // and explicit unavailable UI when a catalog really fails.
+  f.fault.path=f.files.find(path=>/^assets\/route-pack\.[a-f0-9]+\.json$/.test(path));
+  f.fault.mode='fail';
+  await assert.rejects(f.go(f.base+'index.html?area=plan&failed=1'),/Timed out/);
+  assert.match(await f.js(`document.querySelector('#site-catalog-status').textContent`),/unavailable or failed verification/);
+  assert.equal(await f.js(`!!document.querySelector('#trip-planner')`),false);
+});
+
+test('offline save waits for the real atomic commit, not just transferred bytes',async t=>{
+  const f=await fixture(t,'/save-commit/',{probeSave:true});
+  await f.go(f.base+'index.html?area=plan');
+  assert.deepEqual(await f.evaluate('indexedDB.databases()'),[]);
+  assert.deepEqual(await f.evaluate('caches.keys()'),[]);
+  await f.js(`document.querySelector('#offline-check').click()`);
+  await until(()=>f.js(`!!document.querySelector('#offline-days input[value="kotr-d1"]')`));
+  await f.js(`document.querySelector('#offline-days input[value="kotr-d1"]').click()`);
+  await f.js(`(()=>{
+    const gate=window.__offlineCommitGate={reads:0,started:false,released:false};
+    window.__offlineProgress=({loaded,total})=>{
+      if(!gate.started) {
+        gate.started=true;
+        gate.done=(async()=>{
+          const name='kotr27-offline:'+location.pathname.slice(0,location.pathname.lastIndexOf('/')+1);
+          if(!(await indexedDB.databases()).some(d=>d.name===name))throw Error('Missing opted-in DB');
+          const db=await new Promise((resolve,reject)=>{
+            const r=indexedDB.open(name);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
+          });
+          try {await new Promise((resolve,reject)=>{
+            const tx=db.transaction('state','readonly'),store=tx.objectStore('state');
+            const read=()=>{const r=store.get('current');r.onsuccess=()=>{
+              gate.reads++;gate.active=r.result.active;gate.staging=Object.values(r.result.generations).map(g=>g.staging);
+              if(!gate.released)read();
+            };};read();
+            tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+          });} finally {db.close();}
+        })().catch(error=>{gate.error=error.message;});
+      }
+      if(loaded===total) {
+        gate.bytesComplete=true;
+        gate.timer=setTimeout(()=>{gate.released=true;},8000);
+      }
+    };
+  })()`);
+  try {
+    await f.saveThroughUI();
+    await until(()=>f.js(`document.querySelector('#offline-status').textContent.includes('Saved complete')`));
+    const gate=await f.js(`({reads:__offlineCommitGate.reads,released:__offlineCommitGate.released,
+      bytesComplete:__offlineCommitGate.bytesComplete,active:__offlineCommitGate.active,error:__offlineCommitGate.error})`);
+    assert.ok(gate.reads>0);assert.equal(gate.released,true);assert.equal(gate.bytesComplete,true);
+    assert.equal(gate.active,null,'the real active pointer stays unset until the held transaction ends');
+    assert.equal(gate.error,undefined);
+    assert.equal((await f.status()).active.complete,true);
+    await f.saveEvidence('held-commit-complete');
+  } catch(error) {
+    await f.saveEvidence('held-commit-failed');throw error;
+  } finally {
+    await f.evaluate(`(async()=>{const g=window.__offlineCommitGate;clearTimeout(g.timer);g.released=true;
+      window.__offlineProgress=null;await g.done;})()`);
+  }
+  const prior=(await f.status()).active.release;
+  f.fault.path='index.html';f.fault.mode='corrupt';
+  await f.saveThroughUI();
+  await until(()=>f.js(`document.querySelector('#offline-status').textContent.includes('Not saved / update incomplete')`));
+  assert.match(await f.js(`document.querySelector('#offline-status').textContent`),/checksum/);
+  const after=(await f.status()).active;
+  assert.equal(after.release,prior);assert.equal(after.complete,true,'rejected update retains the valid old pack');
+});
+
 test('opt-in → truly disconnected reload/profile/export → deletion; no private/provider cache',async t=>{
   const f=await fixture(t,'/test-offline/');
   await f.cmd('Emulation.setDeviceMetricsOverride',{width:375,height:900,deviceScaleFactor:1,mobile:true});
@@ -108,8 +351,22 @@ test('opt-in → truly disconnected reload/profile/export → deletion; no priva
   assert.equal(await f.evaluate('navigator.serviceWorker.getRegistration().then(r=>!!r)'),false);
   await f.js(`document.querySelector('#offline-check').click()`);
   await until(()=>f.js(`document.querySelector('#offline-days input[value="kotr-d1"]')!==null`));
-  await f.js(`document.querySelector('#offline-days input[value="kotr-d1"]').click();document.querySelector('#offline-save').click()`);
-  await until(()=>f.js(`document.querySelector('#offline-status').textContent.includes('Saved complete')`));
+  await f.js(`document.querySelector('#offline-days input[value="kotr-d1"]').click()`);
+  try {
+    await f.saveThroughUI();
+    await until(()=>f.js(`document.querySelector('#offline-status').textContent.includes('Saved complete')`));
+  } catch(error) {
+    // Read-only failure evidence; do not extend or retry the save assertion.
+    try {await f.saveEvidence('failed');} catch(probeError) {t.diagnostic('Save probe failed: '+probeError.message);}
+    t.diagnostic(JSON.stringify({saveFailure:await f.js(`({
+      status:document.querySelector('#offline-status').textContent,
+      progress:document.querySelector('#offline-progress')?.value,
+      total:document.querySelector('#offline-progress')?.max,
+      currentness:document.querySelector('#offline-currentness').textContent
+    })`),recentPaths:f.requests.slice(-8).map(r=>r.path),exceptions:f.exceptions}));
+    throw error;
+  }
+  await f.saveEvidence('complete');
   assert.equal(await f.js('!!navigator.serviceWorker.controller'),false,'no force claim');
   assert.equal((await f.status()).active.complete,true);
   assert.equal(await f.js('document.documentElement.scrollWidth<=innerWidth'),true,'saved revision/bytes fit a phone');

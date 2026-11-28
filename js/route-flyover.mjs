@@ -32,13 +32,38 @@ export function createRideCamera() {
   return Object.freeze({
     get zoom() { return zoom; },
     get view() { return view; },
-    setView(value) { if (['aerial','rider'].includes(value)) view=value; },
+    setView(value) { if (rideViews.some(([id])=>id===value)) view=value; },
     setZoom(value) {
       if (Number.isFinite(value)) zoom=Math.max(flyoverLimits.minZoom,Math.min(flyoverLimits.maxZoom,value));
       return zoom;
     },
     reset() { zoom=12.6;view='aerial'; },
   });
+}
+export const rideViews=Object.freeze([
+  ['rider','Rider'],['chase','Chase'],['aerial','Birds-eye'],['side','Side'],['cinematic','Cinematic'],
+]);
+
+// Presentation only: interpolate from the ACTUALLY applied orbit, not the last
+// requested preset. Near-road changes lift out before translating/turning and
+// descend only at the destination. The adapter additionally checks real DEM
+// clearance before composition. No SDK easing clock can outlive a selection.
+export function cameraTransition(from,to,fraction) {
+  const smooth=t=>t*t*(3-2*t);
+  const mix=(a,b,t)=>a+(b-a)*t;
+  const blend=(a,b,t)=>({
+    center:a.center.map((v,i)=>mix(v,b.center[i],t)),
+    zoom:mix(a.zoom,b.zoom,t),pitch:mix(a.pitch,b.pitch,t),
+    bearing:a.bearing+shortestAngle(a.bearing,b.bearing)*t,
+  });
+  const t=Math.max(0,Math.min(1,fraction));
+  if(Math.max(from.zoom,to.zoom)<18)return blend(from,to,smooth(t));
+  const zoom=Math.min(from.zoom,to.zoom,15);
+  const lift={...from,zoom,pitch:Math.min(from.pitch,45)};
+  const approach={...to,zoom,pitch:Math.min(to.pitch,45)};
+  return t<.25 ? blend(from,lift,smooth(t*4)) :
+    t<.75 ? blend(lift,approach,smooth((t-.25)*2)) :
+    blend(approach,to,smooth((t-.75)*4));
 }
 // Dense whole-Grappa seeks used ~4,900 unique / 12,400 total tiles. The measured
 // sustained upper-climb burst (923 unique / 2,940 loads per ~17 simulated min)
@@ -322,6 +347,22 @@ export function cameraPose(a, snapshot, refinements={}) {
   const before=positionAt(a,Math.max(0,d-(mode==='follow' ? followMotion.behindM : 180)));
   const after=positionAt(a,Math.min(a.distanceM,d+(mode==='follow' ? followMotion.aheadM : 300)));
   const course=Math.atan2((after.lon-before.lon)*Math.cos(p.lat*Math.PI/180),after.lat-before.lat)*180/Math.PI;
+  // Follow's perspective is independent of whole-route / selected-section
+  // framing (and the legacy adapter's cameraMode contract).
+  if(mode==='follow' && refinements.view && refinements.view!=='rider') {
+    const zoom=Math.max(flyoverLimits.minZoom,Math.min(flyoverLimits.maxZoom,
+      Number.isFinite(refinements.zoom)?refinements.zoom:12.6));
+    const view=refinements.view;
+    const ahead=positionAt(a,Math.min(a.distanceM,d+70));
+    return {
+      center:view==='chase'?[ahead.lon,ahead.lat]:[p.lon,p.lat],
+      bearing:view==='aerial'?0:view==='side'?course+90:
+        view==='cinematic'?course-35+12*Math.sin(d/4000):course,
+      pitch:view==='aerial'?20:view==='side'?55:view==='cinematic'?50:55,
+      zoom:view==='chase'?13+(zoom-10)/2:view==='side'?12.5+(zoom-10)*3.5/6:
+        view==='cinematic'?12+(zoom-10)*2/3:zoom,
+    };
+  }
   const side=refinements.side===-1 ? -1 : 1;
   const bearing=mode==='overview' ? 0 : mode==='side' ? course+90*side :
     mode==='cinematic' ? course-35+20*Math.sin(d/3000) : course;

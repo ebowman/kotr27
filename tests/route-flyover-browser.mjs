@@ -6,8 +6,9 @@ import { once } from 'node:events';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { mkdtemp,mkdir,readdir,readFile,realpath,rm } from 'node:fs/promises';
+import { appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join,extname } from 'node:path';
+import { join,extname,isAbsolute } from 'node:path';
 import { crc32,deflateSync } from 'node:zlib';
 import { build } from '../tools/build-release.mjs';
 import { readRoutePack } from '../tools/route-pack.mjs';
@@ -129,17 +130,116 @@ const focusLifecycleProbe=`
   window.addEventListener('blur',e=>record('blur',{trusted:e.isTrusted}));
 })();`;
 
+async function disposeFixture({cleanups,server,jobs,temp,errors,stage=()=>{}}) {
+  const failures=[];
+  const attempt=async(name,operation)=>{
+    stage(name+'.begin');
+    try {await operation();stage(name+'.done');}
+    catch(error) {
+      failures.push(error);
+      stage(name+'.failed',{message:String(error.message??error),stack:error.stack?.slice(0,4000)});
+    }
+  };
+  // A rejected browser/profile cleanup must not strand the HTTP listener.
+  // Finish every owned teardown step, then fail with the original error(s).
+  for(const close of cleanups)await attempt('teardown.browser',close);
+  await attempt('teardown.server',async()=>{
+    if(!server?.listening)return;
+    const closed=new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
+    server.closeAllConnections();await closed;
+  });
+  await attempt('teardown.jobs',async()=>{
+    const settled=await Promise.allSettled([...jobs]);
+    failures.push(...settled.filter(r=>r.status==='rejected').map(r=>r.reason));
+  });
+  await attempt('teardown.files',()=>rm(temp,{recursive:true,force:true}));
+  await attempt('teardown.errors',()=>assert.deepEqual(errors,[]));
+  if(failures.length===1)throw failures[0];
+  if(failures.length)throw new AggregateError(failures,'Fixture teardown failed');
+}
+
+test('native fixture teardown releases later resources and preserves cleanup failures',async t=>{
+  const temp=await mkdtemp(join(tmpdir(),'kotr-flyover-cleanup-')),server=createServer();
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  // Emergency cleanup belongs only to this regression test, not the fixture.
+  t.after(async()=>{
+    if(server.listening) {const closed=once(server,'close');server.close();server.closeAllConnections();await closed;}
+    await rm(temp,{recursive:true,force:true});
+  });
+  const failure=Error('injected browser cleanup failure'),calls=[];
+  await assert.rejects(disposeFixture({
+    cleanups:[async()=>{calls.push('first');throw failure;},async()=>calls.push('second')],
+    server,jobs:new Set(),temp,errors:[],
+  }),error=>error===failure);
+  assert.equal(server.listening,false,'a browser cleanup error must not leave the HTTP listener alive');
+  assert.deepEqual(calls,['first','second'],'later owned browser cleanups still execute');
+  await assert.rejects(readdir(temp),{code:'ENOENT'});
+});
+
+test('native fixture teardown drains jobs and reports every failure without masking assertions',async t=>{
+  const temp=await mkdtemp(join(tmpdir(),'kotr-flyover-cleanup-'));
+  t.after(()=>rm(temp,{recursive:true,force:true}));
+  const failure=Error('injected Fetch job failure');let drained=false;
+  const job=new Promise((_,reject)=>setTimeout(()=>{drained=true;reject(failure);},10));
+  job.catch(()=>{}); // The teardown still inspects the original rejected promise.
+  await assert.rejects(disposeFixture({
+    cleanups:[],jobs:new Set([job]),temp,errors:['observed fixture error'],
+  }),error=>{
+    assert.ok(error instanceof AggregateError);
+    assert.equal(error.errors.length,2);
+    assert.equal(error.errors[0],failure);
+    assert.ok(error.errors[1] instanceof assert.AssertionError);
+    return true;
+  });
+  assert.equal(drained,true);
+  await assert.rejects(readdir(temp),{code:'ENOENT'});
+});
+
 async function fixture(t,{real=false,headless=true,traceFocus=false}={}) {
   const temp=await mkdtemp(join(tmpdir(),'kotr-flyover-')),out=join(temp,'public');
   const cleanups=[],jobs=new Set(),errors=[],network=[],lifecycle=[];
+  const jobDetails=new Map(),diagnosticPath=process.env.FLYOVER_DIAGNOSTICS;
+  if(diagnosticPath)assert.ok(isAbsolute(diagnosticPath),'Fixture diagnostics require an absolute external path');
+  let phase='initializing',records=0;
   let server,ridge;
+  const resources=()=>({phase,serverListening:!!server?.listening,jobs:jobs.size,
+    pending:[...jobDetails.values()].slice(-12).map(p=>({...p,ageMs:Math.round(performance.now()-p.at)})),
+    errors:errors.slice(-8),resourceTypes:process.getActiveResourcesInfo()});
+  const record=(event,detail={})=>{
+    if(!diagnosticPath || records++>=128)return;
+    const entry={test:t.name,at:new Date().toISOString(),event,...detail};
+    // Immediate durable evidence, independent of buffered test reporters.
+    // Only public fixture paths (never query strings), bounded stacks and counts.
+    const full=JSON.stringify(entry);
+    const line=full.length<=16384?full:JSON.stringify({
+      test:t.name,at:entry.at,event,truncated:true,detail:full.slice(0,6000),
+    });
+    appendFileSync(diagnosticPath,line+'\n');
+    console.log('Fixture diagnostic: '+line);
+  };
+  const stage=(next,detail={})=>{phase=next;record(next,{...resources(),...detail});};
+  const errorDetail=e=>({name:e.name,code:e.code,message:String(e.message??e).slice(0,2000),stack:e.stack?.slice(0,4000),
+    errors:e instanceof AggregateError?e.errors.slice(0,8).map(error=>({message:String(error.message??error).slice(0,2000),stack:error.stack?.slice(0,2000)})):undefined});
+  const track=(operation,kind,path)=>{
+    const job=operation.finally(()=>{jobs.delete(job);jobDetails.delete(job);});
+    jobs.add(job);jobDetails.set(job,{kind,path,at:performance.now()});return job;
+  };
+  const monitor=(error,origin)=>record('node.uncaught',{origin,error:errorDetail(error),...resources()});
+  if(diagnosticPath)process.on('uncaughtExceptionMonitor',monitor);
+  const watchdog=diagnosticPath?setInterval(()=>record('fixture.resources',resources()),10000):null;
+  watchdog?.unref(); // Diagnostic only; never keeps a passing process alive.
+  stage('fixture.begin');
   t.after(async()=>{
-    for(const close of cleanups)await close();
-    if(server?.listening) {
-      const closed=new Promise(resolve=>server.close(resolve));server.closeAllConnections();await closed;
+    stage('teardown.begin');
+    try {
+      await disposeFixture({cleanups,server,jobs,temp,errors,stage});
+      stage('teardown.done');
+    } catch(error) {
+      record('teardown.error',{error:errorDetail(error),...resources()});
+      throw error;
+    } finally {
+      clearInterval(watchdog);process.off('uncaughtExceptionMonitor',monitor);
     }
-    await Promise.all([...jobs]);await rm(temp,{recursive:true,force:true});
-    assert.deepEqual(errors,[]);
   });
   let source='.';
   if(process.env.FLYOVER_BASELINE) {
@@ -190,22 +290,33 @@ async function fixture(t,{real=false,headless=true,traceFocus=false}={}) {
     res.writeHead(200,{'Content-Type':types[extname(path)],'Cache-Control':'no-store'}).end(data);
   }
   server=createServer((req,res)=>{
-    const job=serve(req,res).catch(e=>{errors.push(String(e));res.destroy();}).finally(()=>jobs.delete(job));jobs.add(job);
+    const path=new URL(req.url,'http://localhost').pathname;
+    track(serve(req,res).catch(e=>{
+      errors.push(String(e));record('serve.error',{path,error:errorDetail(e)});res.destroy();
+    }),'serve',path);
   });
   server.listen(0,'127.0.0.1');await once(server,'listening');
   const b=await browser({after:fn=>cleanups.push(fn)},(m,cmd)=>{
+    if(m.method==='Runtime.exceptionThrown') {
+      const e=m.params.exceptionDetails;
+      record('browser.exception',{text:e.text,description:e.exception?.description?.slice(0,4000),
+        frames:e.stackTrace?.callFrames?.slice(0,8).map(f=>({...f,url:f.url.split('?')[0]}))});
+    }
     if(m.method==='Network.requestWillBeSent')network.push(m.params.request.url);
     if(m.method==='Page.lifecycleEvent')lifecycle.push(m.params);
     if(m.method==='Fetch.requestPaused') {
       const p=m.params,url=p.request.url;
       const body=url.endsWith('mapbox-gl.js') ? sdk : url.endsWith('mapbox-gl.css') ? css : '';
-      const job=(real && body ? cmd('Fetch.fulfillRequest',{requestId:p.requestId,responseCode:200,
+      const path=new URL(url).pathname,method=real && body?'Fetch.fulfillRequest':'Fetch.failRequest';
+      track((real && body ? cmd('Fetch.fulfillRequest',{requestId:p.requestId,responseCode:200,
         responseHeaders:[{name:'Content-Type',value:url.endsWith('.css') ? 'text/css' : 'text/javascript'}],
         body:Buffer.from(body).toString('base64')}) :
         cmd('Fetch.failRequest',{requestId:p.requestId,errorReason:'BlockedByClient'}))
-        .catch(e=>errors.push(String(e))).finally(()=>jobs.delete(job));jobs.add(job);
+        .catch(e=>{errors.push(String(e));record('fetch.error',{method,path,requestId:p.requestId,error:errorDetail(e),...resources()});}),
+      method,path);
     }
-  },{headless});
+  },{headless,diagnostic:(event,detail)=>record(event,{...detail,...resources()})});
+  stage('fixture.browser.ready');
   await b.cmd('Page.enable');await b.cmd('Network.enable');
   if(traceFocus)await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:focusLifecycleProbe});
   await b.cmd('Page.setLifecycleEventsEnabled',{enabled:true});
@@ -236,7 +347,7 @@ async function fixture(t,{real=false,headless=true,traceFocus=false}={}) {
       return s.identity?.routeId===r.id && s.identity?.revisionId===r.currentRevisionId && s.position;
     });
   }
-  return {...b,base,pack,files,network,navigate,evaluate,command,setRidge:p=>{ridge=p;},
+  return {...b,base,pack,files,network,navigate,evaluate,command,traceStage:stage,traceError:(event,error)=>record(event,{error:errorDetail(error),...resources()}),setRidge:p=>{ridge=p;},
     snapshot:()=>command('getSnapshot'),
     select:r=>evaluate(`import('./${shell}').then(m=>m.navigateSelection({area:'explore',view:'flyover',routeId:'${r.id}',revisionId:'${r.currentRevisionId}',dayId:null,variantId:null}))`),
   };
@@ -400,7 +511,11 @@ async function nativeDrag(f,t) {
       current:pointerProbe.sample(),history:pointerProbe.history,events:pointerProbe.events,
       shifts:pointerProbe.shifts,updates:pointerProbe.updates,focus:pointerProbe.focus})`))}`);
     throw error;
-  } finally { await f.js('pointerProbe.dispose()'); }
+  } finally {
+    f.traceStage('drag.probe.dispose.begin');
+    await f.js('pointerProbe.dispose()');
+    f.traceStage('drag.probe.dispose.done');
+  }
 }
 
 async function nativeClick(f,id) {
@@ -420,6 +535,7 @@ async function nativeClick(f,id) {
 
 test('native focus refresh retains terrain but invalidates stale proof before a verified drag', {timeout:120000},async t=>{
   const f=await fixture(t,{real:true,traceFocus:true});
+  try {
   await f.cmd('Emulation.setDeviceMetricsOverride',{width:800,height:900,deviceScaleFactor:1,mobile:false});
   await f.navigate(f.pack.catalog.routes.find(r=>r.name.startsWith('D1')));
   await f.command('seekDistance',(await f.snapshot()).totalDistanceM*.5);
@@ -480,9 +596,17 @@ test('native focus refresh retains terrain but invalidates stale proof before a 
   assert.equal(negative.render.proof.current,false,'A previous frame cannot qualify the new camera update.');
   assert.equal(result.pointer.events.length,0,'No mouse input before the actual canvas is hittable.');
   await nativeDrag(f,t);
+  f.traceStage('focus.snapshot.begin');
   const after=await f.snapshot();
-  for(const key of ['distanceM','position','estimatedRide','recordedClock'])assert.deepEqual(after[key],before[key]);
+  f.traceStage('focus.snapshot.done');
+  for(const key of ['distanceM','position','estimatedRide','recordedClock']) {
+    f.traceStage('focus.assert.'+key);
+    assert.deepEqual(after[key],before[key]);
+  }
+  f.traceStage('focus.assert.exceptions',{exceptions:f.exceptions.slice(-8)});
   assert.deepEqual(f.exceptions,[]);
+  f.traceStage('focus.body.done');
+  } catch(error) {f.traceError('focus.body.error',error);throw error;}
 });
 
 test('native same-preset reselection and refinements reconcile manual UI with the actual camera', {timeout:120000},async t=>{

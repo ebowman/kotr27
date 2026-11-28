@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, extname, join, normalize } from 'node:path';
 import { build } from '../tools/build-release.mjs';
 import { readRoutePack } from '../tools/route-pack.mjs';
-import { browser, startupPageTarget, until } from './browser.mjs';
+import { browser, browserCommandTimeout, startupPageTarget, until } from './browser.mjs';
 
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const retired=/^(?:assets\/(?:semonzo|flyover)|js\/(?:example-catalog|semonzo-profile|rider-controls|chapter-reveal|plan-comparison))\./;
@@ -38,6 +38,19 @@ test('browser startup selects only the unique command-line blank page',async()=>
   await assert.rejects(startupPageTarget(async()=>({targetInfos:[{...page,targetId:''}]})),/no target ID/);
   const error=Error('discovery failed');
   await assert.rejects(startupPageTarget(async()=>{throw error;}),e=>e===error);
+  await assert.rejects(startupPageTarget(async()=>assert.fail('Expired deadline must not issue a command'),
+    {deadline:performance.now()-1}),/60 s total budget/);
+});
+
+test('browser bootstrap shares one finite deadline; post-startup commands retain 15 seconds',()=>{
+  const deadline=61000;
+  assert.equal(browserCommandTimeout(deadline,1000),60000);
+  assert.equal(browserCommandTimeout(deadline,21000),40000);
+  assert.equal(browserCommandTimeout(deadline,60999),1);
+  assert.equal(browserCommandTimeout(deadline,61000),0);
+  assert.equal(browserCommandTimeout(deadline,71000),0);
+  for(const now of [1000,61000,1000000])
+    assert.equal(browserCommandTimeout(undefined,now),15000);
 });
 
 test('release/offline graph omits placeholder, pins every import, preserves seven identities and every asset byte',async t=>{

@@ -77,8 +77,10 @@ figcaption,.map-footer{display:flex;justify-content:space-between;padding:0 28px
 #player-map{width:100%;height:100%;padding:115px 20px 120px}
 #terrain{position:absolute;inset:0}
 #terrain:empty{visibility:hidden}
-.camera-distance{position:relative;display:grid;grid-template-columns:1fr 1fr 44px 44px;gap:0;padding:0 4px;align-self:flex-start;margin:6px 24px 24dvh;flex-shrink:0;max-width:calc(100% - 48px)}
-.camera-distance button{min-width:44px;min-height:44px;padding:6px 10px}
+.camera-distance{position:relative;display:flex;flex-wrap:wrap;gap:0;padding:0 4px;align-self:flex-start;margin:6px 24px 24dvh;flex-shrink:0;max-width:calc(100% - 48px)}
+.camera-distance button{min-width:44px;min-height:44px;padding:6px 8px;font-size:.75rem}
+.camera-label{flex-basis:100%;padding:5px 8px 0;font-size:.625rem;letter-spacing:1px;text-transform:uppercase;color:#bdcbbf}
+.camera-zoom{display:flex;margin-left:auto}
 .camera-distance small{grid-column:1/-1;font-size:.625rem;line-height:1.3;padding:0 4px 2px;color:#bdcbbf}
 .camera-distance [aria-pressed=true]{color:#ffe097;background:#dfb76719;box-shadow:inset 0 -2px var(--ochre)}
 .player-header{position:absolute;top:24px;left:28px;right:28px;display:flex;align-items:start;gap:12px;pointer-events:none}

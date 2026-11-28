@@ -973,7 +973,7 @@ test('built moving camera: trusted wheel/buttons/keyboard/pinch retain zoom and 
     await pointer('return-rider');await currentTerrain(b);
     const start=await state();
     assert.equal(start.zoom,12.6);
-    assert.equal(start.pitch,45);
+    assert.equal(start.pitch,20);
     await b.js(`(()=>{
       window.zoomEvidence={frames:[],proofs:[],inputs:[],gestures:[],hidden:0};
       const el=document.getElementById('terrain'),map=observedTerrain;
@@ -1064,7 +1064,7 @@ test('built moving camera: trusted wheel/buttons/keyboard/pinch retain zoom and 
     assert.ok(evidence.proofs.filter(p=>p.ok && p.mode==='follow' && p.road && p.clear).length>10);
     assert.ok(evidence.inputs.filter(e=>e.type==='wheel' && e.trusted && e.target==='CANVAS').length===5);
     assert.ok(evidence.inputs.some(e=>e.type==='keydown' && e.trusted && e.target==='CANVAS'));
-    const invalid=evidence.frames.filter(p=>!Number.isFinite(p.zoom) || p.zoom<10 || p.zoom>16 || Math.abs(p.pitch-45)>1e-8);
+    const invalid=evidence.frames.filter(p=>!Number.isFinite(p.zoom) || p.zoom<10 || p.zoom>16 || Math.abs(p.pitch-start.pitch)>1e-8);
     assert.deepEqual(invalid,[],'Finite bounded zoom and unchanged pitch on every rendered frame');
     await pointer('play');const paused=await state();
     await sleep(300);assert.equal((await state()).distance,paused.distance);
@@ -1133,6 +1133,144 @@ async function screenshot(b,name) {
   const {data}=await b.cmd('Page.captureScreenshot',{format:'png'});
   await writeFile(join(dir,name+'.png'),Buffer.from(data,'base64'));
 }
+
+for(const [width,height] of [[1440,900],[375,812]])
+test(`built five viewpoints ${width}: native presets, moving zoom, transition replacement and state isolation`,async t=>{
+  const f=await fixture(t),b=await f.chrome();
+  await b.cmd('Page.enable');
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+  if(width===375)await b.cmd('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
+  await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+    Object.defineProperty(window,'mapboxgl',{configurable:true,set(gl){
+      Object.defineProperty(window,'mapboxgl',{value:gl,configurable:true});
+      gl.Map=new Proxy(gl.Map,{construct(T,args){return window.observedTerrain=new T(...args);}});
+    }});`});
+  await b.cmd('Page.navigate',{url:f.base});await ready(b);
+  const pointer=async id=>{
+    if(id.startsWith('#'))await b.js(`document.querySelector(${JSON.stringify(id)}).scrollIntoView({block:'center'})`);
+    else if(['main-climb','pin-baseline','profile-close'].includes(id))
+      await b.js(`document.getElementById('${id}').scrollIntoView({block:'center'})`);
+    const p=await b.js(`(()=>{
+      const el=${id.startsWith('#')?`document.querySelector(${JSON.stringify(id)})`:`document.getElementById('${id}')`},r=el.getBoundingClientRect();
+      return {x:r.x+r.width/2,y:r.y+r.height/2,w:r.width,h:r.height,
+        hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+    })()`);
+    assert.ok(p.hit && p.w>=44 && p.h>=(id==='player-route'?28:44),JSON.stringify({id,...p}));
+    if(width===375) {
+      await b.cmd('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:p.x,y:p.y}]});
+      await b.cmd('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    } else {
+      await b.cmd('Input.dispatchMouseEvent',{type:'mousePressed',x:p.x,y:p.y,button:'left',clickCount:1});
+      await b.cmd('Input.dispatchMouseEvent',{type:'mouseReleased',x:p.x,y:p.y,button:'left',clickCount:1});
+    }
+  };
+  const state=()=>b.js(`({
+    ...document.getElementById('cockpit').dataset,
+    gear:document.getElementById('ride-gear').textContent,
+    effort:document.querySelector('.efforts [aria-pressed=true]')?.textContent,
+    rate:document.getElementById('playback-rate').value,
+    comparison:document.getElementById('comparison-notice').textContent,
+    playing:document.getElementById('play').getAttribute('aria-label')==='Pause route preview'
+  })`);
+  const camera=()=>b.js(`({
+    ...JSON.parse(document.getElementById('terrain').dataset.camera),
+    actualZoom:observedTerrain.getZoom(),actualPitch:observedTerrain.getPitch(),
+    actualBearing:observedTerrain.getBearing(),
+    transition:document.getElementById('terrain').dataset.transition,
+    visible:getComputedStyle(document.getElementById('terrain')).visibility,
+    available:document.getElementById('player').classList.contains('online')
+  })`);
+  await pointer('fly');await currentTerrain(b);
+  await pointer('profile-toggle');await pointer('profile-details-toggle');
+  await pointer('main-climb');await pointer('pin-baseline');await pointer('profile-close');
+  await pointer('return-rider');await currentTerrain(b);
+  await b.js(`(()=>{
+    window.presetSwitches=[];
+    window.presetFrames=[];
+    observedTerrain.on('render',()=>{
+      const m=observedTerrain,p=m.getFreeCameraOptions().position,ground=m.queryTerrainElevation(p.toLngLat());
+      const el=document.getElementById('terrain'),proof=JSON.parse(el.dataset.frame||'{}');
+      presetFrames.push({zoom:m.getZoom(),pitch:m.getPitch(),
+        clearance:Number.isFinite(ground)?p.toAltitude()-ground:null,
+        transition:el.dataset.transition==='true',current:proof.current,
+        visible:getComputedStyle(el).visibility,online:document.getElementById('player').classList.contains('online')});
+      if(presetFrames.length>3000)presetFrames.shift();
+    });
+    document.addEventListener('click',e=>{
+      if(!e.target.id.startsWith('view-'))return;
+      const m=observedTerrain,entry={id:e.target.id,trusted:e.isTrusted,
+        before:{zoom:m.getZoom(),pitch:m.getPitch(),bearing:m.getBearing()}};
+      queueMicrotask(()=>{entry.after={zoom:m.getZoom(),pitch:m.getPitch(),bearing:m.getBearing()};
+        presetSwitches.push(entry);});
+    },true);
+  })()`);
+  const poses=[];
+  for(const view of ['chase','aerial','side','cinematic','rider']) {
+    const before=await state(),old=await camera();
+    await pointer('view-'+view);
+    await until(async()=>!(await camera()).transition || (await camera()).transition==='false');
+    await sleep(350);
+    assert.deepEqual(await state(),before,'Paused viewpoint changes cannot change the trial or controls');
+    if(view==='rider')await currentTerrain(b);
+    const c=await camera();
+    assert.equal(c.view,view);assert.equal(c.desiredZoom,old.desiredZoom);
+    assert.ok(c.available && c.visible==='visible',JSON.stringify(c));
+    poses.push({view,...c});
+    await screenshot(b,`presets-${width}-${view}`);
+    await pointer('play');
+    const moving=await state();
+    await pointer('view-'+(view==='chase'?'aerial':'chase'));
+    await pointer('view-'+view);
+    await pointer('zoom-nearer');await sleep(600);
+    const zoomed=await camera(),after=await state();
+    assert.equal(zoomed.desiredZoom,c.desiredZoom+.5);
+    assert.ok(after.playing && Number(after.seconds)>Number(moving.seconds));
+    assert.ok(Number(after.distance)>Number(moving.distance));
+    assert.equal(after.rate,moving.rate);assert.equal(after.gear,moving.gear);
+    assert.equal(after.effort,moving.effort);assert.equal(after.comparison,moving.comparison);
+    await pointer('zoom-farther');await pointer('play');
+  }
+  t.diagnostic(JSON.stringify({width,poses:poses.map(({view,actualZoom,actualPitch,actualBearing,clearance})=>
+    ({view,actualZoom,actualPitch,actualBearing,clearance}))}));
+  assert.equal(new Set(poses.map(p=>`${Math.round(p.actualPitch)}:${Math.round(p.actualBearing)}:${p.actualZoom.toFixed(1)}`)).size,5);
+  assert.ok(await b.js(`document.getElementById('player').scrollWidth<=innerWidth`));
+  // Rapid replacement must start from the last applied pose and finish only
+  // the latest selection. Observe, but never modify, the actual SDK camera.
+  await pointer('view-side');await sleep(120);
+  await pointer('view-chase');
+  const replacement=await b.js(`presetSwitches.at(-1)`);
+  assert.ok(replacement.trusted);
+  assert.ok(Math.abs(replacement.after.zoom-replacement.before.zoom)<.01,JSON.stringify(replacement));
+  await until(async()=>(await camera()).transition==='false');
+  assert.equal((await camera()).view,'chase');
+  await b.cmd('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+  await pointer('view-cinematic');
+  assert.equal((await camera()).transition,'false');
+  // Trusted keyboard inspection and Return keep the selected perspective.
+  await b.js(`observedTerrain.getCanvas().focus()`);
+  await b.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowRight',code:'ArrowRight'});
+  await b.cmd('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowRight',code:'ArrowRight'});
+  await pointer('return-rider');
+  assert.equal((await camera()).view,'cinematic');
+  await b.cmd('Emulation.setEmulatedMedia',{features:[]});
+  await pointer('view-rider');
+  const oldRoute=await b.js(`document.getElementById('player-route').value`);
+  const frames=await b.js(`presetFrames`);
+  assert.ok(frames.some(p=>p.transition));
+  assert.ok(frames.every(p=>p.visible==='visible' && p.online),'No loading/2D flashes');
+  assert.ok(frames.every(p=>!p.transition || !p.current),'Transition never masquerades as current target proof');
+  assert.ok(frames.every(p=>p.clearance===null || p.clearance>=1.9),
+    JSON.stringify(frames.filter(p=>p.clearance!==null && p.clearance<1.9)));
+  await pointer('back');
+  await pointer('#variants button[aria-pressed="false"]');await ready(b);
+  assert.notEqual(await b.js(`document.getElementById('player-route').value`),oldRoute);
+  await pointer('fly');
+  await until(()=>b.js(`document.getElementById('view-aerial').getAttribute('aria-pressed')==='true'`));
+  await currentTerrain(b);await sleep(1500);
+  assert.equal((await camera()).view,'aerial');
+  assert.equal((await camera()).desiredZoom,12.6);
+  assert.deepEqual(b.exceptions,[]);
+});
 
 for (const [width,height] of [[1440,900],[375,812]])
 test(`built compact cockpit ${width}: native paused controls, road/profile, disclosures and 200% text`,async t=>{

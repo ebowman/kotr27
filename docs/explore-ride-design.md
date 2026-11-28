@@ -1,5 +1,396 @@
 # Explore the ride — experience contract v1
 
+## Five primary viewpoints — 2026-11-28, kotr27-qy7.2
+
+Implementation candidate: **ready for narrow independent offline re-review**.
+The latest independent review passed camera/model, native desktop/375/moving-input,
+legacy/fixture and private-boundary checks, with no camera gap. It found an offline
+initialization failure. The subsequent startup-only correction proves/fixes a
+fixture synchronization race; the full journey then reached a separate save
+completion timeout. An explicitly assigned follow-up corrected that fixture's
+missing save-promise synchronization, with red/green atomic-commit evidence and
+passing disconnected/negative journeys. No overall independent PASS is claimed.
+Scope excludes scrubbing and publication. The 2026 source controls are the
+interaction reference; no new successful live-2026 comparison is claimed.
+
+- A labelled, always-visible **Viewpoint** strip offers Rider, Chase,
+  **Birds-eye** (the existing `aerial` API value), Side and Cinematic. Zoom is
+  adjacent and remains usable while playing. Both public HTML entries agree.
+  At 375px zoom wraps as a pair; the compass sits below, not behind the strip.
+  Whole-route Overview and selected Section remain separate framing operations.
+- Shared `createRideCamera` / `cameraPose` retain the same zoom preference.
+  Chase targets 70 m ahead with a closer trailing, 55° view. Birds-eye is wider,
+  north-up, 20° context. Side turns 90° across the course at 55° to expose the
+  hillside/climbing profile. Cinematic is a wider 50° trailing-quarter view:
+  only ±12° composition drift over kilometres, with existing bounded follow yaw;
+  no independent orbit clock or fast spinning. Each elevated preset maps the
+  entire zoom preference range monotonically, without dead zones at the limits.
+- Rider retains the existing DEM-relative 2–9 m geometry and truthful elevated
+  fallback. These are approximate terrain views, not reconstructed road surfaces,
+  road cuts, literal eyesight or Street View.
+- Preset changes interpolate over 1.4 s from the **actually applied** SDK orbit.
+  Near-road changes lift before translating/turning and descend at the destination.
+  Actual interpolated clearance is checked before composition; unknown near-ground
+  geometry widens instead of borrowing another coordinate's elevation. Late DEM
+  recovery also transitions from the applied elevated pose. Pending target proof
+  is explicitly noncurrent during transitions. Rapid selection replaces the old
+  transition; seeks/framing/manual inspection cancel it, and disposal owns its RAF.
+  Reduced motion applies the safe destination without animated interpolation.
+- Once Rider detail is requested, retain that DEM/imagery source through preset
+  changes rather than switch surfaces mid-transition. The existing bounded
+  detailed-view lifetime budget, concurrency/cache limits and pixel ceiling are
+  unchanged. No SDK constraint flags, physics or route data were patched.
+  Primary preset handling is an explicit adapter opt-in; merely owning zoom state
+  does not override the legacy adapter's cameraMode/pitch refinements.
+  Native follow wheel/keyboard/pinch express the shared zoom preference;
+  inspection remains manual and Return restores the selected viewpoint.
+
+### Actual evidence and validation history
+
+All helpers use ephemeral builds/servers and isolated Chrome profiles; port 4177
+and user tabs were untouched. Screenshots are outside the repository in
+`/tmp/kotr27-qy7-2-final-evidence/presets-{1440,375}-{chase,aerial,side,cinematic,rider}.png`.
+They were opened and visually inspected, not inferred from dataset flags.
+These ten images were refreshed after the final primary/legacy opt-in correction.
+Earlier partial/resumed evidence remains separately in
+`/tmp/kotr27-qy7-2-evidence/` and `/tmp/kotr27-qy7-2-resumed-evidence/`.
+
+- Desktop images show the trailing road/switchbacks in Chase, surrounding valley
+  and route in Birds-eye, the cross-slope road in Side, the offset wide composition
+  in Cinematic and forward near-road ink in Rider. They include the final
+  compass-spacing/recovery refinements.
+- Phone images show all five views, visible playback,
+  gear/cadence and effort, no horizontal overflow, and the separated compass/zoom
+  controls. At the sampled climb the actual zoom/pitch were Chase **14.3/55°**,
+  Birds-eye **12.6/20°**, Side **14.017/55°**, Cinematic **13.733/50°** and
+  Rider **22.144/77.912°**, with **3.361 m** DEM clearance. Desktop Rider measured
+  **22.263/78.521°**, also **3.361 m** clearance.
+- Native mouse (desktop) / touch (phone) journeys selected all modes, exercised
+  moving zoom, checked paused distance/time/work/control/comparison equality and
+  retained zoom preference. Both completed runs also switched each preset
+  during playback at 16×, verified rapid replacement at the actual click boundary,
+  reduced motion and keyboard inspection/Return. Native Back → Standard variant
+  → Fly while a transition was pending replaced the route and restored its
+  default camera without a stale transition overwriting it.
+- Render-time sampling passed: no hidden/2D frames during the measured journey,
+  no transition pretending to have current target proof, and every numeric
+  sampled camera/DEM clearance ≥1.9 m. Unknown DEM remains unknown, not a proven
+  clearance. This supplements the actual screenshots and strict final Rider proof.
+
+| Command | Actual result |
+|---|---|
+| `node --test tests/route-flyover.mjs tests/ride-simulation.mjs tests/ride-clock.mjs tests/ride-comparison.mjs` | **66 passed**, final run. New tests cover all-route distinct preset geometry, monotonic zoom, untouched snapshots, near-road transition stages, shortest yaw, rapid replacement, seek cancellation, reduced motion, explicit legacy opt-in boundary and cleanup. Existing delayed-tile, unsafe DEM, budgets, DPR and model/accounting regressions pass. |
+| Earlier `--test-name-pattern='built five viewpoints'` and width-focused runs | **Not passed then.** Partial journeys ended at native select-keyboard route selection; subsequent Chrome startup failures exhausted two retries. The operator explicitly authorized resumption after quitting Chrome. These failures are not erased by the new passes. |
+| `DEBUG_CHROME=1 RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-qy7-2-resumed-evidence node --test --test-name-pattern='built five viewpoints 1440' tests/rider-home.mjs` | **Passed**, ~29.8 s test time. Existing 15-second startup timeout unchanged; no implementation/test edits were needed. |
+| Same environment, `node --test --test-name-pattern='built five viewpoints 375\|built moving camera' tests/rider-home.mjs` | Earlier resumed run: **1 passed, 1 failed.** Full 375px journey passed; moving-input startup exceeded 15 s. Work stopped pending the second operator-authorized recovery below. |
+| `node --test --test-name-pattern='browser startup\|browser bootstrap' tests/release.mjs` | **2 passed.** Shared finite bootstrap deadline, no commands after exhaustion, unique blank-page selection and unchanged 15 s ordinary-command budget. |
+| `RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-qy7-2-final-evidence node --test --test-name-pattern='built five viewpoints' tests/rider-home.mjs` | **2 passed** on the final primary/legacy wiring, ~56.0 s desktop / 30.3 s phone test duration. These durations include setup/journeys, not measured bootstrap duration. |
+| `RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-qy7-2-resumed-evidence node --test --test-name-pattern='built moving camera' tests/rider-home.mjs` | **Passed**, desktop and 375px wheel/buttons/keyboard/pinch, actual camera scale, clock/rate, pan/Return, bounds, seek and offline disposal. 510/518 sampled render frames, 41 valid proofs each; 18/14 tile requests under the unchanged 240 limit. Initial run exposed the keyboard-step regression corrected below. |
+| `node --test --test-name-pattern='built public terrain → private → public' tests/ride-relive-browser.mjs` | **Passed**, including final opt-in wiring: provider removed before upload, zero requests after the boundary and zero private provider inputs. An earlier pass saw seven already-queued public viewport tile requests, no private requests. |
+| `node --test --test-name-pattern='opt-in → truly disconnected' tests/offline-packs.mjs` | Final run **passed**: actual disconnected reload/profile/export, cache isolation and deletion. Earlier run timed out waiting for “Saved complete”; no offline runtime code or assertion/timing was changed. Added read-only failure diagnostics before the final run. Cause of the earlier timeout is **unproven**, not called an unrelated baseline failure. |
+| `node --test --test-name-pattern='native Chrome packaged controls\|native focus refresh\|native same-preset reselection' tests/route-flyover-browser.mjs` | Final run **3 passed**: seven-route packaged controls, reduced motion/rapid cameras/denied SDK/exact times; focus-refresh proof/drag; same-preset reselect, pitch/zoom refinements, swap-side and Return. Initial selection was 2 passed/1 failed, identifying the explicit opt-in bug corrected below. |
+| `node --check` on all changed `.mjs` files; scoped `git diff --check` | **Passed**. |
+
+Earlier deterministic expectation corrections reflect intentional Birds-eye 20°
+and transition-noncurrent proof, not weakened terrain gates. A new shortest-yaw
+test was corrected to compare wrapped angles, and the native rapid-switch check
+now reads before/after the same trusted click rather than conflating touch delivery
+latency with a jump.
+Final static inspection also caught and corrected Rider → manual input ownership:
+SDK keyboard/zoom are restored, and the transition diagnostic clears on manual
+entry. The deterministic test now explicitly covers both that handoff and Return.
+The final native journeys include the final runtime; the explicit Rider manual
+handler-state assertion remains deterministic coverage, not an assertion that
+every manual gesture was exercised in these screenshots.
+
+### Bounded recovery and concrete corrections
+
+The operator authorized recovery **2/2** after the renewed 15 s startup failure:
+one **60-second total bootstrap deadline** in `tests/browser.mjs`, covering target
+discovery, attachment and initial Runtime enable, not 60 s per command. Failure
+includes at most the last 8,192 stderr bytes. Every post-bootstrap command stays
+at 15 s; application waits, tile budgets, simulation accounting and privacy gates
+were not extended. No command retry was added. All subsequent qualification
+processes started within that bound; exact startup durations were not instrumented.
+This restores measurable progress, not proof of the shared-host hypothesis.
+
+The earlier failed startup's captured stderr contained
+`Trying to load the allocator multiple times. This is *not* supported.`
+Successful Chrome processes also emitted that warning and repeated
+`CVDisplayLinkCreateWithCGDisplay failed. CVReturn: -6670`. Neither message,
+quitting Chrome, nor the subsequent success proves a contention/root cause.
+
+Two actual coupled regressions were fixed rather than waived:
+
+1. Elevated-view keyboard zoom had inherited Rider's half-step, unlike the SDK's
+   full step. Restored full-step keyboard intent for elevated presets; Rider keeps
+   its existing half-step. The failing `key.zoom < far.zoom` assertion now passes
+   unchanged. The per-frame no-pitch-change assertion compares against the selected
+   Birds-eye starting pitch (20°), not obsolete Aerial 45°; its invariant is intact.
+2. The legacy adapter also owns `createRideCamera` zoom state. Inferring primary
+   presets from that ownership overrode its explicit pitch refinement. Only the
+   primary player now passes `presets:true`; the legacy unchanged refinement test
+   and a new deterministic boundary test pass.
+
+At the end of implementer validation no focused assertion failed, but the earlier offline-save timeout remains
+an unattributed validation concern for independent review; a later pass is not
+proof that it was unrelated. Optional visible fullscreen remains deferred, and
+this is not full release qualification. Nonprogress allowance **2/2 consumed**,
+never reset. Isolated helper cleanup completed; no MCP, alternate transport/model,
+OS/browser configuration change, foreign-process cleanup, staging, commits,
+Beads writes or publication were performed.
+
+### Independent-review failure and first corrective diagnostic
+
+The subsequent independent reviewer passed 66 camera/model tests, two bootstrap
+tests and three desktop/375/moving-input cases, but reported **FAIL** on
+`native focus refresh retains terrain but invalidates stale proof before a verified drag`.
+Two sibling legacy cases passed. The failed case printed failure at ~11.26 s;
+the runner remained alive for over 3m46s without an assertion summary. Private
+and offline cases queued behind it did not run. No cause was established from
+the reported output; passing drag observations do not prove the final body
+assertions or fixture cleanup passed.
+
+The authorized first corrective diagnostic ran **only**
+`node --test --test-reporter=tap --test-name-pattern='native focus refresh' tests/route-flyover-browser.mjs`.
+TAP stdout/stderr were streamed and retained outside the checkout at
+`/tmp/kotr27-qy7-2-focus-corrective.tap`. The unchanged case **passed in 6.05 s**,
+with **1 passed / 0 failed**, complete TAP summary (~6.14 s runner duration) and
+**exit code 0**. No forced process termination was necessary.
+
+The final snapshot equality, exception assertion and fixture after hook therefore
+passed in this particular run. Inspection covered the fixture's Fetch-job/error
+tracking and teardown ordering, plus the test's final snapshot/exception checks.
+However, there is **no captured failure evidence establishing the review run's
+root cause**, and no runtime or fixture fix is justified by this successful run.
+Only this evidence document changed during the corrective diagnosis. No baseline
+classification or repeated suite/retry was attempted.
+
+**Remaining acceptance blocker:** the independent-review failure/nontermination
+is still unexplained, not dismissed as a flake or overridden by this pass.
+The spent **2/2** nonprogress allowance is unchanged; diagnosis stops rather than
+looping until green or making an unsupported cleanup change. Fresh independent
+PASS remains required before any commit/closure.
+
+### Operator-extended diagnosis and fixture correction
+
+The operator explicitly authorized continued evidence-driven recovery on
+2026-11-28 at 19:59Z (“keep trying until you get it”). The prior two recovery
+approaches remain recorded, not reset. This extension used two further bounded
+approaches: persistent ordered/baseline diagnostics, then deterministic teardown
+fault injection and correction. There was no repeat-until-green loop.
+
+`tests/route-flyover-browser.mjs` now optionally records immediate external JSONL
+via `FLYOVER_DIAGNOSTICS`: final snapshot assertions, browser/Node exceptions,
+probe disposal, browser exit/profile cleanup, server close, Fetch/serve jobs and
+errors, and active resource types. Records are bounded (128 per fixture, ≤16,384
+characters each); an unref'ed 10-second watchdog cannot keep the runner alive.
+`tests/browser.mjs` supplies optional cleanup-stage diagnostics without changing
+its command deadlines or Chrome shutdown semantics.
+
+The original ordered three-case selection was run with TAP:
+
+```
+node --test --test-reporter=tap --test-name-pattern='native Chrome packaged controls|native focus refresh|native same-preset reselection' tests/route-flyover-browser.mjs
+```
+
+- Instrumented candidate before the cleanup correction: **3 passed**, exit 0,
+  **53.20 s** runner duration. Logs:
+  `/tmp/kotr27-qy7-2-ordered-diagnostic.{tap,jsonl}`.
+- Exact pre-camera public build, using the same harness with
+  `FLYOVER_BASELINE=f80e0fa78f20314cb9638fb36a521bc20c39cba9`:
+  **3 passed**, exit 0, **65.40 s**. Logs:
+  `/tmp/kotr27-qy7-2-baseline-diagnostic.{tap,jsonl}`.
+  Public inputs came from `git archive` into temporary storage; no checkout reset.
+  Both builds passed the final four snapshot equalities, empty browser-exception
+  assertion and all teardown stages. Both had zero pending jobs/errors and no
+  listening fixture server at completion. **Neither reproduced the review error;
+  this comparison does not establish an unrelated baseline failure.**
+
+Inspection identified a directly testable teardown defect: a rejected browser
+cleanup immediately skipped later browser cleanups, HTTP server closure, job
+draining and temporary-build removal. A deterministic injected cleanup rejection
+against the extracted **unchanged** teardown reproduced a still-listening server:
+`native fixture teardown releases later resources and preserves cleanup failures`
+failed with `true !== false`. The external red log is
+`/tmp/kotr27-qy7-2-cleanup-red.tap`. Its emergency test-only cleanup prevented the
+diagnostic itself from leaking resources.
+
+The fixture now attempts every owned cleanup step before rethrowing the original
+failure (or an `AggregateError` retaining every failure). It drains all pending
+jobs and still asserts the complete fixture error list. No errors are suppressed,
+assertions weakened, product waits extended, runtime code changed or passing
+runner force-exited. Two deterministic regressions pass: cleanup rejection
+releases later resources while retaining exact error identity; rejected jobs are
+drained and reported alongside the unchanged fixture-error assertion.
+**This proves and fixes a teardown leak mechanism, not the original review run's
+unknown triggering error.**
+
+Final validation after that correction:
+
+| Command | Actual result |
+|---|---|
+| `node --test --test-reporter=tap --test-name-pattern='native fixture teardown' tests/route-flyover-browser.mjs` | **2 passed**, natural exit. |
+| Original ordered three-case TAP command above, with external diagnostics | **3 passed**, exit 0, **70.30 s**; all final focus assertions and cleanup stages completed, zero jobs/errors/listeners. Logs `/tmp/kotr27-qy7-2-cleanup-final.{tap,jsonl}`. |
+| `node --test --test-name-pattern='browser startup\|browser bootstrap' tests/release.mjs` | **2 passed**; bootstrap/ordinary-command bounds unchanged. |
+| `node --test --test-reporter=tap --test-name-pattern='built public terrain → private → public' tests/ride-relive-browser.mjs` | **1 passed**, ~14.85 s test duration; provider removed before upload, zero post-boundary requests and zero private provider inputs. |
+| `node --test --test-reporter=tap --test-name-pattern='opt-in → truly disconnected' tests/offline-packs.mjs` | **1 passed**, ~28.30 s test duration; disconnected reload/profile/export, cache isolation and deletion. |
+| Scoped syntax and `git diff --check` | **Passed**, empty index preserved. |
+
+No long camera journey/model rerun was needed: the runtime candidate is unchanged
+from the independently passing desktop/375/moving-input and 66-model checks.
+The earlier unexplained offline-save timeout and review failure remain explicit
+uncertainties, not retroactively called unrelated. The corrected candidate and
+durable diagnostics are ready for **fresh independent review**, which must
+adjudicate those findings; there is no implementer claim of independent PASS.
+
+### Narrow offline-startup correction — subsequent independent review
+
+Reviewer `bc185878-f926-4461-9a9d-8581d8be9c48` independently passed **66**
+camera/model tests, **4** bootstrap/teardown checks, the **3** ordered legacy
+cases, **3** desktop/375/moving-input cases and **1** public/private boundary.
+Its remaining failure was the offline journey's initial `fixture.go()` readiness
+predicate, before save or disconnection (natural exit 1, ~65.55 s). This was not
+the historical save timeout. The parent authorized diagnosis of that startup
+blocker only; successful camera cases were not rerun.
+
+`tests/offline-packs.mjs` now accepts external `OFFLINE_DIAGNOSTICS` for bounded
+JSONL evidence: navigation/loader timestamps, URL/document/shell/planner state,
+error/status DOM, complete Runtime exception details, network status/failures,
+local response completion and pending handlers. TAP is retained separately.
+One instrumented unchanged full journey **passed** (~51.42 s test duration);
+that did not reproduce or explain the review failure. Logs:
+`/tmp/kotr27-qy7-2-offline-initial.{tap,jsonl}`.
+
+A controlled delayed-catalog regression then established the missing lifecycle
+synchronization:
+
+- Holding the valid public catalog response left `document.readyState` **complete**
+  while shell readiness was absent, the planner was absent, and the catalog UI
+  said “Loading approved provisional routes.” The offline control already existed.
+- The old `go()` exhausted its DOM poll ~5.17 s after document completion.
+  Evidence showed **one pending catalog request**, **zero Runtime exceptions**,
+  **zero failed requests/HTTP errors**. The unchanged helper failed naturally;
+  the fixture released its held response during cleanup.
+- Red evidence: `/tmp/kotr27-qy7-2-offline-held-red.{tap,jsonl}`.
+  This reproduces the failure mechanism under a controlled valid delay, not
+  proof of the uninstrumented review run's exact timing or network cause.
+
+The fixture now waits for the destination loader's `DOMContentLoaded`, retains
+its exact-URL/document-complete check, and—only when the legacy shell exists—
+awaits the existing exported `shellReady` promise. The ordinary CDP deadline
+remains **15 seconds**. The original DOM readiness predicate is still required
+afterward. No legacy shell is imported into the rider-first homepage, and no
+runtime code, general polling limit, save/disconnection/cache/IDB assertion or
+Chrome configuration changed.
+
+The regression releases the valid held catalog after 8 s and now passes with
+shell and planner ready, no pre-opt-in IDB/cache/service-worker state. It then
+returns a real HTTP **503** for a fresh catalog navigation: `shellReady` settles,
+but the unchanged DOM assertion still rejects, with explicit unavailable UI and
+no planner. Readiness is therefore not silently accepted on initialization error.
+
+Final command:
+
+```
+node --test --test-reporter=tap --test-name-pattern='offline navigation waits|opt-in → truly disconnected' tests/offline-packs.mjs
+```
+
+Actual result: **1 passed / 1 failed**, natural exit 1, ~104.78 s runner duration.
+The new lifecycle regression passed (~72.59 s including rehearsal builds and both
+controlled cases). The full offline journey passed initial navigation/readiness
+in ~2.73 s, then failed the unchanged **“Saved complete”** wait (~30.86 s test
+duration), before disconnection. Its save diagnostic showed:
+
+- status: “Staging — not yet saved. Previous complete pack retained until
+  verification finishes.”
+- progress/total: **762,030 / 762,030** bytes;
+- currentness text referenced a saved revision and verified online release;
+- recorded browser exceptions: **[]**.
+
+Logs: `/tmp/kotr27-qy7-2-offline-synchronized.{tap,jsonl}`. Downloaded byte progress
+does **not** prove atomic pack completion or a correct UI; no save-success claim
+is made. The delayed-catalog startup correction is supported by red/green
+evidence, but the final full offline journey is **not passed**. The separate
+post-initialization save-completion blocker needs a narrowly expanded follow-up,
+not an unapproved save/runtime change within this startup-only assignment.
+This additional diagnostic approach uses the operator's recovery extension;
+prior counts remain recorded. Scoped syntax/diff checks passed. No runtime,
+Beads, index, branch, user preview or publication changes were made in this pass.
+
+### Assigned save-completion correction — actual atomic lifecycle, not byte counts
+
+The parent explicitly extended the bounded assignment to the observed save
+completion blocker under the existing operator recovery authorization. Only
+`tests/offline-packs.mjs` and this document changed; no offline worker/client/view,
+camera or other production runtime code changed.
+
+The test can now observe actual page/worker MessageChannel requests/replies,
+last-byte progress, broadcasts and status DOM mutations. On save failure it
+captures bounded pending-operation history, local request completion, existing
+public lifecycle IDB state, cache entry counts and worker activation state.
+The probe never supplies a worker reply, changes cached bytes, writes IDB state
+or sets successful UI. The ordinary full journey installs these probes only when
+diagnostics are requested; the controlled regression explicitly enables them.
+
+The first instrumented full journey **passed** (~30.48 s test duration). Its trace
+showed the actual distinction: all **762,030 bytes** arrived at page time
+~2.047 s, but the worker's install reply arrived at ~5.044 s, followed by two real
+status requests and “Saved complete” at ~5.073 s. The worker code verifies the
+staged cache, commits the active pointer in IDB, and broadcasts before resolving;
+the UI then refreshes verified status. Byte transfer alone is not that contract.
+Evidence: `/tmp/kotr27-qy7-2-save-lifecycle.{tap,jsonl}`.
+
+A deterministic real-transaction regression established the fixture defect.
+After opt-in and first download progress, it opens a **readonly** transaction on
+the existing public lifecycle DB, keeping it alive through successive reads and
+releasing it 8 s after the last byte. The worker's genuine activation write must
+wait; no state or response is fabricated. Against the old click-and-poll fixture:
+
+- the unchanged “Saved complete” assertion **failed**;
+- all bytes had transferred, zero local requests remained, the install request
+  was still pending, and the held transaction observed `active:null` with a
+  `staging:true` generation;
+- after the gate released, the real install reply arrived and the public IDB
+  state contained a nonstaging active generation with a saved timestamp and
+  **61** cached resources.
+
+Red evidence: `/tmp/kotr27-qy7-2-save-commit-red.{tap,jsonl}`. This demonstrates a
+premature test assertion while legitimate completion is pending, rather than a
+proven application deadlock. The exact timing cause of earlier uninstrumented
+failures is not asserted and need not be invented.
+
+The surgical correction is a fixture `saveThroughUI()` helper. It temporarily
+observes the existing async button handler's returned promise, invokes the actual
+DOM click, awaits that promise (including install, verification, atomic commit
+and status refresh), then restores the handler. It does **not** substitute a
+direct install API call. The existing **15-second CDP command deadline** remains;
+the original “Saved complete”, active-pack integrity and all subsequent offline
+assertions remain unchanged. No general polling/operation timeout was enlarged.
+The regression also corrupts a subsequent update and requires the actual UI
+error plus retention of the old complete pack, so handler settlement alone is
+not silently treated as a successful save.
+
+| Command | Actual result |
+|---|---|
+| `node --test --test-reporter=tap --test-name-pattern='offline save waits for the real atomic commit\|opt-in → truly disconnected' tests/offline-packs.mjs` with external diagnostics | **2 passed**, natural exit 0, ~98.61 s runner duration (~49.62 s controlled commit/corruption regression; ~45.93 s full disconnected journey). Both had real complete active generations, no pending worker replies or local requests. |
+| `node --test --test-reporter=tap --test-name-pattern='opt-in → truly disconnected\|atomic update:\|delete fences' tests/offline-packs.mjs` **without diagnostic/save probes** | **3 passed**, natural exit 0, ~125.85 s. Full disconnected reload/profile/export/private-cache isolation/deletion; hash/fetch/quota rejection and old-pack retention; explicit B reload/freshness; in-flight deletion/stale-epoch fencing and incomplete eviction. |
+| `node --check tests/offline-packs.mjs`; scoped `git diff --check` | **Passed**. |
+
+Final logs:
+`/tmp/kotr27-qy7-2-save-commit-final.{tap,jsonl}` and
+`/tmp/kotr27-qy7-2-offline-no-probe.tap`.
+The original startup regression's prior PASS remains applicable: this follow-up
+did not alter navigation synchronization. Prior independent camera/legacy/private
+PASS evidence remains applicable to the unchanged runtime; those long journeys
+were not unnecessarily repeated. There is no remaining observed focused
+assertion failure on this candidate; **fresh independent narrow review remains
+mandatory**. Earlier failed runs remain documented, not relabelled as unrelated.
+No commit, staging, Beads write, branch change, publication, foreign-process
+cleanup or user-preview change occurred.
+
+---
+
 ## Interaction reset: tolerant terrain lifecycle — 2026-11-28, kotr27-qy7.1
 
 This implementation supersedes the older coverage-deadline/presentation rules
