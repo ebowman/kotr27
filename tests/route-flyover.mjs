@@ -7,7 +7,7 @@ import { createAnalysisPlaybackRoute } from '../js/route-playback-adapters.mjs';
 import { createRoutePlayback } from '../js/route-playback.mjs';
 import { estimateRouteTime } from '../js/route-time.mjs';
 import { positionAt } from '../js/route-analysis.mjs';
-import { riderTerrainElevation, riderTerrainCeiling, riderRasterEvidence, createTerrainBudget } from '../js/route-flyover.mjs';
+import { riderTerrainElevation, riderTerrainCeiling, riderRasterEvidence, createTerrainBudget, terrainPixelRatio } from '../js/route-flyover.mjs';
 import { cameraJobs, cameraPose, createRideCamera, createRoutePresentation, followBearing, shortestAngle, followMotion, officialFlyover, routeLine, routeBounds, frameEvidence, terrainDepthEvidence, renderedRoadEvidence, riderGeometry, riderOrbit, riderFrameEvidence, riderLimits, flyoverLimits } from '../js/route-flyover.mjs';
 
 test('camera distance is finite bounded state, independent of model and explicit route reset',()=>{
@@ -21,6 +21,19 @@ test('camera distance is finite bounded state, independent of model and explicit
   c.reset();assert.equal(c.zoom,12.6);
   assert.equal(flyoverLimits.tileRequests,240);
   assert.equal(flyoverLimits.tileCache,32);
+});
+
+test('pixel ratio caps rounded actual GPU allocations without changing CSS coordinates or raising the ceiling',()=>{
+  for(const [w,h] of [[375,812],[1440,900],[2560,1440],[3840,2160],[7680,4320],[1440.3,900.7]]) {
+    for(const dpr of [.75,1,1.25,2,3,4]) {
+      const ratio=terrainPixelRatio(w,h,dpr);
+      assert.ok(ratio>0 && ratio<=dpr);
+      assert.ok(Math.ceil(Math.ceil(w)*ratio)*Math.ceil(Math.ceil(h)*ratio)<=4000000);
+      if(Math.ceil(w*dpr)*Math.ceil(h*dpr)<=4000000 && Number.isInteger(w))
+        assert.equal(ratio,dpr);
+    }
+  }
+  assert.equal(flyoverLimits.maxPixels,4000000);
 });
 
 test('terrain budget bounds unique coverage and reloads for one map lifetime, with no view-toggle reset',()=>{
@@ -428,7 +441,8 @@ test('follow yaw uses broad actual Grappa context and bounded shortest-angle tur
 
 // Execute the actual adapter with a deterministic SDK/clock, retaining the real
 // camera and frame-proof functions. This is lifecycle evidence, not map imagery.
-async function terrainFixture({initialView='aerial',loadDelay=0}={}) {
+async function terrainFixture({initialView='aerial',loadDelay=0,load=true,
+  geometry=()=>null,ceiling=()=>null}={}) {
   const source=(await readFile(new URL('../js/route-terrain-view.mjs',import.meta.url),'utf8'))
     .replace(/^import .*;\n/,'')
     .replace(/await import\('[^']+'\);/g,'')
@@ -456,8 +470,9 @@ async function terrainFixture({initialView='aerial',loadDelay=0}={}) {
     doubleClickZoom=this.scrollZoom;keyboard=this.scrollZoom;
     setMaxZoom(){} setMaxPitch(){} getLayer(){return false;}
     getStyle(){return {layers:[]};}
-    getSource(){return {tiles:[],tileSize:256};}
+    getSource(){return {serialize:()=>({tiles:[],tileSize:256,url:'mapbox://mapbox.satellite'})};}
     getCanvasContainer(){return surface;}
+    getCanvas(){return {width:200,height:200};}
     zooming=false;zoom=12.6;
     isZooming(){return this.zooming;} getZoom(){return this.zoom;}
     stop(){this.zooming=false;}
@@ -465,6 +480,8 @@ async function terrainFixture({initialView='aerial',loadDelay=0}={}) {
     getPitch(){return this.pitch;} fitBounds(){this.fits++;}
     project(){return {x:100,y:100};}
     queryTerrainElevation(){return this.elevation;}
+    getFreeCameraOptions(){return {position:{
+      toLngLat:()=>({lng:this.center[0],lat:this.center[1]}),toAltitude:()=>1000}};}
     unproject(){return {lng:this.center[0]+(this.clear?0:.01),lat:this.center[1]};}
     queryRenderedFeatures(){return this.road?[{}]:[];}
     remove(){this.removed++;}
@@ -484,12 +501,12 @@ async function terrainFixture({initialView='aerial',loadDelay=0}={}) {
   const mount=new Function('window','document','devicePixelRatio','performance','setTimeout','clearTimeout',
     'cameraPose','createRideCamera','followBearing','routeBounds','routeLine','frameEvidence','limits',
     'createRoutePresentation','requestAnimationFrame','cancelAnimationFrame','riderLimits','createTerrainBudget',
-    'riderGeometry','riderTerrainCeiling','riderFrameEvidence',
+    'riderGeometry','riderTerrainCeiling','riderFrameEvidence','terrainPixelRatio',
     source+'\nreturn mountRouteTerrain;')(window,document,1,{now:()=>now},
     (fn,ms)=>{const id=++nextTimer;timers.set(id,{fn,at:now+ms});return id;},
     id=>timers.delete(id),cameraPose,createRideCamera,followBearing,routeBounds,routeLine,proof,flyoverLimits,
     createRoutePresentation,fn=>{const id=++nextTimer;frames.set(id,fn);return id;},id=>frames.delete(id),riderLimits,createTerrainBudget,
-    ()=>null,()=>null,()=>({ok:false,mode:'rider',elevation:false}));
+    geometry,ceiling,()=>({ok:false,mode:'rider',elevation:false}),terrainPixelRatio);
   const identity={revisionId:'test',geometrySha256:'test'};
   const position={lon:11,lat:45,rawElevationM:100,elevationM:100,distanceM:0};
   const analysis={identity,status:'supported',distanceM:100,
@@ -503,13 +520,13 @@ async function terrainFixture({initialView='aerial',loadDelay=0}={}) {
   const handle=await mount({container,analysis,snapshot,camera,signal:controller.signal,
     onPresent:s=>presented.push(s),
     onStatus:(state,message)=>statuses.push({state,message}),onManual(){manualCalls++;}});
-  now=loadDelay;map.emit('load');
+  now=loadDelay;if(load)map.emit('style.load');
   return {map,handle,camera,container,statuses,transitions,controller,gl,snapshot,timers,frames,poses,presented,analysis,document,surface,
     manualCalls:()=>manualCalls,
     async replace(){
       const handle=await mount({container,analysis,snapshot,signal:new AbortController().signal,
         onStatus:(state,message)=>statuses.push({state,message}),onManual(){manualCalls++;}});
-      map.emit('load');return {map,handle};
+      map.emit('style.load');return {map,handle};
     },
     advance(ms){now+=ms;for(const [id,t] of [...timers])if(t.at<=now){timers.delete(id);t.fn();}
       for(const [id,fn] of [...frames]){frames.delete(id);fn(now);}}};
@@ -517,7 +534,7 @@ async function terrainFixture({initialView='aerial',loadDelay=0}={}) {
 
 test('terrain presentation stays continuous through successful motion and transient failed proofs',async()=>{
   const f=await terrainFixture();
-  assert.equal(f.container.style.visibility,'hidden','No unproved initial map');
+  assert.equal(f.container.style.visibility,'visible','Initialized renderer does not wait for proof');
   f.map.emit('render');
   assert.equal(JSON.parse(f.container.dataset.frame).ok,true);
   assert.equal(f.container.style.visibility,'visible');
@@ -598,7 +615,7 @@ test('manual off-rider pan and return use distinct proof; old route timers and e
   const f=await terrainFixture();
   f.map.emit('render');
   f.map.imagery=false;f.advance(200);f.map.emit('render');
-  const oldDeadline=[...f.timers.values()].find(t=>t.at===2700).fn;
+  const oldDeadline=[...f.timers.values()][0].fn;
   const next=await f.replace();
   next.map.emit('render');
   assert.equal(f.map.removed,1);
@@ -630,7 +647,7 @@ test('manual off-rider pan and return use distinct proof; old route timers and e
   next.handle.dispose();
 });
 
-test('manual missing viewport imagery DEM depth provider GPU and budgets remain bounded terminal failures',async()=>{
+test('manual missing viewport data is recoverable; provider GPU and budgets remain fatal',async()=>{
   for(const failure of ['imagery','dem','depth','error','webglcontextlost','budget']) {
     const f=await terrainFixture();f.map.emit('render');
     f.map.emit('dragstart',{originalEvent:{}});f.map.emit('render');
@@ -641,7 +658,7 @@ test('manual missing viewport imagery DEM depth provider GPU and budgets remain 
       f.advance(200);
       f.map.emit('render');
       assert.equal(JSON.parse(f.container.dataset.frame).ok,false);
-      for(let i=0;i<5;i++){
+      for(let i=0;i<28;i++){
         f.advance(500);
         f.map.emit('dragstart',{originalEvent:{}});f.map.emit('render');
       }
@@ -649,6 +666,13 @@ test('manual missing viewport imagery DEM depth provider GPU and budgets remain 
       for(let i=0;i<=flyoverLimits.tileRequests;i++)f.map.options.transformRequest('https://fixture/tile','Tile');
       await Promise.resolve();
     } else f.map.emit(failure);
+    if(['imagery','dem','depth'].includes(failure)){
+      assert.equal(f.map.removed,0);
+      assert.equal(f.container.style.visibility,'visible');
+      assert.equal(JSON.parse(f.container.dataset.frame).current,false);
+      f.handle.dispose();
+      continue;
+    }
     assert.equal(f.statuses.at(-1).state,'unavailable',failure);
     assert.equal(f.map.removed,1);
     assert.equal(f.timers.size,0);
@@ -678,16 +702,13 @@ test('route replacement resets tile budget and isolates already queued old-map f
   assert.match(f.statuses.at(-1).message,/tile budget/);
 });
 
-test('terrain outages keep a fixed deadline; terminal failures dispose once without resurrection',async()=>{
-  for(const failure of ['coverage','error','webglcontextlost','budget','initial']) {
-    const f=await terrainFixture();
-    if(failure!=='initial')f.map.emit('render');
-    if(failure==='coverage' || failure==='initial') {
-      f.map.imagery=false;f.advance(200);f.map.emit('render');
-      const duration=failure==='initial'?flyoverLimits.loadMs:flyoverLimits.coverageMs;
-      for(let elapsed=0;elapsed<duration;elapsed+=500) {
-        f.advance(500);f.handle.update(f.snapshot,true);f.map.emit('render');
-      }
+test('genuine initialization auth context and budget failures dispose once without resurrection',async()=>{
+  for(const failure of ['error','auth','webglcontextlost','budget','initial']) {
+    const f=await terrainFixture({load:failure!=='initial'});
+    if(failure==='initial') {
+      f.advance(flyoverLimits.loadMs);
+    } else if(failure==='auth'){
+      f.map.emit('error',{sourceId:'satellite',error:{status:401}});
     } else if(failure==='budget') {
       for(let i=0;i<=flyoverLimits.tileRequests;i++)f.map.options.transformRequest('https://fixture/tile','Tile');
       await Promise.resolve();
@@ -704,63 +725,80 @@ test('terrain outages keep a fixed deadline; terminal failures dispose once with
   }
 });
 
-test('Rider entry has one fixed load deadline after aerial proof, never renewed by frames or source traffic',async()=>{
+test('Rider missing DEM remains interactive beyond 13 seconds with honest elevated framing',async()=>{
   const f=await terrainFixture();f.map.emit('render');f.advance(1000);
   f.camera.setView('rider');f.handle.update({...f.snapshot,phase:'paused'},true);
-  const entry=[...f.timers.values()].find(t=>t.at===13000);
-  assert.ok(entry,'Use existing 12s load budget, not 2.5s coverage');
-  for(let i=0;i<23;i++){
+  f.handle.setZoom(14);
+  for(let i=0;i<28;i++){
     f.advance(500);f.map.emit('sourcedata',{sourceId:'rider-dem'});f.map.emit('render');
     assert.equal(f.map.removed,0);
-    assert.equal(f.container.style.visibility,'hidden','Missing DEM never becomes presented');
+    assert.equal(f.container.style.visibility,'visible');
     assert.equal(JSON.parse(f.container.dataset.frame).ok,false);
-    assert.ok([...f.timers.values()].includes(entry),'Same deadline survives retries/damping');
+    assert.equal(JSON.parse(f.container.dataset.frame).current,false);
+    assert.equal(JSON.parse(f.container.dataset.camera).quality,'elevated');
+    assert.equal(f.poses.at(-1).pitch,45,'No nadir loading flash');
+    assert.equal(f.camera.view,'rider');assert.equal(f.camera.zoom,14);
+    assert.equal(f.manualCalls(),0);
   }
-  f.advance(500);
-  assert.equal(f.map.removed,1);
-  assert.match(f.statuses.at(-1).message,/Selected Rider terrain.*12 seconds/);
-  assert.equal(f.timers.size,0);
-  const count=f.statuses.length;
-  f.map.emit('sourcedata',{sourceId:'rider-dem'});f.map.emit('render');entry.fn();
-  assert.equal(f.statuses.length,count,'Late tiles and callbacks cannot resurrect');
+  assert.match(f.statuses.at(-1).message,/elevated/);
+  assert.deepEqual(f.transitions,['visible']);
+  f.handle.dispose();assert.equal(f.timers.size,0);
 });
 
-test('initial Rider setup and mode flips before any proof retain the original mount deadline',async()=>{
+test('a pending higher DEM rejects unsafe near-road geometry even during continuous playback',async()=>{
+  const f=await terrainFixture({geometry:()=>({position:[11,45],ground:100,altitude:103}),
+    ceiling:()=>({height:200})});
+  f.camera.setView('rider');
+  for(const [distanceM,force] of [[0,true],[1,false],[90,true],[91,false]]) {
+    f.advance(16);
+    f.handle.update({...f.snapshot,distanceM,position:positionAt(f.analysis,distanceM)},force);
+    f.map.emit('render');
+    assert.equal(f.map.removed,0);
+    assert.equal(JSON.parse(f.container.dataset.camera).quality,'elevated');
+    assert.equal(JSON.parse(f.container.dataset.camera).requestedDistanceM,distanceM);
+    assert.equal(JSON.parse(f.container.dataset.frame).current,false);
+    assert.equal(f.poses.at(-1).pitch,45);
+  }
+  f.handle.dispose();
+});
+
+test('successful initialization clears the load deadline even without any tile proof',async()=>{
   const f=await terrainFixture({initialView:'rider',loadDelay:3000});
   const initial=[...f.timers.values()].find(t=>t.at===12000);
-  assert.ok(initial,'SDK load/first Rider paint cannot restart the initial load budget');
+  assert.equal(initial,undefined);
   f.map.emit('render');assert.equal(JSON.parse(f.container.dataset.frame).ok,false);
   f.advance(1000);f.map.imagery=false;
   f.camera.setView('aerial');f.handle.update(f.snapshot,true);f.map.emit('render');
-  assert.ok([...f.timers.values()].includes(initial),'Unproved initial mode flip keeps its bounded budget');
-  f.advance(7999);assert.equal(f.map.removed,0);
-  f.advance(1);assert.equal(f.map.removed,1);
-  assert.match(f.statuses.at(-1).message,/Online terrain.*12 seconds/);
+  f.advance(14000);assert.equal(f.map.removed,0);
+  assert.equal(f.container.style.visibility,'visible');
+  f.map.imagery=true;f.map.emit('render');
+  assert.equal(JSON.parse(f.container.dataset.frame).ok,true);
+  f.handle.dispose();
   assert.equal(f.timers.size,0);
 });
 
-test('Rider explicit seek, mode exit, reentry and disposal isolate their acquisition deadlines',async()=>{
+test('rapid Rider seeks and view changes never hide the map; disposal isolates queued callbacks',async()=>{
   const f=await terrainFixture();f.map.emit('render');f.advance(1000);
   f.camera.setView('rider');f.handle.update({...f.snapshot,phase:'paused'},true);
-  const first=[...f.timers.values()].find(t=>t.at===13000);
+  f.map.emit('render');
+  const first=[...f.timers.values()][0];
   assert.ok(first);f.advance(3000);
   const seek={...f.snapshot,phase:'paused',distanceM:50,position:positionAt(f.analysis,50)};
   f.handle.update(seek,true);
-  const second=[...f.timers.values()].find(t=>t.at===16000);
-  assert.ok(second,'Explicit new destination starts its own one acquisition');
-  assert.ok(![...f.timers.values()].includes(first));
-  first.fn();assert.equal(f.map.removed,0,'Stale prior-scene deadline is inert');
-  for(let i=0;i<4;i++){f.advance(500);f.handle.update(seek,true);f.map.emit('render');}
-  assert.ok([...f.timers.values()].includes(second),'Same destination/reset does not renew');
+  first.fn();assert.equal(f.map.removed,0);
+  for(const distanceM of [90,10,75,0,50]){
+    f.advance(500);f.handle.update({...seek,distanceM,position:positionAt(f.analysis,distanceM)},true);f.map.emit('render');
+    assert.equal(JSON.parse(f.container.dataset.camera).requestedDistanceM,distanceM);
+    assert.equal(JSON.parse(f.container.dataset.frame).current,false);
+    assert.equal(f.container.style.visibility,'visible');
+  }
   f.camera.setView('aerial');f.handle.update(seek,true);f.advance(200);f.map.emit('render');
   assert.equal(JSON.parse(f.container.dataset.frame).ok,true);
   assert.equal(f.container.style.visibility,'visible');
-  second.fn();assert.equal(f.map.removed,0);
-  assert.equal(f.timers.size,0,'Mode exit/first aerial proof clear prior loading');
+  assert.equal(f.map.removed,0);
   f.camera.setView('rider');f.handle.update(seek,true);
-  const third=[...f.timers.values()].find(t=>t.at===18200);
-  assert.ok(third);
-  f.handle.dispose();third.fn();f.advance(20000);
+  assert.deepEqual(f.transitions,['visible']);
+  f.handle.dispose();first.fn();f.advance(20000);
   assert.equal(f.map.removed,1);assert.equal(f.timers.size,0);assert.equal(f.frames.size,0);
 });
 
@@ -776,8 +814,8 @@ test('actual occlusion retains honest fallback and never flattens the selected c
   }
   assert.equal(f.map.removed,0);
   f.advance(1000);
-  assert.equal(f.map.removed,1);
-  assert.equal(f.statuses.at(-1).state,'unavailable');
+  assert.equal(f.map.removed,0);
+  assert.equal(f.statuses.at(-1).state,'verifying');
   f.controller.abort();
 });
 
@@ -796,7 +834,7 @@ test('dense actual poses are unthrottled; proof is sequenced at 200ms, with no s
   }
   assert.equal(f.poses.length,1801,'Real camera commands, not just RAF callbacks');
   assert.ok(JSON.parse(f.container.dataset.frame).proofSequence<=151);
-  assert.deepEqual(f.statuses.map(s=>s.state),['ready'],'No ready/verifying flitter during valid motion');
+  assert.deepEqual(f.statuses.map(s=>s.state),['available','ready'],'No ready/verifying flitter during valid motion');
   f.handle.dispose();assert.equal(f.frames.size,0);assert.equal(f.timers.size,0);
 });
 

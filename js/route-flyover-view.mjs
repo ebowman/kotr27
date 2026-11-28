@@ -119,7 +119,7 @@ export function installRouteFlyover(parent,onSeek) {
       if (name==='unavailable') {
         stop();viewport.hidden=true;enable.disabled=false;controller.enable3D(false);
         cameraControls(false);
-      } else if (name==='ready') {
+      } else if (name==='ready' || name==='available') {
         cameraControls(true);
         clearTimeout(deadline);
         const s=controller.getSnapshot();

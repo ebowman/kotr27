@@ -1,5 +1,64 @@
 # Explore the ride — experience contract v1
 
+## Interaction reset: tolerant terrain lifecycle — 2026-11-28, kotr27-qy7.1
+
+This implementation supersedes the older coverage-deadline/presentation rules
+below; it changes neither physics nor camera presets/scrubbing.
+
+- Renderer availability starts at SDK `style.load`, not complete viewport tile
+  coverage. Initialization remains bounded; ordinary tile errors, missing DEM,
+  occlusion and late imagery have **no terminal coverage timer**. The map and
+  camera controls remain live. Both adapter consumers understand availability.
+- Failed or displaced frame proof is explicitly noncurrent. Proof still requires
+  actual imagery, depth, road ink and geometry; it no longer gates presentation.
+  Deduplicated quality notices follow a 400 ms grace period, not every frame.
+- Rider entry/seeks retain the selected view and zoom intent. Missing/mismatched
+  current DEM or an unsolved local orbit uses disclosed **oblique elevated
+  framing**, following the requested location rather than freezing elsewhere.
+  Source arrivals and bounded render checks recover automatically. A pending
+  higher DEM rejects unsafe candidates during playback too. Known actual camera
+  clearance is checked before composition; no carried elevation scalar, GPX
+  substitute height, near-road proof fabrication, or SDK constraint-flag patch.
+- Authentication, renderer/setup, context, tile-budget and actual allocation
+  failures remain explicit 2D fallbacks. Disposal still owns listeners, timers,
+  the one map and provider settings; private/offline behavior is unchanged.
+- D1 Long high-DPI admission now caps **actual rendering resolution**, not CSS
+  viewport size. The unchanged ceiling is 4,000,000 pixels, including upward
+  depth-buffer rounding. Pinned Mapbox 2.15 has no per-map pixel-ratio API:
+  the single owned map temporarily scopes the public `window.devicePixelRatio`
+  getter, restoring its exact descriptor on disposal. CSS layout/input/markers
+  are not scaled. ResizeObserver/window resize use public `map.resize()`; a
+  synchronous, restored one-pixel CSS-width nudge handles SDK DPI-only early
+  returns. Review caveat: this assumes the existing one-map-per-page ownership.
+
+### Actual validation
+
+All browser helpers used isolated temporary Chrome profiles and ephemeral local
+servers/builds; the existing port 4177 preview and user tabs were untouched.
+Native input below is CDP mouse/wheel/keyboard/touch, not synthetic DOM clicks
+masquerading as trusted input. Terrain proof is supplemented by actual map
+camera, DOM hit targets, framebuffer dimensions and GPU road/depth observations.
+
+| Command / focused selection | Observed result |
+|---|---|
+| `node --test tests/route-flyover.mjs tests/ride-simulation.mjs tests/ride-clock.mjs tests/ride-comparison.mjs` | **62 passed**. Includes missing-data continuity, rapid distant seeks, stale callbacks, unsafe pending DEM rejection, pixel rounding, fatal failures and unchanged model/accounting. |
+| `RIDER_ENTRY_CASE=metadata:14000 node --test --test-name-pattern='built Rider entry ordering' tests/rider-home.mjs` (also `tile:14000`, `satellite:14000`) | **All three passed** on the packaged real provider. At 13.2 s, playback remains active and Rider/zoom intent survive native controls. Whole-interval observers recorded 112/69/104 samples over 22.86/14.18/14.24 s: **zero hidden, disabled-control or falsely current samples**; all recover current rendered proof without reentry/retry. |
+| `node --test --test-name-pattern='built D1 Long high-DPI\|built moving camera' tests/rider-home.mjs` | **2 passed**. D1 Long at 2560×1440 DPR 3, 3840×2160 DPR 2, then 1440×900 DPR 3/2: actual canvas ≤3,995,820 pixels, depth ≤3,999,930; native wheel and pinch plus aligned rendered road/marker proof; native DPR restored on Back. Desktop/375px wheel/buttons/keyboard/pinch retain zoom and active 16× playback. |
+| `node --test tests/route-flyover-browser.mjs` | Final full run: **11 passed, 1 startup failure, 1 preexisting operator-deferred visible-fullscreen skip**. The startup-only `native Chrome packaged controls` case passed on its isolated retry. Actual missing imagery/DEM HTTP 404s retain visible, controllable maps for 13 s without request storms; actual ridge/road proof stays strict; context loss disposes. |
+| `node --test --test-name-pattern='built public terrain → private → public' tests/ride-relive-browser.mjs` | **Passed**: provider disposed before parsing; zero requests after the private boundary, zero private provider inputs. |
+| `node --test --test-name-pattern='opt-in → truly disconnected' tests/offline-packs.mjs` | Initial disconnected-navigation wait timed out. The same test passed against pristine HEAD `5f68f8426b4af212d9204ee08888f2b2c403dae7`, then **passed unchanged current code on bounded retry**. Not represented as an unrelated baseline failure or a clean first run. |
+| `node --check` on changed runtime modules/tests; `git diff --check` | Passed. Browser fixtures build the exact current public artifact. |
+
+Earlier qualification failures were corrected rather than waived: obsolete
+terminal/hidden expectations, canceled intercepted requests (accepted only with
+independent Network cancellation evidence), CDP wheel-delta calibration at high
+DPI, and early-style coarse-source serialization/schema handling. Several Chrome
+`Target.getTargets` startups exceeded the helper's 15 s timeout; bounded isolated
+retries passed. No provider/geometry/privacy assertion was relaxed. No claim,
+stage, commit, close, push or branch change was performed by this child.
+
+---
+
 **2026-11-26 · kotr27-1ry.1 · design, not implemented behavior.**
 Scope: one rider-first player for **Explore / Experiment / Relive**, starting
 with Monte Grappa, then the seven approved routes. This proposal is authorized

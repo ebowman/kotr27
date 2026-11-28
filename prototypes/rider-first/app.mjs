@@ -502,8 +502,6 @@ function pause() {
   if (mode !== 'relive' && simulation?.status === 'available') distance = simulation.snapshot().distanceM;
   // Flush the exact model boundary to every surface, without recentering a manual map.
   if (analysis) {updatePosition();renderCockpit();}
-  if (terrainReady) $('terrain-status').textContent = manual ?
-    'Manual terrain view' : 'Approximate terrain';
 }
 function tick(time) {
   if (!playing || !inPlayer) return;
@@ -574,19 +572,14 @@ async function terrain() {
       },
       onStatus:(state,reason) => {
         if (controller.signal.aborted) return;
-        if (state === 'ready') {
+        if (state === 'ready' || state === 'available') {
           clearTimeout(deadline);terrainReady = true;$('player').classList.add('online');
           cameraControls(true);
           $('camera').disabled = false;
-          status(manual ? 'Manual terrain view' : 'Approximate terrain');
+          status(state === 'available' ? reason : manual ? 'Manual terrain view' : 'Approximate terrain');
         }
         if (state === 'verifying') {
-          terrainReady = false;
           status(reason);
-        }
-        if (state === 'relocating') {
-          terrainReady = false;$('player').classList.remove('online');
-          cameraControls(false);status(reason);
         }
         if (state === 'unavailable') {
           clearTimeout(deadline);
@@ -733,7 +726,6 @@ $('play').addEventListener('click',()=>{
   notice = '';scheduler.play();
   presentedSeconds = simulation.snapshot().simulationSeconds;
   playing = true;$('play').innerHTML = 'Ⅱ <span>Pause</span>';
-  if (terrainReady) $('terrain-status').textContent = 'Approximate terrain';
   $('play').setAttribute('aria-label','Pause route preview');
   frame = requestAnimationFrame(tick);
 });

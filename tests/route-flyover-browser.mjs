@@ -30,6 +30,7 @@ function png(rgb) {
 }
 const instrumentation=`
 window.nativeFrames=[];
+window.nativeErrors=[];
 mapboxgl.Map=class extends mapboxgl.Map {
   constructor(options) {
     const height=window.fixtureHeight ?? 100;
@@ -38,6 +39,7 @@ mapboxgl.Map=class extends mapboxgl.Map {
       dem:{type:'raster-dem',tiles:[location.origin+'/kotr27/fixture/dem/'+height+'/{z}/{x}/{y}'],tileSize:256,maxzoom:11}
     },layers:[{id:'satellite',type:'raster',source:'satellite',paint:{'raster-fade-duration':0}}]}});
     window.nativeMap=this;
+    this.on('error',e=>nativeErrors.push({message:e.error?.message,sourceId:e.sourceId}));
     this.on('render',()=>{
       const canvas=this.getCanvas(),gl=this.painter.context.gl;
       const pixels=new Uint8Array(canvas.width*canvas.height*4);
@@ -588,7 +590,7 @@ test('native rendered road proof rejects invisible ink and a visible route away 
   const proof=()=>f.js(`JSON.parse(document.getElementById('official-terrain').dataset.frame||'{}')`);
   await until(async()=>{const p=await proof();return p.current && p.ok;});
   await f.js(`nativeMap.setPaintProperty('route','line-opacity',0);void 0`);
-  await until(async()=>{const p=await proof();return p.current && p.road===false;});
+  await until(async()=>{const p=await proof();return !p.current && p.road===false;});
   assert.equal((await proof()).ok,false,'No colour ink is not a painted road');
   await f.js(`nativeMap.setPaintProperty('route','line-opacity',1);void 0`);
   await until(async()=>{const p=await proof();return p.current && p.ok;});
@@ -598,7 +600,7 @@ test('native rendered road proof rejects invisible ink and a visible route away 
     source.setData({type:'Feature',properties:{},geometry:{type:'LineString',coordinates:[
       m.unproject([center.x-50,center.y+100]).toArray(),m.unproject([center.x+50,center.y+100]).toArray()]}});
   })()`);
-  await until(async()=>{const p=await proof();return p.current && p.road===false;});
+  await until(async()=>{const p=await proof();return !p.current && p.road===false;});
   assert.ok(await f.js(`nativeMap.queryRenderedFeatures({layers:['route']}).length>0`),
     'A rendered feature elsewhere in the viewport is insufficient');
   assert.equal((await proof()).ok,false);
@@ -665,38 +667,55 @@ test('native Chrome real WebGL: cold steep/bendy/long route frames, manual, cont
     else if(prefix==='D3L') await f.js(`nativeMap.getSource('dem').setTiles(
       [location.origin+'/kotr27/fixture/missing-dem/{z}/{x}/{y}']);void 0`);
     else await f.js(`nativeMap.fire('webglcontextlost');void 0`);
-    await until(()=>f.js(`document.getElementById('route-flyover').dataset.status==='unavailable'`));
-    assert.equal(await f.js(`document.getElementById('route-flyover').dataset.status`),'unavailable');
-    assert.equal(await f.js(`document.querySelectorAll('#route-flyover canvas').length`),0);
+    const fatal=prefix==='D4L',state=fatal?'unavailable':'verifying';
+    await until(()=>f.js(`document.getElementById('route-flyover').dataset.status==='${state}'`));
+    assert.equal(await f.js(`document.querySelectorAll('#route-flyover canvas').length`),fatal?0:1);
+    if(!fatal)assert.equal(await f.js(`JSON.parse(document.getElementById('official-terrain').dataset.frame).current`),false);
     assert.equal((await f.snapshot()).distanceM,before.distanceM);
     if(prefix==='D3L')assert.ok(f.network.some(url=>url.includes('/fixture/missing-dem/')),
       'Actual DEM HTTP 404 requests, not a synthetic error event');
-    t.diagnostic(`${prefix}: explicit fallback disposed canvas and preserved distance.`);
+    t.diagnostic(`${prefix}: ${state} preserved distance; only context loss disposes canvas.`);
   }
   assert.deepEqual(f.exceptions,[]);
 });
 
-test('native manual and follow missing DEM and imagery HTTP failures remain terminal',async t=>{
+test('native manual and follow missing DEM and imagery HTTP failures remain recoverable without retry storms',async t=>{
   for(const mode of ['follow','manual']) for(const resource of ['dem','imagery']) {
+    if(process.env.FLYOVER_MISSING_CASE && process.env.FLYOVER_MISSING_CASE!==`${mode}:${resource}`)continue;
     await t.test(`${mode} ${resource}`,async t=>{
       const f=await fixture(t,{real:true});
       await f.cmd('Emulation.setDeviceMetricsOverride',{width:800,height:900,deviceScaleFactor:1,mobile:false});
       await f.navigate(f.pack.catalog.routes.find(r=>r.id==='rwgps-57873019'));
       await f.js(`window.fixtureHeight=${(await f.snapshot()).position.rawElevationM};
         document.getElementById('flyover-enable').click()`);
-      await until(()=>f.js(`document.getElementById('route-flyover').dataset.status==='ready'`));
+      try {await until(()=>f.js(`document.getElementById('route-flyover').dataset.status==='ready'`));}
+      catch(error) {
+        t.diagnostic(await f.js(`JSON.stringify({status:document.getElementById('flyover-status').textContent,errors:nativeErrors})`));
+        if(await f.js(`!document.querySelector('#route-flyover canvas')`))throw error;
+        t.diagnostic(await f.js(`JSON.stringify({status:document.getElementById('flyover-status').textContent,
+          frame:JSON.parse(document.getElementById('official-terrain').dataset.frame||'{}'),
+          zoom:nativeMap.getZoom(),pitch:nativeMap.getPitch(),terrain:nativeMap.getTerrain(),
+          camera:nativeMap.getFreeCameraOptions().position.toAltitude(),
+          ground:nativeMap.queryTerrainElevation(nativeMap.getCenter()),source:nativeMap.getSource('sat-cover').serialize(),
+          exceptions:window.nativeFrames.at(-1)})`));
+        throw error;
+      }
       if(mode==='manual')await nativeDrag(f,t);
       await until(()=>f.js(`JSON.parse(document.getElementById('official-terrain').dataset.frame||'{}').mode==='${mode}'`));
       await f.js(resource==='dem' ?
         `nativeMap.getSource('dem').setTiles([location.origin+'/kotr27/fixture/missing-dem/{z}/{x}/{y}']);void 0` :
         `for(const source of ['satellite','sat-cover']) nativeMap.getSource(source).setTiles(
           [location.origin+'/kotr27/fixture/missing-imagery/{z}/{x}/{y}']);void 0`);
-      await until(()=>f.js(`document.getElementById('route-flyover').dataset.status==='unavailable'`));
-      assert.equal(await f.js(`document.querySelectorAll('#route-flyover canvas').length`),0);
+      await until(()=>f.js(`document.getElementById('route-flyover').dataset.status==='verifying'`));
+      assert.equal(await f.js(`document.querySelectorAll('#route-flyover canvas').length`),1);
+      assert.equal(await f.js(`JSON.parse(document.getElementById('official-terrain').dataset.frame).current`),false);
       assert.ok(f.network.some(url=>url.includes(`/fixture/missing-${resource}/`)));
       const count=f.network.length;
-      await new Promise(resolve=>setTimeout(resolve,3000));
-      assert.equal(f.network.length,count,'Terminal resource failure never automatically retries');
+      await new Promise(resolve=>setTimeout(resolve,13000));
+      assert.equal(f.network.length,count,'Recoverable missing tiles do not cause application retry storms');
+      assert.equal(await f.js(`document.querySelectorAll('#route-flyover canvas').length`),1);
+      assert.equal(await f.js(`document.getElementById('official-terrain').style.visibility`),'visible');
+      assert.equal(await f.js(`document.getElementById('flyover-zoom').disabled`),false);
       assert.deepEqual(f.exceptions,[]);
     });
   }
@@ -722,15 +741,13 @@ test('native rendered terrain depth rejects an actual foreground DEM ridge at ob
   assert.equal(actual.proof.clear,false,'Foreground GPU depth occludes the rider');
   assert.equal(actual.proof.elevation,true,'Rider DEM itself is present and plausible');
   assert.equal(actual.pitch,45,'No camera-flattening escape');
-  assert.equal(actual.visible,'hidden','An occluded initial view is never presented');
+  assert.equal(actual.visible,'visible','Occlusion is diagnostic quality, not renderer availability');
+  assert.equal(actual.proof.current,false);
   assert.ok(actual.image.green>0,'The native GPU really rendered the synthetic terrain');
   t.diagnostic('Actual 3km foreground DEM ridge, 800–1600m from rider: '+JSON.stringify(actual));
-  // The initial load deadline is 12s, not the shorter post-presentation outage.
-  const deadline=Date.now()+14000;
-  while(Date.now()<deadline && await f.js(`document.getElementById('route-flyover').dataset.status!=='unavailable'`))
-    await new Promise(resolve=>setTimeout(resolve,200));
-  assert.equal(await f.js(`document.getElementById('route-flyover').dataset.status`),'unavailable');
-  assert.equal(await f.js(`document.querySelectorAll('#route-flyover canvas').length`),0);
+  await new Promise(resolve=>setTimeout(resolve,13000));
+  assert.equal(await f.js(`document.getElementById('route-flyover').dataset.status`),'verifying');
+  assert.equal(await f.js(`document.querySelectorAll('#route-flyover canvas').length`),1);
   assert.deepEqual((await f.snapshot()).position,before.position);
   assert.deepEqual(f.exceptions,[]);
 });
@@ -747,8 +764,7 @@ test('native ridge may occlude the rider in manual mode but return restores stri
   await until(()=>f.js(`Number.isFinite(JSON.parse(document.getElementById('official-terrain').dataset.frame||'{}').depthGap)`));
   assert.equal(await f.js(`JSON.parse(document.getElementById('official-terrain').dataset.frame).clear`),false);
   // Mode-boundary injection on the actual GPU map, not a visibility override
-  // or simulated depth result. The initial hidden canvas cannot take a trusted
-  // click; ordinary trusted manual input is independently exercised above.
+  // or simulated depth result. Trusted manual input is exercised above.
   await f.js(`nativeMap.fire('dragstart',{originalEvent:new MouseEvent('mousedown')});
     nativeMap.triggerRepaint();void 0`);
   await until(()=>f.js(`JSON.parse(document.getElementById('official-terrain').dataset.frame||'{}').mode==='manual' &&
@@ -764,8 +780,9 @@ test('native ridge may occlude the rider in manual mode but return restores stri
   await f.js(`document.getElementById('flyover-return').click()`);
   await until(()=>f.js(`JSON.parse(document.getElementById('official-terrain').dataset.frame||'{}').mode==='follow'`));
   assert.equal(await f.js(`JSON.parse(document.getElementById('official-terrain').dataset.frame).clear`),false);
-  await until(()=>f.js(`document.getElementById('route-flyover').dataset.status==='unavailable'`));
-  assert.equal(await f.js(`document.querySelectorAll('#route-flyover canvas').length`),0);
+  await until(()=>f.js(`document.getElementById('route-flyover').dataset.status==='verifying'`));
+  assert.equal(await f.js(`JSON.parse(document.getElementById('official-terrain').dataset.frame).current`),false);
+  assert.equal(await f.js(`document.querySelectorAll('#route-flyover canvas').length`),1);
   assert.deepEqual((await f.snapshot()).position,before.position);
   assert.deepEqual(f.exceptions,[]);
 });

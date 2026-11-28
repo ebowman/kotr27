@@ -310,17 +310,18 @@ test('pinned DEM boundary lifecycle diagnostic',async t=>{
   }
 });
 
-test('built Rider entry ordering: actual Asolo DEM metadata and tile arrivals retain strict proof',async t=>{
+test('built Rider entry ordering: delayed real tiles retain interaction and recover strict proof',async t=>{
   for(const [kind,delay,cold] of [['metadata',0],['metadata',600],['tile',600],['satellite',600],
     ['metadata',0,true],['tile',600,true],['history',0],['history',0,true],
-    ['metadata',3500],['tile',3500],['metadata',13000]].filter(([kind,delay])=>
+    ['metadata',3500],['tile',3500],['metadata',14000],['tile',14000],['satellite',14000]].filter(([kind,delay])=>
       !process.env.RIDER_ENTRY_CASE||process.env.RIDER_ENTRY_CASE===`${kind}:${delay}`)) {
     await t.test(`${kind} +${delay}ms${cold?' uncached':''}`,async t=>{
       const f=await fixture(t);
-      let entering=false,outcome,failure;
-      const trace=publicNetworkTrace(),holds=[],jobs=new Set(),protocolErrors=[];
+      let entering=false,outcome,failure,releaseAt;
+      const trace=publicNetworkTrace(),holds=[],jobs=new Set(),protocolErrors=[],cancelled=new Set();
       const b=await f.chrome((e,cmd)=>{
         trace.onEvent(e);
+        if(e.method==='Network.loadingFailed' && e.params.canceled)cancelled.add(e.params.requestId);
         if(e.method!=='Fetch.requestPaused')return;
         const p=e.params,u=new URL(p.request.url),path=u.origin+u.pathname;
         const selected=entering && (kind==='metadata'?/terrain-dem-v1\.json$/.test(path):
@@ -328,12 +329,29 @@ test('built Rider entry ordering: actual Asolo DEM metadata and tile arrivals re
         const row={path,at:Date.now(),status:p.responseStatusCode,delay:selected?delay:0};
         holds.push(row);
         const job=(async()=>{
-          if(selected)await sleep(delay);
-          await cmd('Fetch.continueRequest',{requestId:p.requestId});
+          if(selected) {
+            releaseAt??=Date.now()+delay;
+            await sleep(Math.max(0,releaseAt-Date.now()));
+          }
+          try {await cmd('Fetch.continueRequest',{requestId:p.requestId});}
+          catch(error) {
+            // Moving away aborts real SDK requests while their responses are
+            // held. Require independent Network cancellation evidence.
+            if(error.message==='Invalid InterceptionId.' && cancelled.has(p.networkId))row.cancelled=true;
+            else throw error;
+          }
           row.released=Date.now();
         })().catch(e=>protocolErrors.push(e.message)).finally(()=>jobs.delete(job));
         jobs.add(job);
       });
+      const nativeClick=async id=>{
+        const p=await b.js(`(()=>{const e=document.getElementById('${id}'),r=e.getBoundingClientRect();
+          return {x:r.x+r.width/2,y:r.y+r.height/2,enabled:!e.disabled,
+            hit:document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('button')===e};})()`);
+        assert.ok(p.enabled&&p.hit,`${id} is an enabled actual hit target`);
+        await b.cmd('Input.dispatchMouseEvent',{type:'mousePressed',x:p.x,y:p.y,button:'left',clickCount:1});
+        await b.cmd('Input.dispatchMouseEvent',{type:'mouseReleased',x:p.x,y:p.y,button:'left',clickCount:1});
+      };
       await b.cmd('Page.enable');
       await b.cmd('Network.enable');
       if(cold)await b.cmd('Network.setCacheDisabled',{cacheDisabled:true});
@@ -349,7 +367,7 @@ test('built Rider entry ordering: actual Asolo DEM metadata and tile arrivals re
         }});`});
       try {
         await b.cmd('Page.navigate',{url:f.base});await ready(b);
-        await click(b,'fly');await currentTerrain(b);
+        await nativeClick('fly');await currentTerrain(b);
         if(kind==='history') {
           await seek(b,190);await currentTerrain(b);
           await click(b,'view-rider');await currentTerrain(b);
@@ -364,68 +382,72 @@ test('built Rider entry ordering: actual Asolo DEM metadata and tile arrivals re
         // disposed-map requests during the preceding Grappa scene history.
         if(delay)await b.cmd('Fetch.enable',{patterns:[{urlPattern:kind==='metadata'?
           '*mapbox.mapbox-terrain-dem-v1.json*':kind==='tile'?
-          '*mapbox.mapbox-terrain-dem-v1/14/8730/5842.*':'*mapbox.satellite/18/139691/93475.*',
+          '*mapbox.mapbox-terrain-dem-v1/14/*':'*mapbox.satellite/*',
           requestStage:'Response'}]});
         const deadlineStart=await b.js('terrainDeadlines.length');
         entering=true;await b.js(`entryQueryTrace=true;
           window.entryPresentation=[];
+          window.entrySummary={start:performance.now(),samples:0,hidden:0,disabled:0,falseCurrent:0};
           window.entryPresentationObserver=new MutationObserver(()=>{
             const el=document.getElementById('terrain'),p=JSON.parse(el.dataset.frame||'{}');
-            entryPresentation.push({at:performance.now(),
+            const sample={at:performance.now(),
               online:document.getElementById('player').classList.contains('online'),
-              visibility:getComputedStyle(el).visibility,ok:p.ok,current:p.current});
+              visibility:getComputedStyle(el).visibility,ok:p.ok,current:p.current,
+              controls:['view-rider','view-aerial','zoom-nearer','zoom-farther'].every(id=>!document.getElementById(id).disabled)};
+            entryPresentation.push(sample);
+            entrySummary.samples++;entrySummary.end=sample.at;
+            if(!sample.online||sample.visibility!=='visible')entrySummary.hidden++;
+            if(!sample.controls)entrySummary.disabled++;
+            if(!p.ok&&p.current)entrySummary.falseCurrent++;
             if(entryPresentation.length>256)entryPresentation.shift();
           });
           entryPresentationObserver.observe(document.getElementById('player'),
             {attributes:true,attributeFilter:['class']});
           entryPresentationObserver.observe(document.getElementById('terrain'),
             {attributes:true,attributeFilter:['style','data-frame']});`);
-        await click(b,'view-rider');
+        await nativeClick('view-rider');
         if(delay>12000) {
-          const r=await b.cmd('Runtime.evaluate',{awaitPromise:true,returnByValue:true,expression:`
-            new Promise((resolve,reject)=>{
-              const el=document.getElementById('terrain-status');
-              const observer=new MutationObserver(check);
-              const timeout=setTimeout(()=>{observer.disconnect();reject(Error('Entry exceeded its finite deadline'));},14000);
-              function check(){
-                if(!el.textContent.includes('unavailable'))return;
-                observer.disconnect();clearTimeout(timeout);
-                resolve({at:performance.now(),status:el.textContent,
-                  online:document.getElementById('player').classList.contains('online'),
-                  visibility:getComputedStyle(document.getElementById('terrain')).visibility});
-              }
-              observer.observe(el,{childList:true,subtree:true,characterData:true});check();
-            })`});
-          assert.ok(!r.exceptionDetails,JSON.stringify(r.exceptionDetails));
-          outcome=r.result.value;
-          assert.match(outcome.status,/Selected Rider terrain.*12 seconds/);
-          assert.equal(outcome.online,false);assert.equal(outcome.visibility,'hidden');
-          await Promise.all([...jobs]);await sleep(300);
-          assert.equal(await b.js(`document.getElementById('player').classList.contains('online')`),false,
-            'Late actual provider arrival cannot resurrect terminal entry');
-        } else {
-          const proof=await currentTerrain(b);
-          outcome=proof;
-          assert.equal(proof.mode,'rider');assert.equal(proof.located,true);
-          assert.ok(proof.elevation&&proof.road&&proof.imagery);
+          await nativeClick('play');
+          await nativeClick('zoom-nearer');
+          await sleep(13200);
+          const state=await b.js(`({
+            online:document.getElementById('player').classList.contains('online'),
+            playing:document.getElementById('play').getAttribute('aria-label'),
+            view:document.getElementById('view-rider').getAttribute('aria-pressed'),
+            camera:JSON.parse(document.getElementById('terrain').dataset.camera),
+            proof:JSON.parse(document.getElementById('terrain').dataset.frame),
+            status:document.getElementById('terrain-status').textContent})`);
+          assert.equal(state.online,true);
+          assert.match(state.playing,/Pause/);
+          assert.equal(state.view,'true');
+          assert.equal(state.camera.desiredZoom,13.1);
+          if(kind!=='satellite') {
+            assert.equal(state.proof.current,false);
+            assert.equal(state.camera.quality,'elevated');
+            assert.match(state.status,/unverified/);
+          }
+          await nativeClick('zoom-farther');
+          await nativeClick('play');
+          await Promise.all([...jobs]);
         }
+        const proof=await currentTerrain(b);
+        outcome=proof;
+        assert.equal(proof.mode,'rider');assert.equal(proof.located,true);
+        assert.ok(proof.elevation&&proof.road&&proof.imagery);
         await b.js('entryPresentationObserver.disconnect()');
         const presentation=await b.js('entryPresentation');
-        assert.ok(presentation.some(p=>!p.online&&p.visibility==='hidden'),'New entry is honestly 2D before proof');
-        assert.ok(presentation.every(p=>!p.online || p.ok),'Never publish an unproved entry');
+        const summary=await b.js('entrySummary');
+        assert.ok(summary.samples>0);
+        assert.equal(summary.hidden+summary.disabled+summary.falseCurrent,0,JSON.stringify(summary));
+        if(delay>12000)assert.ok(summary.end-summary.start>=13000,JSON.stringify(summary));
+        assert.ok(presentation.length);
+        assert.ok(presentation.every(p=>p.online&&p.visibility==='visible'&&p.controls),
+          'Initialized map and controls stay present, independent of proof');
+        assert.ok(presentation.every(p=>p.ok || !p.current),'Unverified proof is never current');
         const deadlines=(await b.js('terrainDeadlines')).slice(deadlineStart);
-        const start=deadlines.find(p=>p.type==='start');
-        assert.ok(start);assert.equal(start.ms,12000);
-        const end=deadlines.find(p=>p.id===start.id&&p.type===(delay>12000?'fire':'clear'));
-        assert.ok(end);
-        assert.equal(deadlines.filter(p=>p.type==='start'&&p.at<=end.at).length,1,
-          'One acquisition, never renewed by frame/tile traffic');
-        if(delay>12000)assert.ok(end.at-start.at>=11999&&end.at-start.at<13500);
-        // The selected DEM gates entry geometry. One high-resolution imagery
-        // refinement does not: already-bound real parent imagery can satisfy
-        // the unchanged rendered-pixel proof before that refinement arrives.
-        else if(delay && kind!=='satellite')assert.ok(end.at-start.at>=delay);
+        assert.equal(deadlines.length,0,'Tile quality has no terminal deadline');
         if(delay)assert.ok(holds.some(r=>r.delay===delay),'The intended real response was actually held');
+        t.diagnostic(JSON.stringify({kind,delay,summary,recovered:proof.ok&&proof.current}));
         assert.deepEqual(b.exceptions,[]);
       } catch(error) {
         failure=error.message;throw error;
@@ -824,6 +846,94 @@ test(`built forward rider ${playbackRate}x ${width}: current DEM, actual camera 
       throw error;
     }
   }
+});
+
+test('built D1 Long high-DPI admission and resize bound actual GPU pixels, retaining CSS input and markers',async t=>{
+  const f=await fixture(t),b=await f.chrome();
+  await b.cmd('Page.enable');
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width:2560,height:1440,deviceScaleFactor:3,mobile:false});
+  await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+    window.nativeRatioDescriptor=Object.getOwnPropertyDescriptor(window,'devicePixelRatio');
+    window.pixelFrames=[];window.pixelInputs=[];
+    Object.defineProperty(window,'mapboxgl',{configurable:true,set(gl){
+      Object.defineProperty(window,'mapboxgl',{value:gl,configurable:true});
+      gl.Map=new Proxy(gl.Map,{construct(T,args){
+        const m=window.observedTerrain=new T(...args);
+        m.getCanvas().addEventListener('wheel',e=>pixelInputs.push({trusted:e.isTrusted,x:e.clientX,y:e.clientY,dy:e.deltaY}));
+        m.on('zoom',e=>pixelInputs.push({zoom:m.getZoom(),event:e.originalEvent?.type}));
+        m.on('zoomstart',e=>pixelInputs.push({start:true,event:e.originalEvent?.type}));
+        m.on('render',()=>{
+          const c=m.getCanvas(),g=m.painter.context.gl,d=m.painter.terrain?._depthFBO;
+          pixelFrames.push({canvas:c.width*c.height,buffer:g.drawingBufferWidth*g.drawingBufferHeight,
+            depth:d?d.width*d.height:0,ratio:devicePixelRatio});
+        });
+        return m;
+      }});
+    }});`});
+  await b.cmd('Page.navigate',{url:f.base});await ready(b);
+  const pointer=async id=>{
+    const p=await b.js(`(()=>{const e=document.getElementById('${id}'),r=e.getBoundingClientRect();
+      return {x:r.x+r.width/2,y:r.y+r.height/2,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};})()`);
+    assert.ok(p.hit,id);
+    for(const type of ['mousePressed','mouseReleased'])
+      await b.cmd('Input.dispatchMouseEvent',{type,x:p.x,y:p.y,button:'left',clickCount:1});
+  };
+  await pointer('fly');await currentTerrain(b);
+  await select(b,'player-route','rwgps-57874024');await ready(b);await currentTerrain(b);
+  assert.equal(await b.js(`document.getElementById('player-route').value`),'rwgps-57874024');
+  const observations=[];
+  for(const [width,height,dpr] of [[2560,1440,3],[3840,2160,2],[1440,900,3],[1440,900,2]]) {
+    await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:dpr,mobile:false});
+    // CDP DPI-only emulation need not emit a native window resize; invoke the
+    // browser's normal resize notification, not any SDK/private buffer method.
+    await b.js(`window.dispatchEvent(new Event('resize'))`);
+    await currentTerrain(b);
+    const before=await b.js('observedTerrain.getZoom()');
+    const x=width*.6,y=height*.4;
+    assert.equal(await b.js(`document.elementFromPoint(${x},${y})?.tagName`),'CANVAS');
+    const direction=before>=14?-1:1;
+    for(let i=0;i<5;i++){
+      await b.cmd('Input.dispatchMouseEvent',{type:'mouseWheel',x,y,deltaY:-90*dpr*direction,deltaX:0});
+      await sleep(60);
+    }
+    try {await until(async()=>((await b.js('observedTerrain.getZoom()'))-before)*direction>.05);}
+    catch(error) {
+      t.diagnostic(JSON.stringify({width,height,dpr,before,direction,actual:await b.js(`({
+        zoom:observedTerrain.getZoom(),inputs:pixelInputs,online:document.getElementById('player').classList.contains('online'),
+        status:document.getElementById('terrain-status').textContent,frame:pixelFrames.at(-1),
+        enabled:observedTerrain.scrollZoom.isEnabled(),canvas:observedTerrain.getCanvas().getBoundingClientRect().toJSON()})`)}));
+      throw error;
+    }
+    const proof=await currentTerrain(b);
+    await until(()=>b.js('!observedTerrain.isZooming()'));
+    assert.ok(((await b.js('observedTerrain.getZoom()'))-before)*direction>.05,'Native wheel preference survives follow');
+    assert.ok(proof.aligned&&proof.road&&proof.elevation,'Actual marker/road rendering stays CSS-aligned');
+    observations.push(await b.js(`({width:innerWidth,height:innerHeight,
+      native:nativeRatioDescriptor.get.call(window),renderRatio:devicePixelRatio,
+      frame:pixelFrames.at(-1),status:document.getElementById('terrain-status').textContent})`));
+  }
+  const frames=await b.js('pixelFrames');
+  assert.ok(frames.length>10);
+  assert.ok(frames.every(p=>p.canvas<=4000000&&p.buffer<=4000000&&p.depth<=4000000),JSON.stringify(frames.filter(p=>p.canvas>4000000||p.buffer>4000000||p.depth>4000000)));
+  assert.ok(observations.every(p=>p.renderRatio<p.native&&!p.status.includes('unavailable')));
+  while(await b.js('observedTerrain.getZoom()')>14)await pointer('zoom-farther');
+  await b.cmd('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
+  const beforePinch=await b.js('observedTerrain.getZoom()');
+  const points=gap=>[{x:720-gap,y:360,id:1},{x:720+gap,y:360,id:2}];
+  await b.cmd('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:points(25)});
+  for(let gap=30;gap<=65;gap+=5) {
+    await b.cmd('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:points(gap)});await sleep(35);
+  }
+  await b.cmd('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await until(()=>b.js('!observedTerrain.isZooming()'));
+  assert.ok(await b.js('observedTerrain.getZoom()')>beforePinch+.5,'Native CSS-coordinate pinch works at capped DPR');
+  const pinchProof=await currentTerrain(b);
+  assert.ok(pinchProof.aligned&&pinchProof.road&&pinchProof.elevation);
+  await pointer('back');
+  assert.equal(await b.js(`Object.getOwnPropertyDescriptor(window,'devicePixelRatio').get===nativeRatioDescriptor.get`),true,
+    'Disposal restores the exact native DPR getter');
+  t.diagnostic(JSON.stringify({observations,frames:frames.length,maxPixels:Math.max(...frames.map(p=>Math.max(p.canvas,p.buffer,p.depth)))}));
+  assert.deepEqual(b.exceptions,[]);
 });
 
 test('built moving camera: trusted wheel/buttons/keyboard/pinch retain zoom and the one ride clock at desktop/375',async t=>{
