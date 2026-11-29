@@ -130,7 +130,9 @@ shell.innerHTML = `
       <label>Revision<select id="site-revision"></select></label>
     </div><p>Selection previews a route only. Build your itinerary explicitly in Plan.</p>
   </details>
+  <p id="plan-context" hidden>20–24 May 2027 · Listed event dates. Riding schedule and departures to be confirmed.</p>
   <div id="site-content"></div>
+  <div id="plan-primary"></div>
   <footer class="site-footer">Static companion preview · Not for navigation. No account or FTP needed.
     Offline packs are optional; ordinary browser caching is not an offline guarantee.</footer>`;
 document.querySelector('main').append(shell.querySelector('.site-footer'));
@@ -160,6 +162,17 @@ const linkedFlyover = installRouteFlyover(shell, reflectPosition);
 const eventGuide = installEventGuide(shell,{navigate:navigateSelection,link});
 const weather = installRouteWeather(shell);
 const offline = installOffline(shell,{storageBarrier:()=>riderState.ready});
+// Move service roots once, not on every area/analysis render. Outside Plan
+// these wrappers are transparent/open; Plan remembers each disclosure state.
+const planSupports = [eventGuide.root, el('route-weather'), offline.root].map((root, i) => {
+  const wrapper = node('details', '', shell);
+  wrapper.id = ['plan-event', 'plan-weather', 'plan-offline'][i];
+  wrapper.className = 'plan-support';
+  node('summary', ['Event details & organizer information', 'Weather (optional)', 'Offline packs (optional)'][i], wrapper);
+  root.before(wrapper); wrapper.append(root);
+  return {wrapper, planOpen:false};
+});
+let supportArea;
 const linkedPace = installRoutePace(shell, riderState, reflectPosition);
 const linkedReplay = installRecordedReplay(shell,{onSeek:reflectPosition,
   plans:()=>catalog.data.routes.filter(r=>r.kind==='organizer').flatMap(r=>r.revisions.map(revision=>({
@@ -242,16 +255,35 @@ function render(focus = false, notify = true, {preserveRecording = true} = {}) {
   const active = document.activeElement;
   const activeLink = active?.closest('a')?.href;
   const {state:s, bundle, code, notices} = current;
+  shell.dataset.area = s.area;
+  const ordinaryPlan = s.area === 'plan' && (code === 'ready' || code === 'loading' ||
+    !s.routeId && !new URL(location.href).searchParams.has('route') && code === 'choose');
+  const planFailure = s.area === 'plan' && !catalogLoading && !planner;
+  shell.querySelector('.site-context').hidden = s.area === 'plan' && !planFailure;
+  el('plan-context').hidden = s.area !== 'plan';
+  el('site-notice').hidden = ordinaryPlan && !planFailure;
+  el('site-recovery').hidden = ordinaryPlan && !planFailure;
+  el('site-route-picker').hidden = ordinaryPlan && !planFailure;
+  if (supportArea !== s.area) {
+    for (const support of planSupports) {
+      if (supportArea === 'plan') support.planOpen = support.wrapper.open;
+      support.wrapper.open = s.area === 'plan' ? support.planOpen : true;
+    }
+    supportArea = s.area;
+  }
   document.title = `${labels[s.area] || 'Route link unavailable'} · KOTR 2027 rider companion`;
-  el('site-heading').textContent = {plan:'Plan your ride', explore:'Explore the route', prepare:'Prepare for the ride', 'ride-week':'Ride week briefing'}[s.area] || 'Route link unavailable';
+  el('site-heading').textContent = {plan:'Choose your rides', explore:'Explore the route', prepare:'Prepare for the ride', 'ride-week':'Ride week briefing'}[s.area] || 'Route link unavailable';
   el('site-selection').textContent = bundle
     ? `${bundle.route.name} · ${bundle.route.kind} · ${s.revisionId} · ${bundle.revision.status}`
     : 'No route opened. Choose explicitly; no replacement has been selected.';
   el('site-notice').textContent = [current.message, ...notices].filter(Boolean).join(' ');
-  const nav = shell.querySelector('nav'); nav.replaceChildren();
+  const nav = shell.querySelector('nav');
   for (const area of areas) {
-    const a = link(nav, labels[area], {area});
+    const a = nav.querySelector(`[data-area="${area}"]`) ?? link(nav, labels[area], {area});
+    a.dataset.area = area;
+    a.href = selectionLink(changeSelection(s, {area}));
     if (area === s.area) a.setAttribute('aria-current','page');
+    else a.removeAttribute('aria-current');
   }
   picker();
   const recovery = el('site-recovery'); recovery.replaceChildren();
@@ -270,13 +302,8 @@ function render(focus = false, notify = true, {preserveRecording = true} = {}) {
   if (planner) planner.root.hidden = s.area !== 'plan';
   const grid = node('div','',content); grid.className = 'site-grid';
   if (s.area === 'plan') {
-    const intro = card(grid, 'A clear start, without a map',
-      'Build a trip from the approved provisional route pack below. The sourced event date range is listed in the event guide; day/calendar assignments, departures, fundraising and organizer logistics remain pending. Nothing here is an announced ride schedule.');
-    const actions = node('div','',intro); actions.className = 'site-actions';
-    if (bundle) {
-      link(actions, 'Read selected route briefing', {area:'explore', view:'briefing'});
-      if(bundle.route.kind!=='local')link(actions, 'Compare routes / Skyline / Radial', {area:'explore', view:'compare'});
-    }
+    // Choices lead. Comparison remains reachable in Explore, not a second
+    // competing dashboard below every Plan.
   } else if (s.area === 'prepare') {
     const prepare = card(grid, 'Prepare without a prescription', 'Choose a start-anytime practice idea and optional packing checks below. Social/performance goals and feel/power cues are independent. Route sections are context, not a required workout.');
     const actions = node('div','',prepare); actions.className = 'site-actions';
@@ -322,7 +349,7 @@ function render(focus = false, notify = true, {preserveRecording = true} = {}) {
   localLibrary.show(s,recording);
   // The official comparison workspace never retains private analyses/names.
   // Local comparison/replay is a separate capability, not a catalog insertion.
-  comparison?.show(s.routeId?.startsWith('user:') ?
+  comparison?.show(s.area === 'plan' || s.routeId?.startsWith('user:') ?
     {...current,bundle:null,profile:null,state:{...s,area:'prepare',routeId:null,revisionId:null}} : current);
   if (notify) {
     if (code === 'ready' && (recording?.status==='available' || profiles[s.revisionId]?.status !== 'unsupported' && profiles[s.revisionId])) {
@@ -428,11 +455,15 @@ const catalogReady = (async () => {
       });
     }
     await riderState.ready;
-    planner = installTripPlanner(shell, {...loaded, read, analysisFor, preferences:riderState,
-      openRoute:route => navigateSelection({area:'plan', view:'briefing', routeId:route.id,
+    planner = installTripPlanner(el('plan-primary'), {...loaded, read, analysisFor, preferences:riderState,
+      openPreferences:() => {
+        el('site-preferences').open = true;
+        el('site-preferences').querySelector('summary').focus();
+      },
+      openRoute:route => navigateSelection({area:'explore', view:'briefing', routeId:route.id,
         revisionId:route.currentRevisionId, dayId:null, variantId:null}),
       preview:route => selectionLink(changeSelection(current.state, {
-        area:'plan', view:'briefing', routeId:route.id, revisionId:route.currentRevisionId,
+        area:'explore', view:'briefing', routeId:route.id, revisionId:route.currentRevisionId,
         dayId:null, variantId:null,
       }))});
     // Plan's choices/downloads precede its secondary comparison workspace.

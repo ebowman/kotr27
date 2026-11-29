@@ -54,6 +54,23 @@ test('real seven pack: all variants, partial totals and switching only one group
   assert.equal(validItinerary({version:1, choices:[trip.choices[0],trip.choices[0]]}), false);
 });
 
+test('card metric basis aggregates before display rounding, never source-listed or raw ascent', () => {
+  const routes = catalog.data.days.slice(0,2).map(day => catalog.data.routes.find(r => dayOf(r) === day.id));
+  const precise = new Map(routes.map(route => {
+    const analysis = structuredClone(analyses.get(route.currentRevisionId));
+    analysis.distanceM = 1000.04;
+    analysis.processedTotals.ascentM = 10.49;
+    analysis.rawTotals.ascentM = 999;
+    analysis.sourceTotals.listed.gainM = 888;
+    return [route.currentRevisionId, analysis];
+  }));
+  const totals = tripTotals(catalog, {version:1,choices:routes.map(choice)}, precise);
+  assert.equal(totals.distanceM,2000.08);
+  assert.equal(totals.gainM,20.98);
+  assert.equal(Math.round(totals.gainM),21);
+  assert.notEqual(Math.round(totals.gainM),routes.reduce((sum,r)=>sum+Math.round(precise.get(r.currentRevisionId).processedTotals.ascentM),0));
+});
+
 test('revision replacement / withdrawal never replace or download without acknowledgment', async () => {
   const route = catalog.data.routes[0], trip = {version:1, choices:[choice(route)]};
   const data = structuredClone(catalog.data), revised = data.routes[0];

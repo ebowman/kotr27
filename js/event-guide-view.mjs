@@ -13,8 +13,9 @@ export function installEventGuide(parent,{navigate,link}) {
   const prepare=node('section','',root,'preparation-guide');
   const card=node('section','',root,'ride-card');
   const checks=new Set();
-  let resolved=null, event=null;
+  let resolved=null, event=null, eventSignature=null;
   function drawEvent() {
+    eventSignature=JSON.stringify(event);
     eventRoot.replaceChildren();
     const facts=eventFacts(event), calendar=calendarStatus(facts);
     node('h2','Event guide · sourced snapshot, not live instructions',eventRoot);
@@ -94,9 +95,13 @@ export function installEventGuide(parent,{navigate,link}) {
       root.hidden=!['plan','prepare','ride-week'].includes(selection.state.area);
       prepare.hidden=selection.state.area!=='prepare';
       card.hidden=!['prepare','ride-week'].includes(selection.state.area);
-      if(selection.state.area==='prepare')root.prepend(prepare);
-      else root.prepend(eventRoot);
-      drawEvent();drawPreparation();drawCard(routePlayback.getSnapshot());
+      const first=selection.state.area==='prepare'?prepare:eventRoot;
+      if(root.firstElementChild!==first)root.prepend(first);
+      // Route-analysis completion does not change event facts. Keep the
+      // existing links/calendar button (and exact focus) until facts change
+      // or the rider explicitly refreshes the calendar check.
+      if(eventSignature!==JSON.stringify(event))drawEvent();
+      drawPreparation();drawCard(routePlayback.getSnapshot());
     },
     forget() {checks.clear();if(resolved)drawPreparation();},
   };

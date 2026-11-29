@@ -55,9 +55,10 @@ for (const width of [320,375,1280]) test(`packaged shell ${width}px: explicit ch
   // The companion is secondary; the root's rider UI has its own acceptance.
   await cmd('Page.navigate',{url:base+'explore.html?area=plan'});
   await until(()=>js(`!!document.querySelector('.site-nav a:nth-child(2)')`));
-  await js(`document.querySelector('.site-nav a:nth-child(2)').focus()`);
+  await js(`document.querySelector('.site-nav a:nth-child(2)').focus();window.initialNavFocus=document.activeElement`);
   gate.resolve();await ready();
   assert.equal(await js('document.activeElement.textContent'),'Explore','catalog completion retains focus');
+  assert.ok(await js('document.activeElement===initialNavFocus'),'catalog completion keeps the exact navigation node');
   assert.equal(await js(`document.querySelectorAll('h1').length`),1);
   assert.equal(await js(`document.getElementById('site-route').value`),'');
   assert.match(await js(`document.getElementById('site-selection').textContent`),/No route opened/);

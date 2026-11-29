@@ -7,162 +7,210 @@ const node = (tag, text, parent) => {
   const e = document.createElement(tag); e.textContent = text; parent.append(e); return e;
 };
 const km = n => (n/1000).toFixed(1);
-export function installTripPlanner(parent, {pack, catalog, read, preferences, preview, openRoute, analysisFor}) {
-  const analyses = new Map(), errors = new Set();
+const text = (element, value) => { if (element.textContent !== value) element.textContent = value; };
+const groups = {'kotr-d1':'Warm-up', 'kotr-d2':'Vicentine Hills',
+  'kotr-d3':'Monte Grappa / Asolo', 'kotr-d4':'Brentha Valley'};
+const routeName = route => route.name.replace(/^D[1-4][LS]?[_ ]/, '').replaceAll('_', ' ');
+
+export function installTripPlanner(parent, {pack, catalog, read, preferences, preview, openRoute, openPreferences, analysisFor}) {
+  const analyses = new Map(), errors = new Set(), dayNodes = new Map();
   let itinerary = preferences.snapshot().itinerary ?? emptyItinerary();
   let generation = 0, busy = false, outcomes = [], pending = true;
   const root = node('section', '', parent);
-  root.id = 'trip-planner';
-  root.setAttribute('aria-label', 'Trip planner');
-  function button(parent, text, id, action, disabled = false) {
-    const b = node('button', text, parent); b.type = 'button'; b.id = id;
-    b.disabled = disabled; b.onclick = action; return b;
+  root.id = 'trip-planner'; root.setAttribute('aria-label', 'Choose your rides');
+  function button(parent, text, id, action) {
+    const b = node('button', text, parent); b.type = 'button'; b.id = id; b.onclick = action; return b;
+  }
+  function details(parent, text, id) {
+    const d = node('details', '', parent); d.id = id; node('summary', text, d); return d;
   }
   function update(dayId, routeId, acknowledge = false) {
     preferences.setItinerary(chooseRoute(catalog, itinerary, dayId, routeId, {acknowledge}));
-    if (acknowledge) (document.getElementById(`trip-choice-${dayId}`) ?? document.getElementById('trip-summary'))?.focus();
+    if (acknowledge || routeId === null) {
+      const group = dayNodes.get(dayId);
+      (group.cards.find(c => !c.radio.disabled)?.radio ?? group.legend).focus();
+    }
   }
-  async function download(choices, format) {
+  async function download(choices) {
+    if (busy) return;
     const request = generation;
-    const trigger = document.activeElement?.id;
     busy = true; outcomes = []; render();
-    await downloadRoutes({catalog, choices, format, read, handoff:browserDownload,
+    await downloadRoutes({catalog, choices, format:'gpx', read, handoff:browserDownload,
       isCurrent:() => generation === request,
       report:result => { outcomes.push(result); render(); }});
     busy = false; render();
-    if (trigger && document.activeElement === document.body && !root.hidden)
-      document.getElementById(trigger)?.focus();
   }
+
+  // Mount once. Async analysis, preferences, pace and download emissions only
+  // update leaf text/state: native focus and disclosure state belong to the user.
+  const overview = node('div', '', root); overview.className = 'trip-overview';
+  node('h2', 'Your selected rides', overview);
+  const summary = node('p', '', overview); summary.id = 'trip-summary'; summary.tabIndex = -1;
+  summary.setAttribute('role', 'status'); summary.setAttribute('aria-live', 'polite'); summary.setAttribute('aria-atomic', 'true');
+  const persistence = node('div', '', overview); persistence.className = 'trip-persistence';
+  const memory = node('span', '', persistence); memory.id = 'trip-persistence';
+  button(persistence, 'Remember choices…', 'trip-remember', openPreferences);
+  const actions = node('div', '', overview); actions.className = 'site-actions';
+  const batch = button(actions, 'Download selected GPX', 'trip-download-gpx',
+    () => download(itinerary.choices.map(c => ({...c}))));
+  const results = node('p', '', overview); results.id = 'trip-download-results';
+  results.setAttribute('role', 'status'); results.setAttribute('aria-live', 'polite');
+  const choicesRoot = node('div', '', root);
+  const more = details(root, 'Totals, modeled time & download details', 'trip-totals-details');
+  node('p', 'Cards and totals use the same unrounded horizontal distance and derived ascent (250 m windows), rounded only for display. Window ascent can omit short hills; source-listed and raw point gains differ and are not calibrated to agree. Totals cover selected rides only, not a calendar.', more);
+  const timing = node('p', '', more); timing.id = 'trip-time';
+  const list = node('ul', '', more); list.id = 'trip-itinerary';
+  node('p', 'GPX is a sanitized track without cues, timestamps or device metadata. FIT unavailable: no sanitized writer; GPX is never renamed to FIT. No verified facility POIs.', more);
+  node('p', 'Browsers may block multiple downloads. “Handed to browser” is not proof of saving; check your Downloads, allow multiple files if wanted, or retry individual files. Shared files are offered once per batch.', more);
+
+  function mountDay(day) {
+    const section = node('fieldset', '', choicesRoot); section.className = 'trip-day'; section.id = `trip-group-${day.id}`;
+    const legend = node('legend', groups[day.id] ?? day.name, section); legend.tabIndex = -1;
+    const notice = node('div', '', section); notice.className = 'trip-change'; notice.setAttribute('role', 'status');
+    const warning = node('p', '', notice), changeText = node('p', '', notice);
+    const ack = button(notice, 'Acknowledge changes and use current revision', `trip-ack-${day.id}`, () => {
+      const saved = itineraryRows(catalog, itinerary).find(r => r.choice.dayId === day.id);
+      update(day.id, saved.route.id, true);
+    });
+    const remove = button(section, 'Remove choice', `trip-remove-${day.id}`, () => update(day.id, null, true));
+    const cardsRoot = node('div', '', section); cardsRoot.className = 'trip-cards';
+    const variants = catalog.data.variants.filter(v => v.dayId === day.id);
+    const cards = catalog.data.routes.filter(r => variants.some(v => v.id === r.variantId)).map(route => {
+      const article = node('article', '', cardsRoot); article.className = 'trip-route';
+      const title = node('h3', routeName(route), article); title.id = `trip-name-${route.id}`;
+      const variant = variants.find(v => v.id === route.variantId);
+      const variantLabel = node('p', variant.name === 'warm-up' ? 'Warm-up ride' : `${variant.name[0].toUpperCase()}${variant.name.slice(1)} route`, article);
+      variantLabel.className = 'trip-variant'; variantLabel.id = `trip-variant-${route.id}`;
+      const metrics = node('p', '', article); metrics.className = 'trip-metrics'; metrics.id = `trip-metrics-${route.id}`;
+      const label = node('label', '', article); label.className = 'trip-select';
+      const radio = node('input', '', label); radio.type = 'radio'; radio.name = `trip-choice-${day.id}`;
+      radio.id = `trip-choice-${route.id}`; radio.value = route.id;
+      radio.setAttribute('aria-labelledby', `${title.id} ${variantLabel.id} trip-selection-${route.id}`);
+      radio.setAttribute('aria-describedby', metrics.id);
+      const selected = node('span', 'Choose this ride', label); selected.id = `trip-selection-${route.id}`;
+      radio.onchange = () => { if (radio.checked) update(day.id, route.id); };
+      const controls = node('div', '', article); controls.className = 'site-actions';
+      const a = node('a', 'Preview route', controls); a.id = `trip-preview-${route.id}`;
+      a.onclick = event => {
+        if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        const current = catalog.data.routes.find(r => r.id === route.id);
+        if (current?.currentRevisionId) openRoute(current);
+      };
+      const gpx = button(controls, 'Download GPX', `trip-gpx-${route.id}`, () => {
+        const current = catalog.data.routes.find(r => r.id === route.id);
+        download([{dayId:day.id, routeId:route.id, revisionId:current.currentRevisionId}]);
+      });
+      const source = details(article, 'Route & source details', `trip-details-${route.id}`);
+      const provenance = node('p', '', source), raw = node('p', '', source);
+      const sourceLink = routeSourceLink(route);
+      if (sourceLink) {
+        const a = node('a', 'View on Ride with GPS (may require access)', source);
+        a.href = sourceLink; a.rel = 'noreferrer'; a.referrerPolicy = 'no-referrer';
+      }
+      return {id:route.id, article, radio, selected, metrics, a, gpx, provenance, raw};
+    });
+    const group = {section, legend, notice, warning, changeText, ack, remove, cards};
+    dayNodes.set(day.id, group); return group;
+  }
+
   function render() {
-    const focus = root.contains(document.activeElement) ? document.activeElement.id : null;
-    root.replaceChildren();
     root.dataset.ready = String(!pending);
-    node('h2', 'Build my trip', root);
-    for (const event of catalog.data.events)
-      node('p', `${event.name} · ${event.status}. ${event.provenance.source}. Observed ${event.provenance.observedOn}.`, root);
-    node('p', 'D1–D4 are source group labels, not verified dates or departures. Choose at most one variant per group; nothing is selected by default.', root);
-    node('p', 'Selections are memory only unless you opt into Remember route/UI choices AND Also include my trip itinerary in Preferences & privacy. Reload or changing HTML documents loses unremembered choices.', root);
-    const rows = itineraryRows(catalog, itinerary);
-    const total = tripTotals(catalog, itinerary, analyses);
-    const summary = node('p', `${total.selected} of ${catalog.data.days.length} groups selected · ` +
-      `${km(total.distanceM)} km horizontal distance · ${Math.round(total.gainM)} m ascent (derived, 250 m windows). ` +
-      (total.missing.length ? `Partial subtotal: ${total.available}/${total.selected} routes available. Missing metrics: ${total.missing.join(', ')}.` :
-        total.selected ? 'Totals cover selected routes only, not unselected groups.' : 'Empty itinerary; no rides inferred.'), root);
-    summary.id = 'trip-summary'; summary.tabIndex = -1; summary.setAttribute('role','status');
-    const time=routePace.trip(rows,analyses);
-    const timing=node('p',`${paceScenarios[routePace.snapshot().scenario]} · Estimated trip: ` +
-      `${formatDuration(time.total.movingSeconds)} moving + ${formatDuration(time.total.stopSeconds)} planned stops = ` +
-      `${formatDuration(time.total.elapsedSeconds)} elapsed. ` +
-      (time.missing.length ? `Partial subtotal; unavailable: ${time.missing.join(', ')}. No substituted profile.` :
-        rows.length ? 'Same unrounded route models as Explore pace / ride clock.' : 'No routes selected; no ride inferred.') +
-      ' Edit optional rider inputs, scenario and revision-bound chapter stops in Explore. Mechanical work is not food calories.',root);
-    timing.id='trip-time';
-    for (const [k,v] of Object.entries(time.total)) timing.dataset[k]=String(v);
-    const list = node('ul', '', root); list.id = 'trip-itinerary';
-    for (const row of rows) node('li',
-      `${row.choice.dayId}: ${row.route?.name ?? row.choice.routeId} · ${row.choice.revisionId} · ${row.status}`, list);
-    node('p', 'Derived window ascent can omit short hills; source-listed and raw point gains differ and are not calibrated to agree. No verified facility POIs. GPX is a sanitized track without cues, timestamps or device metadata. FIT unavailable: no sanitized writer; GPX is never renamed to FIT.', root);
-    const actions = node('div', '', root); actions.className = 'site-actions';
-    for (const format of ['gpx','fit'])
-      button(actions, `Download selected ${format.toUpperCase()}`, `trip-download-${format}`,
-        () => download(itinerary.choices.map(c => ({...c})), format), busy || !rows.length);
-    node('p', 'Browsers may block multiple downloads. “Handed to browser” is not proof of saving; check your Downloads, allow multiple files if wanted, or retry individual files below. Shared files are offered once per batch.', root);
-    const results = node('ul', '', root); results.id = 'trip-download-results'; results.setAttribute('role','status');
-    if (busy) node('li', 'Checking revision checksums…', results);
-    for (const result of outcomes) node('li',
-      `${result.routeId} · ${result.format.toUpperCase()}: ${result.message ?? result.status}. ${result.filename ?? ''}`, results);
-    // Include removed day IDs: a saved tombstone must remain visible/removable.
+    const rows = itineraryRows(catalog, itinerary), total = tripTotals(catalog, itinerary, analyses);
+    text(summary, `${total.selected} of ${catalog.data.days.length} rides selected` +
+      (total.selected ? total.available ? ` · ${km(total.distanceM)} km · ${Math.round(total.gainM)} m ascent` :
+        ' · Totals unavailable' : ' · Choose a ride below.') +
+      (total.missing.length ? ` · Partial subtotal: ${total.available}/${total.selected} available. Review blocked or missing metrics below.` : ''));
+    summary.dataset.distanceM = String(total.distanceM); summary.dataset.gainM = String(total.gainM);
+    const state = preferences.snapshot();
+    memory.textContent = !state.usable ? 'Tab only · device storage unavailable.' :
+      state.consent.preferences && state.rememberTrip ?
+        (/Saving|Updating/.test(state.status) ? 'Remembering · save pending.' : 'Remembering on this device.') :
+        'Tab only · not saved.';
+    batch.disabled = !rows.length;
+    batch.setAttribute('aria-disabled', String(busy || !rows.length));
+    text(results, (busy ? 'Checking revision checksums… ' : '') + outcomes.map(result => {
+      const route = catalog.data.routes.find(r => r.id === result.routeId);
+      return `${route ? routeName(route) : result.routeId} · GPX: ${result.message ?? result.status}.`;
+    }).join(' '));
+    const time = routePace.trip(rows, analyses);
+    timing.textContent = !rows.length ? 'Choose a ride to see optional modeled time.' :
+      `${paceScenarios[routePace.snapshot().scenario]} · Estimated trip: ${formatDuration(time.total.movingSeconds)} moving + ` +
+      `${formatDuration(time.total.stopSeconds)} planned stops = ${formatDuration(time.total.elapsedSeconds)} elapsed. ` +
+      (time.missing.length ? `Partial subtotal; unavailable: ${time.missing.join(', ')}. No substituted profile. ` : '') +
+      'Same unrounded route models as Explore pace / ride clock. Edit optional rider inputs, scenario and revision-bound chapter stops in Explore. Mechanical work is not food calories; estimates are not arrival promises.';
+    for (const [k,v] of Object.entries(time.total)) timing.dataset[k] = String(v);
+    list.replaceChildren(...rows.map(row => {
+      const li = document.createElement('li');
+      li.textContent = `${groups[row.choice.dayId] ?? row.choice.dayId}: ${row.route ? routeName(row.route) : row.choice.routeId} · ${row.choice.revisionId} · ${row.status}`;
+      return li;
+    }));
     const days = [...catalog.data.days, ...rows.filter(r => !catalog.data.days.some(d => d.id === r.choice.dayId))
-      .map(r => ({id:r.choice.dayId, name:'Unavailable saved group', status:'withdrawn'}))];
+      .map(r => ({id:r.choice.dayId, name:'Unavailable saved group'}))];
+    // Keep a removed tombstone's heading mounted and visible as the explicit
+    // removal focus destination. It has no route/card and cannot be selected.
+    for (const [id, group] of dayNodes) if (!days.some(d => d.id === id)) {
+      group.notice.hidden = true; group.remove.disabled = true;
+      group.legend.textContent = 'Unavailable saved group · removed';
+    }
     for (const day of days) {
-      const section = node('fieldset', '', root); section.className = 'trip-day';
-      node('legend', `${day.name} · ${day.status}`, section);
+      const group = dayNodes.get(day.id) ?? mountDay(day);
       const saved = rows.find(r => r.choice.dayId === day.id), blocked = saved && saved.status !== 'ready';
+      group.notice.hidden = !blocked;
+      group.remove.disabled = !saved;
+      group.remove.textContent = blocked ? 'Acknowledge and remove saved selection' : 'Remove choice';
+      group.ack.hidden = !(saved?.status === 'changed' && saved.route?.currentRevisionId);
       if (blocked) {
-        const notice = node('div', '', section); notice.className = 'trip-change'; notice.setAttribute('role','status');
-        node('p', `Saved selection ${saved.status}: ${saved.choice.revisionId}. Downloads for this group are blocked. Geometry, totals, sections and files may have changed; the old selection has NOT been replaced. Review the current metrics and revision below.`, notice);
-        const change = pack.changeReport.changes.find(c => c.routeId === saved.choice.routeId &&
-          c.beforeRevisionId === saved.choice.revisionId);
-        if (change?.beforeTotals && change.afterTotals) {
-          node('p', `Importer change report (raw point basis): ${km(change.beforeTotals.horizontalDistanceM)} → ${km(change.afterTotals.horizontalDistanceM)} km; ` +
-            `${Math.round(change.beforeTotals.rawGainM)} → ${Math.round(change.afterTotals.rawGainM)} m raw ascent. Sections, annotations and downloads must be reviewed again.`, notice);
-        } else node('p', 'Prior metrics are not in this pack; no old/new metric agreement is asserted. Current route facts are shown below.', notice);
-        if (saved.status === 'changed' && saved.route?.currentRevisionId)
-          button(notice, 'Acknowledge changes and use current revision', `trip-ack-${day.id}`,
-            () => update(day.id, saved.route.id, true), busy);
-        button(notice, 'Acknowledge and remove saved selection', `trip-remove-${day.id}`,
-          () => update(day.id, null, true), busy);
+        group.warning.textContent = `Saved selection ${saved.status}: ${saved.choice.revisionId}. Downloads for this group are blocked. Geometry, totals, sections and files may have changed; the old selection has NOT been replaced. Review current metrics and revision below.`;
+        const change = pack.changeReport.changes.find(c => c.routeId === saved.choice.routeId && c.beforeRevisionId === saved.choice.revisionId);
+        group.changeText.textContent = change?.beforeTotals && change.afterTotals ?
+          `Importer change report (raw point basis): ${km(change.beforeTotals.horizontalDistanceM)} → ${km(change.afterTotals.horizontalDistanceM)} km; ${Math.round(change.beforeTotals.rawGainM)} → ${Math.round(change.afterTotals.rawGainM)} m raw ascent. Sections, annotations and downloads must be reviewed again.` :
+          'Prior metrics are not in this pack; no old/new metric agreement is asserted. Current route facts are shown below.';
       }
-      const label = node('label', '', section);
-      const select = node('select', '', label); select.id = `trip-choice-${day.id}`;
-      label.prepend(document.createTextNode(`Use for ${day.name}`));
-      select.add(new Option('Not selected', ''));
-      const variants = catalog.data.variants.filter(v => v.dayId === day.id).map(v => v.id);
-      const routes = catalog.data.routes.filter(r => variants.includes(r.variantId));
-      for (const route of routes) {
-        const option = new Option(`${route.name} · ${route.status}`, route.id);
-        option.disabled = !route.currentRevisionId || route.status === 'withdrawn';
-        select.add(option);
-      }
-      select.value = saved?.choice.routeId ?? '';
-      select.disabled = Boolean(blocked || busy);
-      select.onchange = () => update(day.id, select.value || null);
-      for (const route of routes) {
-        const article = node('article', '', section); article.className = 'trip-route';
-        node('h3', route.name, article);
-        const variant = catalog.data.variants.find(v => v.id === route.variantId);
-        node('p', `${variant.name} · ${variant.status}`, article);
-        node('p', `${route.status} · ${route.currentRevisionId ?? 'No available revision'}`, article);
-        node('p', `${route.provenance.source}. Observed ${route.provenance.observedOn}; provider revision date unknown.`, article);
-        const source = routeSourceLink(route);
-        if (source) {
-          const a = node('a', 'View on Ride with GPS (may require access)', article);
-          a.href = source; a.rel = 'noreferrer'; a.referrerPolicy = 'no-referrer';
-        }
+      for (const c of group.cards) {
+        const route = catalog.data.routes.find(r => r.id === c.id);
+        const available = route.currentRevisionId && route.status !== 'withdrawn';
+        c.radio.checked = saved?.choice.routeId === route.id;
+        c.radio.disabled = Boolean(blocked || !available);
+        c.article.dataset.selected = String(c.radio.checked);
+        c.selected.textContent = c.radio.checked ? 'Selected ride' : 'Choose this ride';
+        c.a.hidden = !available;
+        if (available) c.a.href = preview(route); else c.a.removeAttribute('href');
+        c.gpx.disabled = Boolean(blocked || pending || !available);
+        c.gpx.setAttribute('aria-disabled', String(busy || c.gpx.disabled));
         const analysis = analyses.get(route.currentRevisionId);
-        if (analysis?.status === 'supported') {
-          node('p', `${km(analysis.distanceM)} km · ${Math.round(analysis.processedTotals.ascentM)} m ascent — derived, 250 m windows. ` +
-            `Raw point ascent: ${Math.round(analysis.rawTotals.ascentM)} m. ` +
-            `RWGPS source-listed: ${km(analysis.sourceTotals.listed.distanceM)} km / ${analysis.sourceTotals.listed.gainM} m gain.`, article);
-        } else node('p', errors.has(route.id) ? 'Metrics unavailable: route files could not be verified. Reload to retry; no zero-elevation substitute.' :
-          route.currentRevisionId ? 'Verifying route metrics…' : 'Geometry and metrics unavailable.', article);
-        const controls = node('div', '', article); controls.className = 'site-actions';
-        if (route.currentRevisionId) {
-          const a = node('a', 'Preview revision (does not change trip)', controls);
-          a.href = preview(route); // Shell supplies a public revision-pinned link.
-          a.onclick = event => {
-            if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-            event.preventDefault(); openRoute(route);
-          };
-          const choice = {dayId:day.id, routeId:route.id, revisionId:route.currentRevisionId};
-          for (const format of ['gpx','fit'])
-            button(controls, format === 'gpx' ? 'Download GPX' : 'FIT unavailable', `trip-${format}-${route.id}`,
-              () => download([choice], format), Boolean(busy || blocked || pending || format === 'fit'));
-        }
+        c.metrics.textContent = analysis?.status === 'supported' ?
+          `${km(analysis.distanceM)} km · ${Math.round(analysis.processedTotals.ascentM)} m ascent` :
+          errors.has(route.id) ? 'Metrics unavailable: route files could not be verified. Reload to retry; no zero-elevation substitute.' :
+          available ? 'Verifying route metrics…' : 'Withdrawn · geometry and metrics unavailable.';
+        c.provenance.textContent = `${route.name} · ${day.name} · ${route.status} · ${route.currentRevisionId ?? 'No available revision'}. ${route.provenance.source}. Observed ${route.provenance.observedOn}; provider revision date unknown. Short/long are source variants, not difficulty recommendations.`;
+        c.raw.textContent = analysis?.status === 'supported' ?
+          `Derived ascent: 250 m windows. Raw point ascent: ${Math.round(analysis.rawTotals.ascentM)} m. RWGPS source-listed: ${km(analysis.sourceTotals.listed.distanceM)} km / ${analysis.sourceTotals.listed.gainM} m gain.` : 'Verified metrics unavailable.';
       }
     }
-    if (focus) root.querySelector(`[id="${focus}"]`)?.focus();
   }
   preferences.subscribe(state => {
     const next = state.itinerary ?? emptyItinerary();
-    if (JSON.stringify(next) === JSON.stringify(itinerary)) return;
-    itinerary = next; generation++; render();
+    if (JSON.stringify(next) !== JSON.stringify(itinerary)) { itinerary = next; generation++; }
+    render(); // Consent-only emissions matter even when choices are identical.
   });
   routePace.subscribe(render);
   render();
   const ready = Promise.all(catalog.data.routes.map(async route => {
     if (!route.currentRevisionId) return;
-    try { analyses.set(route.currentRevisionId, await (analysisFor ?
-      analysisFor(route.id, route.currentRevisionId) : plannerAnalysis(pack, read, route))); }
-    catch { errors.add(route.id); }
+    try {
+      const analysis = await (analysisFor ? analysisFor(route.id, route.currentRevisionId) : plannerAnalysis(pack, read, route));
+      if (catalog.data.routes.find(r => r.id === route.id)?.currentRevisionId === route.currentRevisionId)
+        analyses.set(route.currentRevisionId, analysis);
+    } catch { errors.add(route.id); }
   })).then(() => { pending = false; render(); });
   return {root, ready, withdraw(ids) {
-    const data=structuredClone(catalog.data);
-    for(const route of data.routes) if(ids.includes(route.id)) {
-      for(const revision of route.revisions) analyses.delete(revision.id);
-      route.status='withdrawn';route.currentRevisionId=null;route.revisions=[];
+    const data = structuredClone(catalog.data);
+    for (const route of data.routes) if (ids.includes(route.id)) {
+      for (const revision of route.revisions) analyses.delete(revision.id);
+      route.status = 'withdrawn'; route.currentRevisionId = null; route.revisions = [];
     }
-    data.annotations=data.annotations.filter(a=>!ids.includes(a.routeId));
-    catalog=createCatalog(data);generation++;render();
+    data.annotations = data.annotations.filter(a => !ids.includes(a.routeId));
+    catalog = createCatalog(data); generation++; render();
   }};
 }

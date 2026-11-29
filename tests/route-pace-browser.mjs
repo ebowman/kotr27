@@ -127,8 +127,7 @@ test('packaged 375px keyboard/no-map: shared times, stops, factors, bounded mesh
   const total=await js(`({...document.getElementById('pace-total').dataset})`);
   assert.equal(Number(total.stopSeconds),300);
   assert.equal(Number(total.elapsedSeconds),Number(total.movingSeconds)+300);
-  const day=f.pack.catalog.variants.find(v=>v.id===route.variantId).dayId;
-  await f.set(`trip-choice-${day}`,route.id,'change');
+  await js(`document.getElementById('trip-choice-${route.id}').click()`);
   assert.deepEqual(await js(`({...document.getElementById('trip-time').dataset})`),
     {...total,pedalWorkKJ:await js(`document.getElementById('trip-time').dataset.pedalWorkKJ`)});
   await f.set('pace-clock',100);

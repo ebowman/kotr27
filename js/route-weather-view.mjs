@@ -11,7 +11,7 @@ export function installRouteWeather(parent) {
   const clear=node('button','Clear weather snapshot',root,'weather-clear');clear.type='button';
   const output=node('div','',root,'weather-status');output.setAttribute('role','status');output.setAttribute('aria-live','polite');
   const client=createWeatherClient();
-  let context={},identity='',generation=0,freshnessTimer;
+  let context={},identity='',generation=0,freshnessTimer,shownContext;
   const localTime=s=>`${new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Rome',dateStyle:'medium',timeStyle:'short'}).format(new Date(s))} Europe/Rome (${s})`;
   function draw(a=client.view({...context,online:navigator.onLine!==false})) {
     clearTimeout(freshnessTimer);
@@ -78,6 +78,10 @@ export function installRouteWeather(parent) {
     const key=`${selection.state.routeId}|${selection.state.revisionId}`;
     if(key!==identity){generation++;client.cancel();button.disabled=false;identity=key;}
     context={event,local,bundle:local?null:selection.bundle};
-    draw();
+    // Unrelated shell/analysis renders must not rebuild open forecast details
+    // or the focused source link. Explicit checks, expiry, visibility and
+    // online/offline events still use the existing weather lifecycle above.
+    const signature=JSON.stringify([key,context]);
+    if(signature!==shownContext){shownContext=signature;draw();}
   }};
 }

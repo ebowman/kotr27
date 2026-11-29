@@ -1,11 +1,257 @@
-# Revision-bound trip planner · kotr27-800.8
+# Revision-bound trip planner
 
-Plan now opens the approved seven-route pack, not just an alternate JSON link.
-Choose one variant per D1–D4 source group, or leave groups unselected. These
-labels are **not calendar dates or departures**. Route preview changes the
-shared public route/revision URL, not itinerary membership. The Semonzo example,
-legacy seek, clock and sensitivity remain separate; organizer playback is not
-implemented here.
+Plan opens the approved seven-route pack as four groups: Warm-up, Vicentine
+Hills, Monte Grappa / Asolo and Brentha Valley. Choose one native radio card
+per group, replace it with an alternative, or use **Remove choice**. Nothing
+is selected initially. The listed 20–24 May 2027 event dates are not a riding
+schedule or verified departure times.
+
+Preview opens the pinned revision in this document's Explore area, not the
+separate homepage; Plan return and browser Back/Forward retain tab-only choices.
+Itinerary membership is independent of the preview. Comparison workspaces are
+available in Explore, not a second Plan dashboard. Existing event, weather and
+offline components are mounted once under secondary Plan disclosures; opening
+them is not permission to request weather, install a pack or remember choices.
+
+The summary shows selected count and the same unrounded-analysis-derived
+distance/ascent as the cards. Modeled time, source names, hashes and raw/source
+metric distinctions are secondary details. Unavailable totals are explicit;
+stale/withdrawn selections remain blocked until acknowledged or removed.
+Summary-adjacent **Remember choices…** opens/focuses existing preferences without
+enabling either consent. Its status reacts to consent-only changes, denial and
+Forget. Stable card/control/disclosure nodes retain exact focus through
+analysis, pace and download updates. The polite totals status node is persistent
+and only changes its text when the totals change.
+
+## Rider-first redesign · kotr27-2jw (2026-11-29)
+
+Requirements and architecture:
+`prd/ride-planner-redesign.md`, `sparc/ride-planner-redesign-implementation.md`.
+The catalog, saved schema, analysis/pace engines, download verifier, optional
+service gates and riding controller are unchanged.
+
+New browser acceptance uses actual pointer clicks and keyboard Space/ArrowUp,
+not a synthetic change event for the native journey. It covers replacement,
+removal/focus destination, revision-pinned preview/history, consent-only status,
+revocation/Forget, missing-group tombstones, disclosure request/storage isolation,
+GPX handoff and exact node/focus retention through held analysis/download reads.
+Existing exact-byte/checksum-fault, sparse IndexedDB, stale-revision and denial
+regressions are retained. FIT remains explicitly unavailable in secondary text.
+
+First successful packaged geometry:
+
+| Viewport | Builder top | First name top | Full selection bottom |
+| --- | ---: | ---: | ---: |
+| 1440 × 900 | 269 px | 553 px | 695 px |
+| 375 × 812 | 282 px | 561 px | 703 px |
+
+Screenshots inspected: `/tmp/kotr27-2jw-evidence.wFpzFZ/{1440,375}-entry.png`.
+Native journeys and 320 px/200% text screenshots are in the same task-owned
+directory. Geometry asserts no horizontal overflow and unclipped primary
+controls at 320 px with 200% text; no sticky overlay is introduced.
+
+Initial focused validation: 59 model tests passed. The first browser run
+reported 2 passes / 6 failures: new usability tests were accidentally nested,
+and ordinary empty selection uses the resolver code `choose`, not `missing`.
+Moving tests to top level and correctly suppressing the empty-preview recovery
+UI resolved those concrete failures. The next serial planner run passed all
+6 tests. No deadline, privacy/checksum assertion or browser helper was weakened.
+Further validation and old-layout negative-control results are recorded below
+at handoff. Nonprogress recovery allowance: 0 of 2 consumed.
+
+### Validation record
+
+```sh
+node --test tests/trip-planner.mjs tests/rider-preferences.mjs tests/route-state.mjs
+# 59 passed before the additional unrounded-metric model regression.
+node --test --test-concurrency=1 tests/trip-planner-browser.mjs
+# Corrected initial implementation: 6 passed.
+node --test --test-concurrency=1 tests/trip-planner.mjs tests/trip-planner-browser.mjs tests/site-shell.mjs tests/preferences-browser.mjs tests/event-guide-browser.mjs tests/offline-packs.mjs tests/route-pace-browser.mjs tests/route-comparison-browser.mjs
+# 69 passed, 5 failed (74 total).
+```
+
+The five failures were:
+
+- Offline worker termination, network withdrawal and homepage withdrawal:
+  `Chrome did not answer Runtime.evaluate in 15 s`.
+- Preferences recovery after superseded discovery / cleanup:
+  five-second readiness wait for visible `#route-pace`.
+- Comparison's old assertion requiring its dashboard visible in Plan.
+
+The comparison assertion now requires that workspace **hidden** in Plan.
+The withdrawal presentation assertion now requires the once-mounted radio/GPX
+controls disabled, preview href absent and metrics unavailable, rather than
+requiring node destruction. Durable withdrawal, old catalog/GPX HTTP 410 and
+cache eviction assertions remain intact. These are updated presentation
+expectations, not weakened safety criteria.
+
+A read-only `git archive f5210902c892b68bc1304f47afb35c90199c57c2` baseline
+in `/private/tmp/kotr27-2jw-baseline.ieqC0Z` passed the four uncertain cases:
+
+```sh
+node --test --test-concurrency=1 --test-name-pattern='worker termination|network withdrawal|homepage withdrawal|packaged consent recovery for preferences after superseded discovery: cleanup' tests/offline-packs.mjs tests/preferences-browser.mjs
+# Untouched starting commit: 4 passed. This does NOT prove the failures unrelated.
+```
+
+Expanded exact-focus checks also exposed an existing event-root `prepend`
+that moved a focused node even when already first. The shell now retains
+navigation anchors, event presentation does not redraw unchanged event facts
+or redundantly move its root, and weather does not redraw identical context
+on unrelated analysis completion. Explicit weather checks, expiry/visibility/
+online events, calendar refresh and printing keep their existing lifecycles.
+
+```sh
+node --test --test-concurrency=1 --test-name-pattern='Plan usability|packaged shell|packaged comparison: missing|network withdrawal|packaged MET|packaged date-only' tests/trip-planner-browser.mjs tests/site-shell.mjs tests/route-comparison-browser.mjs tests/offline-packs.mjs tests/event-guide-browser.mjs
+# 8 passed, 2 failed: the newly added exact event-control focus assertion.
+KOTR_PLAN_EVIDENCE=/tmp/kotr27-2jw-evidence.wFpzFZ/final node --test --test-concurrency=1 --test-name-pattern='Plan usability' tests/trip-planner-browser.mjs
+# After removing the redundant move: 2 passed, including exact support controls.
+```
+
+Negative control:
+
+```sh
+KOTR_PLAN_SOURCE=/private/tmp/kotr27-2jw-baseline.ieqC0Z KOTR_PLAN_EVIDENCE=/tmp/kotr27-2jw-evidence.wFpzFZ/negative node --test --test-concurrency=1 --test-name-pattern='Plan usability' tests/trip-planner-browser.mjs
+# 2 expected failures: first route name below the fold; zero native radios.
+```
+
+Old desktop: builder y3800, first name y4643, page height 13922.
+Old phone: builder y6493, first name y7874. Both have no native selection
+target. The first negative-control invocation used macOS's `/tmp` symlink
+and correctly failed the pack's physical-root check before browser acceptance;
+the canonical `/private/tmp` invocation above supplies the actual negative
+evidence, without changing that safety check.
+
+Pre-final-accessibility runtime artifact (new task-owned directory):
+`/tmp/kotr27-2jw-final-release.qtBLJG/public`, built with
+`node tools/build-release.mjs /tmp/kotr27-2jw-final-release.qtBLJG/public`.
+`node --check` passed on all ten changed runtime/test JavaScript files;
+`git diff --check` passed. There is no configured separate lint runner.
+No earlier failed run is presented as an overall PASS.
+
+### Final validation and remaining qualification blockers
+
+```sh
+node --test --test-concurrency=1 tests/*.mjs
+# Exactly one repository-wide run: 492 tests, 472 passed, 18 failed, 2 skipped.
+# No cancellations. Existing GUI/fullscreen skips remain explicitly unverified.
+```
+
+All planner, shell, preferences, comparison and event/weather cases passed in
+that run, including the revised withdrawal assertions. The failures were:
+
+- `explore-integration.mjs`: desktop live comparison, `103 W` versus `102 W`.
+- `local-routes-browser.mjs`: corrupt-input/denial/deletion case could not
+  bootstrap Chrome within its existing 60-second total budget.
+- `offline-packs.mjs`: atomic-update case, `Runtime.evaluate` 15-second timeout.
+- `rider-home.mjs`: resource qualification; four delayed-entry subcases and
+  their containing group; Asolo DEM handoff; four forward-rider cases;
+  desktop transactional scrub; live root camera/route return. Evidence includes
+  unverified terrain, bounded tile budget, intended-response-not-held,
+  undefined position, playing/paused and distance mismatches.
+- `route-flyover-browser.mjs`: rendered-road proof had a Mapbox connection
+  timeout; ridge proof returned an extra `view:'follow'` field.
+
+These are **not blanket-classified as unrelated**. The primary riding engine,
+terrain code, catalog, schemas and these failure assertions were not changed.
+No renderer proof, privacy assertion, deadline or transport error was relaxed.
+The two skipped cases explicitly require/defer visible GUI fullscreen; they
+are not successful qualifications.
+
+A bounded read-only baseline of six failure cases on the untouched starting
+commit used:
+
+```sh
+node --test --test-concurrency=1 --test-name-pattern='integrated packaged Explore 1440|packaged corrupt input, storage denial|atomic update|Rider resource qualification|built Asolo Rider DEM handoff|native ridge' tests/explore-integration.mjs tests/local-routes-browser.mjs tests/offline-packs.mjs tests/rider-home.mjs tests/route-flyover-browser.mjs
+# Starting commit: 2 passed, 4 failed.
+```
+
+Explore and local-files passed there, so their full-run failures remain
+unresolved, not proven task-independent. Asolo's undefined position and
+ridge's extra `view` field reproduce on the baseline. Rider resource proof
+also fails there, though at a different terrain pose. The baseline atomic
+update fails at initial readiness, not the same captured timeout location;
+that is evidence of baseline instability, not proof of identical causality.
+Other riding failures remain unbaselined/uncertain. **Overall preservation/
+qualification is blocked pending independent review/operator disposition.**
+No primary-player repair or retry-until-green loop was attempted.
+
+Final accessibility inspection found that the radio's accessible name omitted
+the visible Short/Long variant. It now includes that stable variant node.
+This final, label-only refinement occurred **after** the single broad run:
+
+```sh
+KOTR_PLAN_EVIDENCE=/tmp/kotr27-2jw-evidence.wFpzFZ/final node --test --test-concurrency=1 tests/trip-planner.mjs tests/trip-planner-browser.mjs
+# Final code: 14 passed, including actual accessibility-tree variant names.
+node tools/build-release.mjs /tmp/kotr27-2jw-review.HzoJhl/public
+# Successful final build in another NEW task-owned directory.
+```
+
+**Review artifact:** `/tmp/kotr27-2jw-review.HzoJhl/public`.
+The caller-provided `planner-forge-walkthrough.mjs` was run with
+`PLANNER_ARTIFACT` set to that path and
+`PLANNER_EVIDENCE=/tmp/kotr27-2jw-evidence.wFpzFZ/walkthrough`: exit 0,
+both 1440×900 and 375×812 pointer journeys passed. Each selected Warm-up and
+Vicentine Hills Short, previewed the pinned revision in the same document,
+returned with two choices and showed **86.6 km / 1081 m ascent**. No external
+requests or browser exceptions occurred. Initial/selected screenshots and
+actual accessibility trees were captured; desktop and phone screenshots were
+inspected. Native keyboard/history/removal/download/consent/async-focus and
+320px/200% checks are in the final 14-test run above.
+
+Acceptance evidence: first-screen content, native choice/replacement/removal,
+shared-derived totals, preview/history memory, GPX/consent, secondary service
+disclosures, prominent revision/withdrawal blocking, and responsive stable
+focus all pass their focused checks. The PRD's non-Plan preservation and
+independent-review completion gate remain **unfinished** because of the broad
+failures/uncertainty above; this is not an eight-criterion overall PASS.
+
+Final syntax/whitespace checks passed. All baseline files outside the twelve
+owned changed paths, including both parent-owned planning documents, retained
+their hashes. HEAD remains `f5210902c892b68bc1304f47afb35c90199c57c2` on
+`feat/kotr27-2jw`; index empty, no Git operation in progress. All task browser
+profiles/servers were cleaned up by their fixtures; shared preview 4177 was
+untouched. Bead read-verifies `in_progress`, assigned to Eric Bowman. No
+staging, commit, closure, new issue, push, merge or agent delegation occurred.
+Nonprogress recovery allowance remains **0 of 2 consumed**; known blockers
+and the bounded baseline evidence are returned rather than hidden.
+
+### Independent acceptance: PASS
+
+A fresh independent reviewer passed `kotr27-2jw` after the implementation
+record above. No concrete P0 acceptance blocker remained. The final artifact
+release is `17f625d9d87d0f92f84870dab2bda99093ca541216e4e257aec7ecc29cf443e4`;
+the independently rebuilt public assets matched it exactly.
+
+Independent validation:
+
+```sh
+node --test --test-concurrency=1 tests/trip-planner.mjs tests/trip-planner-browser.mjs tests/site-shell.mjs tests/event-guide-browser.mjs
+# 23 passed.
+```
+
+Six additional targeted checks passed: offline atomic update and withdrawal,
+local-library corrupt-input/storage-denial recovery, packaged phone keyboard/
+no-map behavior, missing-route comparison, and rendered-road rejection.
+The independent native walkthrough passed both viewports, retaining two
+choices and 86.6 km / 1081 m ascent without external requests or exceptions.
+The two old-layout negative controls failed as expected. Syntax and
+whitespace checks passed; independent screenshots are in
+`/tmp/kotr27-2jw-independent-build-iHIPeF/walkthrough`.
+
+The earlier broad run remains **472 passed, 18 failed, 2 skipped**, not an
+all-green suite. Independent candidate/baseline builds established that the
+primary rider application, terrain/simulation dependencies, styles and route
+assets were byte-identical. Ordinary primary entry does not load the changed
+planner/shell components; its changes were content-addressed references and
+release markers. Those primary riding failures therefore did not establish a
+planner-caused regression. The affected shared-area behaviors were directly
+qualified by the targeted independent passes above.
+
+This resolves the planner's scoped preservation/review gate, not the
+operational reliability of every terrain/browser test or the previously
+unverified native fullscreen cases. Those qualifications remain advisory
+follow-up work. No riding assertion, safety check or deadline was weakened.
+The reviewer left files, index, HEAD/branch and Beads unchanged.
 
 ## Facts and downloads
 

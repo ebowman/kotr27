@@ -215,7 +215,7 @@ test('packaged comparison: missing data and withdrawn fixture stay explicit; Pla
   assert.equal(await f.js(`document.querySelector('.comparison-route[data-route="${route.id}"] svg')`),null);
   assert.match(await f.js(`document.getElementById('comparison-deltas').textContent`),/unavailable/);
   await f.goto(f.base+'index.html?area=plan&view=briefing');
-  assert.ok(await f.js(`!document.getElementById('route-comparison').hidden`));
+  assert.ok(await f.js(`document.getElementById('route-comparison').hidden`),'comparison stays secondary in Explore, not a competing Plan dashboard');
   const preferences=f.module('preferences-view');
   assert.equal(await f.evaluate(`import('./${preferences}').then(m=>m.riderState.snapshot().itinerary)`),null);
   assert.match(await f.js(`document.getElementById('trip-summary').textContent`),/0 of 4/);

@@ -556,7 +556,10 @@ test('network withdrawal creates durable tombstone, blocks old exports and clear
   await f.go(f.base+`index.html?area=plan&route=${route.id}&rev=${route.revision}`);
   f.fault.release=join(f.artifacts,'withdrawn');
   await f.check();
-  await until(()=>f.js(`!document.querySelector('#trip-gpx-${route.id}')`));
+  await until(()=>f.js(`document.querySelector('#trip-gpx-${route.id}')?.disabled &&
+    document.querySelector('#trip-choice-${route.id}')?.disabled &&
+    !document.querySelector('#trip-preview-${route.id}')?.hasAttribute('href')`));
+  assert.match(await f.js(`document.querySelector('#trip-metrics-${route.id}').textContent`),/Withdrawn.*unavailable/);
   assert.ok((await f.status()).withdrawn.includes(route.id));
   assert.equal(await f.evaluate(`fetch('./${route.paths[0]}').then(r=>r.status)`),410);
   assert.equal(await f.evaluate(`fetch('./${f.manifests[0].catalog}').then(r=>r.status)`),410,'old catalog metrics are retired too');
@@ -565,7 +568,8 @@ test('network withdrawal creates durable tombstone, blocks old exports and clear
   await f.cmd('Page.navigate',{url:f.base+`index.html?area=plan&route=${route.id}&rev=${route.revision}`});
   await until(()=>f.js(`document.querySelector('#site-shell')?.dataset.ready==='true'`));
   await until(()=>f.js(`document.querySelector('#site-notice').textContent.includes('withdrawn')`));
-  assert.equal(await f.js(`!!document.querySelector('#trip-gpx-${route.id}')`),false);
+  assert.ok(await f.js(`!document.querySelector('#trip-gpx-${route.id}') ||
+    document.querySelector('#trip-gpx-${route.id}').disabled`));
 });
 
 test('homepage withdrawal clears the already loaded preview and does not substitute another route',async t=>{
