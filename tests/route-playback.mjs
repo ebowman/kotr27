@@ -142,10 +142,10 @@ test('seek clamps UI bounds; chapters use half-open ownership; restart differs f
   c.selectChapter('absent'); assert.equal(c.getSnapshot().distanceM, 0);
 });
 
-test('all deliberate manipulation pauses; camera/rate/visibility never alter modeled distance', async () => {
+test('deliberate camera manipulation and visibility pause without altering modeled distance', async () => {
   const c = await ready(); c.seekDistance(100);
   for (const action of [
-    () => c.setCameraMode('side'), () => c.setAnimationRate(4),
+    () => c.setCameraMode('side'),
     () => c.manipulate(), () => c.setReducedMotion(true), () => c.setHidden(true),
   ]) {
     c.play(); action();
@@ -165,6 +165,28 @@ test('all deliberate manipulation pauses; camera/rate/visibility never alter mod
   assert.throws(() => c.setCameraMode('invented'), RangeError);
 });
 
+test('presentation rate changes preserve playing paused and finished state and rebase elapsed time',async()=>{
+  const c=await ready({animationDurationSeconds:1});
+  c.play();c.tick(0);c.tick(10);
+  for(const rate of [.5,1,2,4]) {
+    const before=c.getSnapshot(),changed=c.setAnimationRate(rate);
+    assert.equal(changed.phase,'playing');
+    assert.deepEqual(changed.position,before.position);
+    assert.deepEqual(c.tick(100000).position,before.position);
+    const next=c.tick(100010);
+    near(next.distanceM-before.distanceM,.01*route.distanceM*rate);
+  }
+  c.pause();const paused=c.getSnapshot();
+  for(const rate of [.5,1,2,4]) {
+    c.setAnimationRate(rate);c.tick(1e6);
+    assert.equal(c.getSnapshot().phase,'paused');assert.deepEqual(c.getSnapshot().position,paused.position);
+  }
+  c.play();c.tick(0);
+  for(let i=1;i<=200;i++)c.tick(i*100);
+  assert.equal(c.getSnapshot().phase,'finished');
+  c.setAnimationRate(.5);assert.equal(c.getSnapshot().phase,'finished');
+  assert.equal(c.getSnapshot().distanceM,route.distanceM);
+});
 test('rapid switches discard stale successes AND failures, including switching back to same ID', async () => {
   const loads = [deferred(), deferred(), deferred(), deferred()];
   let i = 0;

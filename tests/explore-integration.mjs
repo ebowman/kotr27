@@ -331,7 +331,7 @@ for (const [width,height] of [[1440,900],[375,812]]) {
       'Profile seek preserves the shared Birds-eye preset, not the retired 45-degree follow');
     await pointer('#play');await sleep(5000);await pointer('#play');await terrainReady();
     await screenshot('grappa-switchbacks');
-    // Asolo must retain manual pan/scroll and paused Return, not reuse Grappa.
+    // Asolo must retain manual pan/scroll and a moving Return, not reuse Grappa.
     await select('player-route','rwgps-57873112');
     await until(()=>b.js(`!document.getElementById('fly').disabled`));await terrainReady();
     if(await b.js(`document.getElementById('profile-panel').hidden`))await pointer('#profile-toggle');
@@ -355,12 +355,12 @@ for (const [width,height] of [[1440,900],[375,812]]) {
     }
     await b.cmd('Input.dispatchMouseEvent',{type:'mouseReleased',x:width*.72,y,button:'left',clickCount:1});
     await sleep(2000);const manual=await terrainReady('asolo-post-pan');
-    assert.equal(manual.proof.mode,'manual');assert.equal(manual.playing,false);
+    assert.equal(manual.proof.mode,'manual');assert.equal(manual.playing,true);
     const zoom=await b.js('map.getZoom()');
     await b.cmd('Input.dispatchMouseEvent',{type:'mouseWheel',x:width/2,y,deltaX:0,deltaY:-100});
     await sleep(2000);await terrainReady();assert.notEqual(await b.js('map.getZoom()'),zoom);
     await pointer('#return-rider');const returned=await terrainReady();
-    assert.equal(returned.proof.mode,'follow');assert.equal(returned.distance,manual.distance);assert.equal(returned.playing,false);
+    assert.equal(returned.proof.mode,'follow');assert.ok(returned.distance>manual.distance);assert.equal(returned.playing,true);
     await screenshot('asolo-return');
     t.diagnostic(JSON.stringify(await b.js(`({asoloAfterReturn:terrainSnapshot(),proofCounts:terrainProbe.counts})`)));
     await b.js('terrainProbe.stop()');

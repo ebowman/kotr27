@@ -129,6 +129,35 @@ test('single controller uses source elapsed seconds through stationary pauses at
   engine.seekRecordedSeconds(4);assert.equal(engine.getSnapshot().distanceM,replay.adapter.distanceM);
   engine.clear();assert.equal(engine.getSnapshot().recordedClock.status,'unavailable');
 });
+test('recorded rate changes retain source clock phase and position without retroactive elapsed jumps',async()=>{
+  const r=recording(points(5)),replay=createRecordedReplay(r);
+  const engine=createRoutePlayback({loadRoute:()=>replay.adapter});
+  await engine.selectRoute({routeId:r.id,revisionId:r.revisionId});
+  engine.play();engine.tick(0);engine.tick(100);
+  for(const rate of [.5,1,2,4]) {
+    const before=engine.getSnapshot();
+    engine.setAnimationRate(rate);
+    assert.equal(engine.getSnapshot().phase,'playing');
+    assert.deepEqual(engine.getSnapshot().recordedClock,before.recordedClock);
+    engine.tick(100000);
+    assert.deepEqual(engine.getSnapshot().recordedClock,before.recordedClock);
+    engine.tick(100100);
+    assert.ok(Math.abs(engine.getSnapshot().recordedClock.elapsedSeconds-
+      before.recordedClock.elapsedSeconds-.1*rate)<1e-8);
+  }
+  engine.pause();const paused=engine.getSnapshot();
+  engine.setAnimationRate(.5);engine.tick(200000);
+  assert.equal(engine.getSnapshot().phase,'paused');
+  assert.deepEqual(engine.getSnapshot().recordedClock,paused.recordedClock);
+  engine.setHidden(true);engine.setAnimationRate(4);
+  assert.equal(engine.getSnapshot().phase,'paused');
+  engine.setHidden(false);engine.play();engine.tick(0);
+  for(let i=1;i<=100;i++)engine.tick(i*100);
+  assert.equal(engine.getSnapshot().phase,'finished');
+  engine.setAnimationRate(1);
+  assert.equal(engine.getSnapshot().phase,'finished');
+  assert.equal(engine.getSnapshot().recordedClock.elapsedSeconds,replay.durationSeconds);
+});
 test('supported plan/actual fixtures: explicit bases, full identity and model unavailable never blocks distance replay',()=>{
   const r=recording(),a=analysis(r.decoded.points),replay=createRecordedReplay(r),match=matchRecordedRoute(r.decoded,a);
   assert.equal(match.status,'available');assert.equal(match.segments.length,1);

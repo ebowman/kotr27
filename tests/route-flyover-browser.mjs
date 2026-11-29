@@ -37,7 +37,7 @@ mapboxgl.Map=class extends mapboxgl.Map {
     const height=window.fixtureHeight ?? 100;
     super({...options,testMode:true,style:{version:8,sources:{
       satellite:{type:'raster',tiles:[location.origin+'/kotr27/fixture/sat/{z}/{x}/{y}'],tileSize:256,maxzoom:12},
-      dem:{type:'raster-dem',tiles:[location.origin+'/kotr27/fixture/dem/'+height+'/{z}/{x}/{y}'],tileSize:256,maxzoom:11}
+      'rider-dem':{type:'raster-dem',tiles:[location.origin+'/kotr27/fixture/dem/'+height+'/{z}/{x}/{y}'],tileSize:256,maxzoom:11}
     },layers:[{id:'satellite',type:'raster',source:'satellite',paint:{'raster-fade-duration':0}}]}});
     window.nativeMap=this;
     this.on('error',e=>nativeErrors.push({message:e.error?.message,sourceId:e.sourceId}));
@@ -788,7 +788,7 @@ test('native Chrome real WebGL: cold steep/bendy/long route frames, manual, cont
       await until(()=>f.js(`document.getElementById('route-flyover').dataset.status==='ready'`));
     }
     if(prefix==='D1') await f.js(`nativeMap.queryTerrainElevation=()=>null;nativeMap.triggerRepaint();void 0`);
-    else if(prefix==='D3L') await f.js(`nativeMap.getSource('dem').setTiles(
+    else if(prefix==='D3L') await f.js(`nativeMap.getSource('rider-dem').setTiles(
       [location.origin+'/kotr27/fixture/missing-dem/{z}/{x}/{y}']);void 0`);
     else await f.js(`nativeMap.fire('webglcontextlost');void 0`);
     const fatal=prefix==='D4L',state=fatal?'unavailable':'verifying';
@@ -827,7 +827,7 @@ test('native manual and follow missing DEM and imagery HTTP failures remain reco
       if(mode==='manual')await nativeDrag(f,t);
       await until(()=>f.js(`JSON.parse(document.getElementById('official-terrain').dataset.frame||'{}').mode==='${mode}'`));
       await f.js(resource==='dem' ?
-        `nativeMap.getSource('dem').setTiles([location.origin+'/kotr27/fixture/missing-dem/{z}/{x}/{y}']);void 0` :
+        `nativeMap.getSource('rider-dem').setTiles([location.origin+'/kotr27/fixture/missing-dem/{z}/{x}/{y}']);void 0` :
         `for(const source of ['satellite','sat-cover']) nativeMap.getSource(source).setTiles(
           [location.origin+'/kotr27/fixture/missing-imagery/{z}/{x}/{y}']);void 0`);
       await until(()=>f.js(`document.getElementById('route-flyover').dataset.status==='verifying'`));

@@ -7,7 +7,7 @@ import { createAnalysisPlaybackRoute } from '../js/route-playback-adapters.mjs';
 import { createRoutePlayback } from '../js/route-playback.mjs';
 import { estimateRouteTime } from '../js/route-time.mjs';
 import { positionAt } from '../js/route-analysis.mjs';
-import { riderTerrainElevation, riderTerrainCeiling, riderRasterEvidence, createTerrainBudget, terrainPixelRatio, cameraTransition, rideViews } from '../js/route-flyover.mjs';
+import { riderTerrainElevation, riderTerrainCeiling, riderRasterEvidence, createTerrainBudget, cameraTransition, rideViews } from '../js/route-flyover.mjs';
 import { cameraJobs, cameraPose, createRideCamera, createRoutePresentation, followBearing, shortestAngle, followMotion, officialFlyover, routeLine, routeBounds, frameEvidence, terrainDepthEvidence, renderedRoadEvidence, riderGeometry, riderOrbit, riderFrameEvidence, riderLimits, flyoverLimits } from '../js/route-flyover.mjs';
 
 test('camera distance is finite bounded state, independent of model and explicit route reset',()=>{
@@ -82,17 +82,11 @@ test('camera transition lifts before traversing near-road, takes shortest yaw an
   assert.deepEqual(reverse.center,from.center,'Arrive before descending near road');
 });
 
-test('pixel ratio caps rounded actual GPU allocations without changing CSS coordinates or raising the ceiling',()=>{
-  for(const [w,h] of [[375,812],[1440,900],[2560,1440],[3840,2160],[7680,4320],[1440.3,900.7]]) {
-    for(const dpr of [.75,1,1.25,2,3,4]) {
-      const ratio=terrainPixelRatio(w,h,dpr);
-      assert.ok(ratio>0 && ratio<=dpr);
-      assert.ok(Math.ceil(Math.ceil(w)*ratio)*Math.ceil(Math.ceil(h)*ratio)<=4000000);
-      if(Math.ceil(w*dpr)*Math.ceil(h*dpr)<=4000000 && Number.isInteger(w))
-        assert.equal(ratio,dpr);
-    }
-  }
-  assert.equal(flyoverLimits.maxPixels,4000000);
+test('native rendering has no app pixel ceiling or global DPR override',async()=>{
+  const source=await readFile(new URL('../js/route-terrain-view.mjs',import.meta.url),'utf8');
+  assert.doesNotMatch(source,/Object\.defineProperty\(window,'devicePixelRatio'|maxPixels|terrainPixelRatio/);
+  assert.match(source,/new ResizeObserver\(safeResize\)/);
+  assert.match(source,/map\.resize\(\)/);
 });
 
 test('terrain budget bounds unique coverage and reloads for one map lifetime, with no view-toggle reset',()=>{
@@ -562,12 +556,12 @@ async function terrainFixture({initialView='aerial',loadDelay=0,load=true,
   const mount=new Function('window','document','devicePixelRatio','performance','setTimeout','clearTimeout',
     'cameraPose','createRideCamera','followBearing','routeBounds','routeLine','frameEvidence','limits',
     'createRoutePresentation','requestAnimationFrame','cancelAnimationFrame','riderLimits','createTerrainBudget',
-    'riderGeometry','riderTerrainCeiling','riderFrameEvidence','terrainPixelRatio','cameraTransition',
+    'riderGeometry','riderTerrainCeiling','riderFrameEvidence','cameraTransition',
     source+'\nreturn mountRouteTerrain;')(window,document,1,{now:()=>now},
     (fn,ms)=>{const id=++nextTimer;timers.set(id,{fn,at:now+ms});return id;},
     id=>timers.delete(id),cameraPose,createRideCamera,followBearing,routeBounds,routeLine,proof,flyoverLimits,
     createRoutePresentation,fn=>{const id=++nextTimer;frames.set(id,fn);return id;},id=>frames.delete(id),riderLimits,createTerrainBudget,
-    geometry,ceiling,()=>({ok:false,mode:'rider',elevation:false}),terrainPixelRatio,cameraTransition);
+    geometry,ceiling,()=>({ok:false,mode:'rider',elevation:false}),cameraTransition);
   const identity={revisionId:'test',geometrySha256:'test'};
   const position={lon:11,lat:45,rawElevationM:100,elevationM:100,distanceM:0};
   const analysis={identity,status:'supported',distanceM:100,
@@ -626,6 +620,23 @@ test('preset transition replacement, seek cancellation, reduced motion and owned
     f.handle.dispose();f.advance(5000);
     assert.equal(f.frames.size,0);assert.equal(f.timers.size,0);assert.equal(f.map.removed,1);
   }
+});
+
+test('all presets start with provider detail; ordinary native Retina canvas is not an allocation failure',async()=>{
+  const f=await terrainFixture();
+  const sources=f.map.options.style.sources;
+  assert.equal(sources.satellite.maxzoom,undefined);
+  assert.equal(sources['rider-dem'].maxzoom,14);
+  assert.equal(sources['rider-dem'].tileSize,512);
+  assert.equal(sources.dem,undefined);
+  assert.equal(f.gl.maxParallelImageRequests,16,'Do not globally throttle native-detail refinement');
+  // Adapter-level reproduction of the old render-event guard. This is not a
+  // GPU-allocation claim; packaged native tests measure the actual buffers.
+  f.map.getCanvas=()=>({width:3840,height:2160});
+  f.map.emit('render');
+  assert.equal(f.map.removed,0);
+  assert.ok(f.statuses.every(s=>s.state!=='unavailable'));
+  f.handle.dispose();
 });
 
 test('legacy camera ownership alone does not opt into primary presets or override refinements',async()=>{
@@ -770,7 +781,7 @@ test('manual missing viewport data is recoverable; provider GPU and budgets rema
         f.map.emit('dragstart',{originalEvent:{}});f.map.emit('render');
       }
     } else if(failure==='budget'){
-      for(let i=0;i<=flyoverLimits.tileRequests;i++)f.map.options.transformRequest('https://fixture/tile','Tile');
+      for(let i=0;i<=riderLimits.totalTileRequests;i++)f.map.options.transformRequest('https://fixture/tile','Tile');
       await Promise.resolve();
     } else f.map.emit(failure);
     if(['imagery','dem','depth'].includes(failure)){
@@ -791,7 +802,7 @@ test('manual missing viewport data is recoverable; provider GPU and budgets rema
 
 test('route replacement resets tile budget and isolates already queued old-map failures',async()=>{
   const f=await terrainFixture();f.map.emit('render');
-  for(let i=0;i<flyoverLimits.tileRequests;i++)f.map.options.transformRequest('https://fixture/old','Tile');
+  for(let i=0;i<riderLimits.totalTileRequests;i++)f.map.options.transformRequest('https://fixture/old','Tile');
   // Queue the old failure, then replace before its microtask executes.
   f.map.options.transformRequest('https://fixture/old-over-budget','Tile');
   const next=await f.replace();next.map.emit('render');
@@ -799,10 +810,10 @@ test('route replacement resets tile budget and isolates already queued old-map f
   assert.equal(next.map.removed,0);
   assert.equal(f.container.style.visibility,'visible');
   next.map.emit('dragstart',{originalEvent:{}});
-  for(let i=0;i<flyoverLimits.tileRequests;i++)next.map.options.transformRequest('https://fixture/new','Tile');
+  for(let i=0;i<riderLimits.totalTileRequests;i++)next.map.options.transformRequest('https://fixture/new','Tile');
   await Promise.resolve();f.advance(200);next.map.emit('render');
-  assert.equal(next.map.removed,0,'New route gets exactly its own existing 240-request budget');
-  assert.equal(Number(f.container.dataset.requests),240);
+  assert.equal(next.map.removed,0,'New route gets its own full-detail request budget');
+  assert.equal(Number(f.container.dataset.requests),riderLimits.totalTileRequests);
   next.map.options.transformRequest('https://fixture/new-over-budget','Tile');
   await Promise.resolve();
   assert.equal(next.map.removed,1);
@@ -817,7 +828,7 @@ test('genuine initialization auth context and budget failures dispose once witho
     } else if(failure==='auth'){
       f.map.emit('error',{sourceId:'satellite',error:{status:401}});
     } else if(failure==='budget') {
-      for(let i=0;i<=flyoverLimits.tileRequests;i++)f.map.options.transformRequest('https://fixture/tile','Tile');
+      for(let i=0;i<=riderLimits.totalTileRequests;i++)f.map.options.transformRequest('https://fixture/tile','Tile');
       await Promise.resolve();
     } else f.map.emit(failure);
     assert.equal(f.statuses.at(-1).state,'unavailable',failure);

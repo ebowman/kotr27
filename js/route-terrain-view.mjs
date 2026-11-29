@@ -1,4 +1,4 @@
-import { cameraPose, cameraTransition, createRideCamera, createTerrainBudget, createRoutePresentation, followBearing, shortestAngle, routeBounds, routeLine, routeSection, frameEvidence, riderGeometry, riderOrbit, riderFrameEvidence, riderRasterEvidence, riderTerrainElevation, riderTerrainCeiling, terrainPixelRatio, riderLimits, flyoverLimits as limits } from './route-flyover.mjs';
+import { cameraPose, cameraTransition, createRideCamera, createTerrainBudget, createRoutePresentation, followBearing, shortestAngle, routeBounds, routeLine, routeSection, frameEvidence, riderGeometry, riderOrbit, riderFrameEvidence, riderRasterEvidence, riderTerrainElevation, riderTerrainCeiling, riderLimits, flyoverLimits as limits } from './route-flyover.mjs';
 
 // One lazy map, no preloading/retries or independent playback clock.
 // Only approved, already verified geometry may reach this adapter.
@@ -17,17 +17,11 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     onStatus('unavailable','WebGL or provider configuration unavailable.'); return;
   }
   window.kotrDisposeTerrain?.();
-  const imageConcurrency=gl.maxParallelImageRequests;
-  gl.maxParallelImageRequests=4;
-  // Pinned v2.15 has no per-map pixelRatio option. Its canvas, painter and
-  // terrain buffers all read window.devicePixelRatio. Scope that public DOM
-  // getter to this single owned map and restore the exact descriptor on exit.
-  // Do not patch SDK camera constraints, canvas sizing or private flags.
-  const ratioDescriptor=Object.getOwnPropertyDescriptor(window,'devicePixelRatio');
-  const initialRatio=devicePixelRatio;
-  const nativeRatio=()=>ratioDescriptor?.get ? ratioDescriptor.get.call(window) : ratioDescriptor?.value ?? initialRatio;
-  const renderRatio=()=>terrainPixelRatio(container.clientWidth,container.clientHeight,nativeRatio());
-  let resizeObserver,lastRatio,ratioOwned=false;
+  // Keep the SDK's image-request concurrency; a global four-request throttle
+  // unnecessarily queues native-detail refinement behind coarse coverage.
+  // Let the SDK allocate native device pixels. No global DPR override or
+  // arbitrary pixel ceiling: actual context/allocation failures stay explicit.
+  let resizeObserver,lastRatio=devicePixelRatio;
   let map, rider, ghost, ready=false, stopped=false, manual=false, current=snapshot;
   let refinements={}, lastPaint=-Infinity, lastProof=-Infinity, timer, updating=false;
   let bearing, frame, proofTimer, sequence=0, renderSequence=0, proofSequence=0, proof, status, outageAt;
@@ -38,6 +32,8 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   const reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)');
   const orbit=()=>({center:map.getCenter().toArray(),zoom:map.getZoom(),pitch:map.getPitch(),bearing:map.getBearing()});
   const budget=createTerrainBudget();
+  // Every preset uses the same native-detail sources from first entry.
+  budget.enableRider();
   const wantsRider=s=>camera.view==='rider' && s.cameraMode==='follow';
   const detailAt=s=>Math.floor((s.position?.pointIndexes?.[0] ?? 0)/limits.detailStep)*limits.detailStep;
   const zoomIntent=e=> {
@@ -151,12 +147,6 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     container.style.visibility='hidden';
     try {map?.remove();}
     finally {
-      if(ratioOwned) {
-        if(ratioDescriptor)Object.defineProperty(window,'devicePixelRatio',ratioDescriptor);
-        else delete window.devicePixelRatio;
-        ratioOwned=false;
-      }
-      gl.maxParallelImageRequests=imageConcurrency;
       if (window.kotrDisposeTerrain===dispose) delete window.kotrDisposeTerrain;
     }
   }
@@ -205,7 +195,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   document.addEventListener('mouseup',releasePointer);
   function resize() {
     if(stopped || !map)return;
-    const ratio=renderRatio();
+    const ratio=devicePixelRatio;
     // v2.15 resize() early-returns for DPI-only changes. A synchronous CSS
     // width nudge makes the public resize path refresh all buffers, then
     // restores exact CSS sizing before composition. No private painter patch.
@@ -223,14 +213,13 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   }
   deadline(limits.loadMs,'Online terrain did not become ready within 12 seconds.');
   try {
-    Object.defineProperty(window,'devicePixelRatio',{configurable:true,get:renderRatio});
-    ratioOwned=true;lastRatio=renderRatio();
     window.addEventListener?.('resize',safeResize);
     map=new gl.Map({
       container,accessToken:window.KOTR_CONFIG.MAPBOX_TOKEN,
       style:{version:8,sources:{
-        satellite:{type:'raster',url:'mapbox://mapbox.satellite',tileSize:256,maxzoom:12},
-        dem:{type:'raster-dem',url:'mapbox://mapbox.mapbox-terrain-dem-v1',tileSize:512,maxzoom:11},
+        // Satellite's regional/native maximum comes from provider TileJSON.
+        satellite:{type:'raster',url:'mapbox://mapbox.satellite',tileSize:256},
+        'rider-dem':{type:'raster-dem',url:'mapbox://mapbox.mapbox-terrain-dem-v1',tileSize:512,maxzoom:14},
       },layers:[{id:'sky-background',type:'background',paint:{'background-color':'#bdcfdb'}},
         {id:'satellite',type:'raster',source:'satellite',paint:{'raster-fade-duration':0}},
         {id:'sky',type:'sky',paint:{'sky-type':'gradient','sky-gradient-center':[0,0],'sky-gradient-radius':90,
@@ -277,7 +266,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     // Gestures need samples before the SDK calls them zooming/dragging.
     // A follow jumpTo/stop during recognition resets the native handler.
     // Hold only camera following, not the ride clock; actual pan/rotation
-    // below explicitly transfers ownership and pauses the ride.
+    // below explicitly transfers camera ownership, not the ride clock.
     map.on('mousedown',()=>{pointing=true;});
     // Aerial/manual retain SDK wheel recognition. FOLLOW Rider captures wheel
     // before SDK handlers and applies its own distance intent instead.
@@ -351,7 +340,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
         // own current-frame occlusion pass, read by frameEvidence on render.
         map.addLayer({id:'terrain-depth-pass',type:'circle',source:'route',
           paint:{'circle-opacity':0}});
-        map.setTerrain({source:'dem',exaggeration:1});
+        map.setTerrain({source:'rider-dem',exaggeration:1});
         map.once('render',()=>{
           if (!stopped && !riderView) {
             updating=true;
@@ -374,11 +363,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
         map.on('render',()=>{
           if (stopped || !ready || document.hidden) return;
           try {
-            if(lastRatio!==renderRatio()) {safeResize();if(!stopped)map.triggerRepaint();return;}
-            const canvas=map.getCanvas();
-            if(canvas.width*canvas.height>limits.maxPixels) {
-              fail('Terrain rendering exceeded its pixel allocation budget.');return;
-            }
+            if(lastRatio!==devicePixelRatio) {safeResize();if(!stopped)map.triggerRepaint();return;}
             const now=performance.now();
             // Finish bounded camera damping after Pause without advancing the
             // shared route distance/time. Otherwise a mid-switchback pause can
@@ -466,41 +451,22 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       updating=true;
       const applied=presets?orbit():undefined;
       const changed=selectedView!==undefined && selectedView!==camera.view;
-      if(presets && camera.view!=='aerial')budget.enableRider();
       if(changed && !relocated && s.cameraMode==='follow' && !reduced?.matches) {
         transition={from:orbit(),at:now};
         map.stop();
       } else if(relocated || reset && !changed || reduced?.matches || s.cameraMode!=='follow') transition=undefined;
       selectedView=camera.view;
       if(presets && (!manual || force))configureRiderInput(s.cameraMode==='follow');
-      // Deliberate inspection pauses and uses the existing aerial/manual proof
+      // Deliberate inspection uses the existing aerial/manual proof
       // (no sky exemption). Return restores the requested Rider view/distance.
       const nextRider=wantsRider(s) && (!manual || force);
       if (nextRider!==riderView) {
         riderView=nextRider;forward=undefined;reset=true;
         riderRelocation=riderView;
         configureRiderInput(riderView || presets && s.cameraMode==='follow' && (!manual || force));
-        // Close imagery/DEM at two separated switchback regions needs more
-        // distinct visible tiles than aerial z12/z11. One lifetime ceiling,
-        // never reset by toggling views; concurrency 4/cache 32 remain fixed.
-        if (riderView) budget.enableRider();
-        // Public v2.15 APIs only. Detail is lazy, visible-region only and uses
-        // the stated Rider request bounds and unchanged concurrency/cache,
-        // not a route prefetch.
-        if (riderView && !map.getSource('rider-dem')) {
-          map.addSource('rider-dem',{type:'raster-dem',url:'mapbox://mapbox.mapbox-terrain-dem-v1',tileSize:512,maxzoom:14});
-          map.addSource('rider-satellite',{type:'raster',url:'mapbox://mapbox.satellite',tileSize:256,maxzoom:18});
-          map.addLayer({id:'rider-satellite',type:'raster',source:'rider-satellite',
-            paint:{'raster-fade-duration':0}},'route');
-        }
-        // Once requested, retain the same detail source through preset changes.
-        // Swapping coarse/detail DEM mid-transition changes the actual surface.
-        const detail=!!map.getSource('rider-dem');
-        if (map.getLayer('rider-satellite'))
-          map.setLayoutProperty('rider-satellite','visibility','visible');
-        map.setTerrain({source:detail?'rider-dem':'dem',exaggeration:1});
-        map.setMaxZoom(detail?riderLimits.maxZoom:limits.maxZoom);
-        map.setMaxPitch(detail?riderLimits.maxPitch:limits.maxPitch);
+        // A camera change never swaps or creates imagery/terrain sources.
+        map.setMaxZoom(riderView?riderLimits.maxZoom:limits.maxZoom);
+        map.setMaxPitch(riderView?riderLimits.maxPitch:limits.maxPitch);
         imageryReady=tools.rasterCoverage(map,map.getStyle().layers.filter(l=>l.type==='raster' &&
           l.layout?.visibility!=='none'));
       }

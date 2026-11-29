@@ -224,7 +224,7 @@ export function createRoutePlayback({loadRoute, animationDurationSeconds = 150,
     manipulate: () => { pause(); return publish(); },
     setAnimationRate(rate) {
       if (!animationRates.includes(rate)) throw RangeError('Unknown animation rate');
-      pause(); state.animationRate = rate; return publish();
+      rebase(); state.animationRate = rate; return publish();
     },
     setHidden(value) { pause(); state.hidden = Boolean(value); return publish(); },
     setReducedMotion(value) { pause(); state.reducedMotion = Boolean(value); return publish(); },

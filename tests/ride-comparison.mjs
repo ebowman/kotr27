@@ -165,6 +165,15 @@ test('same scheduler interpolation basis, pause/rate/hidden ownership, bounded m
     });
     near(result.distanceDeltaM,0);
   }
+  const accounting=model.snapshot(),result=compare(baseline,model);
+  scheduler.frame(20000);
+  assert.deepEqual(model.snapshot(),accounting);
+  assert.deepEqual(compare(baseline,model),result);
+  scheduler.setRate(60);
+  assert.deepEqual(model.snapshot(),accounting);
+  scheduler.frame(30000);scheduler.frame(30020);
+  near(model.snapshot().simulationSeconds-accounting.simulationSeconds,1.2);
+  near(compare(baseline,model).distanceDeltaM,0);
   const before=model.snapshot();
   scheduler.pause();scheduler.frame(90000);
   near(model.snapshot().simulationSeconds,before.simulationSeconds);

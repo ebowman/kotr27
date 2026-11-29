@@ -273,7 +273,7 @@ export function createRideSimulation(options) {
 }
 
 /** Pure fixed-step wall-time adapter; caller supplies monotonic timestamps in ms.
- * Visibility/manual movement call pause(). Seek/restart/externally paused model
+ * Explicit pause/visibility call pause(). Seek/restart/externally paused model
  * sequence changes rebase on the next frame, never interpolate old positions.
  */
 export function createSimulationScheduler(simulation, {rate = 16} = {}) {
@@ -286,16 +286,22 @@ export function createSimulationScheduler(simulation, {rate = 16} = {}) {
   return Object.freeze({
     play() { simulation.play(); notice = null; rebase(); return state(0); },
     pause() { simulation.pause(); rebase(); return state(0); },
-    setRate(value) { checkRate(value); rate = value; simulation.pause(); rebase(); return state(0); },
+    setRate(value) { checkRate(value); rate = value; rebase(); return state(0); },
     frame(timestampMs) {
       number(timestampMs, 0, Number.MAX_SAFE_INTEGER, 'frame timestamp');
       if (simulation.snapshot().sequence !== current.sequence) rebase();
       if (current.phase !== 'playing') { rebase(); return state(0); }
       if (anchor === null) { anchor = timestampMs; return state(0); }
       const gap = timestampMs - anchor;
-      if (gap < 0 || gap > 250) {
-        simulation.pause(); notice = gap < 0 ? 'non-monotonic-frame' : 'stalled-frame';
+      if (gap < 0) {
+        simulation.pause(); notice = 'non-monotonic-frame';
         rebase(); return state(0);
+      }
+      if (gap > 250) {
+        // A foreground stall is lost wall time, not a Pause command. Drop
+        // fractional debt and stale interpolation without mutating the model;
+        // the next ordinary frame advances only from this fresh wall anchor.
+        rebase(); anchor = timestampMs; return state(0);
       }
       anchor = timestampMs;
       debt += gap / 1000 * rate;

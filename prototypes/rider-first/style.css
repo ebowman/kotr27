@@ -192,7 +192,7 @@ dialog p{margin:18px 0 24px}
 /* Notices can wrap during tile recovery or scrubbing. Keep them after the
    camera strip so those updates cannot move a viewpoint/zoom touch target. */
 .camera-distance{margin-bottom:0}
-.player-status{margin-bottom:18dvh}
+.player-status{margin-bottom:clamp(24px,calc(100dvh - 650px),18dvh)}
 #cockpit{padding:8px 12px 0;border-radius:4px 4px 0 0}
 .telemetry{display:flex;flex-wrap:wrap;text-align:center;gap:8px;font-variant-numeric:tabular-nums}
 .telemetry>div{flex:1 1 4.5rem;min-width:0}
@@ -267,7 +267,7 @@ dialog p{margin:18px 0 24px}
   .player-route label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
   .player-route select{font-size:.8125rem}
   #back{height:50px;min-width:44px}
-  .player-status{margin:6px 12px 18dvh;max-width:calc(100% - 24px);font-size:.65rem;padding:5px 8px}
+  .player-status{margin:6px 12px clamp(24px,calc(100dvh - 650px),18dvh);max-width:calc(100% - 24px);font-size:.65rem;padding:5px 8px}
   #ride-notice{font-size:.7rem}
   .player-bottom,.online .player-bottom{bottom:auto;width:calc(100% - 24px);margin-bottom:8px}
   .online .player-bottom{margin-bottom:22px}
@@ -300,7 +300,6 @@ dialog p{margin:18px 0 24px}
 }
 @media(max-height:600px){
   #player{min-height:100dvh}
-  .player-bottom{margin-top:30dvh}
   #tools-panel{max-height:none}
 }
 /* Relive reuses the same dismissible sheet and playbar. Private data is text,

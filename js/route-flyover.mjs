@@ -9,24 +9,11 @@ export const cameraJobs = Object.freeze([
   ['cinematic','Cinematic','A wide trailing-quarter view turning with route distance, not a second clock.'],
 ]);
 export const flyoverLimits = Object.freeze({vertices:2048, detailVertices:512, detailStep:128, tileRequests:240, tileCache:32,
-  frameMs:200, loadMs:12000, coverageMs:2500, minZoom:10, maxZoom:16, maxPitch:55,maxPixels:4000000});
-// Include upward rounding of SDK depth buffers, not just the canvas's floor.
-// CSS coordinates and camera geometry stay unchanged at every display DPI.
-export function terrainPixelRatio(width,height,nativeRatio) {
-  const w=Math.max(1,Math.ceil(width)),h=Math.max(1,Math.ceil(height));
-  let low=0,high=Number.isFinite(nativeRatio)&&nativeRatio>0?nativeRatio:1;
-  const fits=r=>Math.ceil(w*r)*Math.ceil(h*r)<=flyoverLimits.maxPixels;
-  if(fits(high))return high;
-  for(let i=0;i<40;i++) {
-    const mid=(low+high)/2;
-    if(fits(mid))low=mid;else high=mid;
-  }
-  return low;
-}
+  frameMs:200, loadMs:12000, coverageMs:2500, minZoom:10, maxZoom:16, maxPitch:55});
 // Viewing distance, not simulation state. Owners keep this across renderer
 // remounts/seek/pause/Return and reset it only on an explicit route change.
-// In aerial, 16 overzooms z12 imagery / z11 DEM. Rider interprets this same
-// preference as terrain-relative clearance and lazily enables bounded detail.
+// Rider interprets this same preference as terrain-relative clearance.
+// All views share native, view-appropriate imagery and DEM detail.
 export function createRideCamera() {
   let zoom=12.6, view='aerial';
   return Object.freeze({

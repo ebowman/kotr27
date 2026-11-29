@@ -23,7 +23,7 @@ function recording({sensors=true,times=[0,1,2,4,50,51,52]}={}) {
       '</trkpt>').join('')+'</trkseg></trk></gpx>';
 }
 async function fixture(t,{width=1440,height=900,terrain=false,deny=false,traceScrub=false}={}) {
-  const tmp=await mkdtemp(join(tmpdir(),'kotr-relive-')),out=join(tmp,'public'),downloads=join(tmp,'downloads'),cleanup=[];
+  const tmp=await mkdtemp(join(tmpdir(),'kotr-relive-')),out=process.env.KOTR_INTEGRATION_BUILD||join(tmp,'public'),downloads=join(tmp,'downloads'),cleanup=[];
   await mkdir(downloads);
   let server;
   t.after(async()=>{
@@ -31,7 +31,7 @@ async function fixture(t,{width=1440,height=900,terrain=false,deny=false,traceSc
     server?.closeAllConnections();if(server)await new Promise(r=>server.close(r));
     await rm(tmp,{recursive:true,force:true});
   });
-  await build('.',out);
+  if(!process.env.KOTR_INTEGRATION_BUILD)await build('.',out);
   const files=(await readdir(out,{recursive:true})).filter(p=>extname(p));
   const bytes=new Map(await Promise.all(files.map(async p=>[p,await readFile(join(out,p))])));
   if(traceScrub)for(const [pattern,from,to] of [
@@ -39,6 +39,8 @@ async function fixture(t,{width=1440,height=900,terrain=false,deny=false,traceSc
       'seekRecordedSeconds(value) { window.recordedSeeks=(window.recordedSeeks||0)+1;'],
     [/^js\/ride-relive\./,'const actual=()=>',
       'window.readReplayClock=()=>clock?.getSnapshot(); const actual=()=>'],
+    [/^js\/rider-home\./,'function tick(time) {',
+      'function tick(time) { (window.playbackTicks??=[]).push(time);'],
   ]) {
     const path=files.find(p=>pattern.test(p)),source=bytes.get(path).toString();
     assert.equal(source.split(from).length,2);bytes.set(path,Buffer.from(source.replace(from,to)));
@@ -132,6 +134,79 @@ async function fixture(t,{width=1440,height=900,terrain=false,deny=false,traceSc
   }
   return {...b,base,click,select,pointer,upload,elapsed,state,action,evalAsync,screenshot,network,requests,files,exported};
 }
+
+test('built Relive playback continuity: trusted rate changes preserve source time and paused/finished ownership',async t=>{
+  const f=await fixture(t,{traceScrub:true}),evidence={frames:[]};
+  await f.pointer('#fly');await f.pointer('#tools-toggle');await f.pointer('#relive-entry',{scroll:true});
+  await f.upload(recording());await f.pointer('#tools-close');
+  await f.js(`window.rateChanges=[];document.addEventListener('change',e=>{
+    if(e.target.id!=='playback-rate')return;
+    const before=readReplayClock();
+    queueMicrotask(()=>rateChanges.push({trusted:e.isTrusted,value:e.target.value,before,after:readReplayClock()}));
+  },true)`);
+  const nativeRate=async value=>{
+    const label=await f.js(`(()=>{
+      const el=document.getElementById('playback-rate');el.focus();
+      return [...el.options].find(o=>o.value===${JSON.stringify(value)}).textContent;
+    })()`);
+    await sleep(1100); // Same native typeahead expiry as the modeled selector test.
+    for(const text of label)await f.cmd('Input.dispatchKeyEvent',{type:'char',text});
+    assert.equal(await f.js(`document.getElementById('playback-rate').value`),value);
+  };
+  await f.pointer('#play');
+  for(const value of ['4','0.5','2','1']) {
+    await nativeRate(value);
+    const result=await f.evalAsync(`new Promise(resolve=>requestAnimationFrame(t1=>{
+      const before=readReplayClock();
+      requestAnimationFrame(t2=>resolve({before,after:readReplayClock(),gap:t2-t1}));
+    }))`);
+    assert.equal(result.before.phase,'playing');assert.equal(result.after.phase,'playing');
+    const accepted=result.gap>500?1/60:Math.min(.15,result.gap/1000);
+    assert.ok(Math.abs(result.after.recordedClock.elapsedSeconds-
+      result.before.recordedClock.elapsedSeconds-accepted*Number(value))<1e-8,JSON.stringify(result));
+    evidence.frames.push({...result,rate:Number(value)});
+  }
+  await f.pointer('#play');
+  const paused=await f.js('readReplayClock()');
+  for(const value of ['4','0.5','2','1']) {
+    await nativeRate(value);
+    const after=await f.js('readReplayClock()');
+    assert.equal(after.phase,'paused');assert.deepEqual(after.recordedClock,paused.recordedClock);
+    assert.deepEqual(after.position,paused.position);
+  }
+  evidence.rates=await f.js('rateChanges');
+  assert.ok(evidence.rates.length>=8);
+  for(const event of evidence.rates) {
+    const {animationRate:oldRate,...before}=event.before,{animationRate:newRate,...after}=event.after;
+    assert.equal(event.trusted,true);assert.deepEqual(after,before,'Only presentation rate changes, not source time or state');
+  }
+  const ticks=await f.js('playbackTicks');
+  assert.equal(new Set(ticks).size,ticks.length,'One source-clock owner per RAF');
+  await f.pointer('#play');
+  const {targetInfo}=await f.cmd('Target.getTargetInfo');
+  const hidden=await f.cmd('Target.createTarget',{url:'about:blank'});
+  try {
+    await until(()=>f.js(`document.hidden && readReplayClock().phase==='paused'`));
+    const stopped=await f.js('readReplayClock()');
+    await f.cmd('Target.activateTarget',{targetId:targetInfo.targetId});await until(()=>f.js('!document.hidden'));
+    assert.deepEqual(await f.js('readReplayClock()'),stopped);
+  } finally {await f.cmd('Target.closeTarget',{targetId:hidden.targetId});}
+  await f.elapsed(51.99);await f.pointer('#play');
+  await until(()=>f.js(`readReplayClock().phase==='finished'`));
+  const finished=await f.js('readReplayClock()');
+  await nativeRate('2');
+  assert.equal(await f.js('readReplayClock().phase'),'finished');
+  assert.deepEqual(await f.js('readReplayClock().recordedClock'),finished.recordedClock);
+  assert.equal(await f.js('window.providerMaps||0'),0);
+  assert.ok(f.network.every(r=>r.url.startsWith(f.base)),'Private recording never reaches a map/provider');
+  const dir=process.env.RIDE_RELIVE_EVIDENCE_DIR;
+  if(dir) {
+    await mkdir(dir,{recursive:true});
+    await writeFile(join(dir,'playback-relive.json'),JSON.stringify({...evidence,uniqueRafTicks:ticks.length,
+      hiddenPause:true,finished,afterFinishedRate:await f.js('readReplayClock()')},null,2));
+    await f.screenshot('playback-relive');
+  }
+});
 
 for(const width of [1440,375])test(`built Relive scrub ${width}: native elapsed preview, gap, cancel, resume, endpoint and private isolation`,async t=>{
   const f=await fixture(t,{width,height:width===375?812:900,traceScrub:true});

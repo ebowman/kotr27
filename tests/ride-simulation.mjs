@@ -347,14 +347,14 @@ test('scheduler late/hidden/rate/seek rebases discard debt and cannot catch up o
   assert.equal(scheduler.frame(250).steps, 750);
   const before = sim.snapshot();
   const late = scheduler.frame(501);
-  assert.equal(late.notice, 'stalled-frame'); assert.equal(late.current.phase, 'paused');
+  assert.equal(late.notice, null); assert.equal(late.current.phase, 'playing');
   compare(before, late.current);
   assert.equal(late.alpha, 0); assert.deepEqual(late.previous, late.current);
   scheduler.frame(10000); compare(before, sim.snapshot());
   scheduler.play(); scheduler.frame(20000);
   assert.equal(scheduler.frame(20001).steps, 3);
   const rate = scheduler.setRate(4);
-  assert.equal(rate.current.phase, 'paused'); assert.equal(rate.alpha, 0);
+  assert.equal(rate.current.phase, 'playing'); assert.equal(rate.alpha, 0);
   scheduler.play(); scheduler.frame(30000); scheduler.frame(30001); // fractional debt
   const seek = sim.seek(1000);
   const rebased = scheduler.frame(30002);
@@ -363,6 +363,53 @@ test('scheduler late/hidden/rate/seek rebases discard debt and cannot catch up o
   scheduler.play(); scheduler.frame(40000);
   assert.equal(scheduler.frame(39999).notice, 'non-monotonic-frame');
   scheduler.pause(); assert.equal(sim.snapshot().phase, 'paused');
+});
+
+test('foreground stalls at every rate discard debt without pause, history reset or catch-up',()=>{
+  for(const rate of [1,4,16,60]) {
+    const sim=make(),scheduler=createSimulationScheduler(sim,{rate});
+    sim.command({type:'effort',value:.9,atSeconds:2});
+    scheduler.play();scheduler.frame(0);scheduler.frame(7); // include fractional debt
+    let now=7;
+    for(const gap of [251,320,5000,60000,1000]) {
+      const before=sim.snapshot(),trial=sim.exportTrial();
+      const skipped=scheduler.frame(now+=gap);
+      assert.deepEqual(sim.snapshot(),before,'Skipped wall time does not mutate the model');
+      assert.deepEqual(sim.exportTrial(),trial);
+      assert.equal(skipped.current.phase,'playing');assert.equal(skipped.steps,0);
+      assert.equal(skipped.alpha,0);assert.deepEqual(skipped.previous,skipped.current);
+      assert.equal(skipped.notice,null);
+      const next=scheduler.frame(now+=20);
+      near(next.current.simulationSeconds-before.simulationSeconds,.02*rate);
+      assert.equal(next.steps,rate);
+      assert.equal(next.current.trialOriginM,before.trialOriginM);
+    }
+    scheduler.pause();const paused=sim.snapshot();scheduler.frame(now+90000);
+    assert.deepEqual(sim.snapshot(),paused,'Explicit/hidden owner pause is still sticky');
+  }
+});
+
+test('modeled rate changes preserve playing paused and finished state without advancing or retaining debt',()=>{
+  const sim=make(),scheduler=createSimulationScheduler(sim);
+  scheduler.play();scheduler.frame(0);scheduler.frame(1);
+  for(const rate of [60,1,16,4]) {
+    const before=sim.snapshot(),trial=sim.exportTrial();
+    const changed=scheduler.setRate(rate);
+    assert.deepEqual(sim.snapshot(),before);assert.deepEqual(sim.exportTrial(),trial);
+    assert.equal(changed.alpha,0);assert.deepEqual(changed.previous,changed.current);
+    assert.equal(scheduler.frame(100000).steps,0,'First frame after rate selection only anchors');
+    const next=scheduler.frame(100020);
+    near(next.current.simulationSeconds-before.simulationSeconds,.02*rate);
+  }
+  scheduler.pause();const paused=sim.snapshot();
+  for(const rate of [1,4,16,60]) {
+    scheduler.setRate(rate);scheduler.frame(1e6);
+    assert.deepEqual(sim.snapshot(),paused);
+  }
+  sim.play();sim.advance(86400);const finished=sim.snapshot();
+  assert.equal(finished.phase,'finished');
+  scheduler.setRate(1);scheduler.frame(2e6);
+  assert.deepEqual(sim.snapshot(),finished);
 });
 
 test('rider text bridge rejects unsupported containers/fields rather than silently selecting examples', () => {

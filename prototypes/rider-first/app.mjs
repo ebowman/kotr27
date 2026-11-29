@@ -74,7 +74,7 @@ document.querySelector('.camera-return').append(returnRider);
 function followRider() {
   frameRoute('follow');
 }
-returnRider.addEventListener('click',()=>{pause();followRider();});
+returnRider.addEventListener('click',followRider);
 let camera = 'follow';
 const cache = new Map();
 const withdrawn = new Set();
@@ -532,7 +532,7 @@ function tick(time) {
   presentedSeconds = current.phase === 'playing' ?
     previous.simulationSeconds+(current.simulationSeconds-previous.simulationSeconds)*alpha : current.simulationSeconds;
   updatePosition();
-  if (late) notice = 'Playback paused after a late frame. Press Play to continue; no catch-up.';
+  if (late === 'non-monotonic-frame') notice = 'Playback paused after a non-monotonic clock. Press Play to continue.';
   if (current.phase !== 'playing') pause();
   else frame = requestAnimationFrame(tick);
 }
@@ -580,7 +580,7 @@ async function terrain() {
       camera:rideCamera,presets:true,onCamera:()=>cameraControls(),
       onManual:()=>{
         if (controller.signal.aborted) return;
-        manual = true;returnRider.hidden = false;cameraControls();pause();
+        manual = true;returnRider.hidden = false;cameraControls();
       },
       onStatus:(state,reason) => {
         if (controller.signal.aborted) return;
@@ -920,12 +920,16 @@ $('restart').addEventListener('click',()=>{
   notice = 'Restarted · paused';updatePosition(true);renderCockpit();
 });
 $('playback-rate').addEventListener('change',()=>{
-  pause();
+  // Cancel an active scrub without resuming it. Otherwise retain the owner's
+  // phase and single pending RAF; a rate change is not a Play/Pause command.
+  cancelScrub(false);
   if (mode === 'relive') {
     relive.clock?.setAnimationRate(Number($('playback-rate').value));renderCockpit();return;
   }
-  scheduler?.setRate(Number($('playback-rate').value));
-  notice = 'Playback rate changed · paused. Riding speed is unchanged.';renderCockpit();
+  const state=scheduler?.setRate(Number($('playback-rate').value));
+  if (state) {distance=state.current.distanceM;presentedSeconds=state.current.simulationSeconds;}
+  notice = 'Playback rate changed. Riding speed is unchanged.';
+  updatePosition();renderCockpit();
 });
 $('ride-mode').addEventListener('change',e=>{
   cancelScrub(false);
@@ -980,7 +984,6 @@ $('rider-reset').addEventListener('click',()=>{
   notice = 'Example rider restored · new model here, paused.';buildModel();updatePosition(true);
 });
 document.addEventListener('visibilitychange',()=>{if(document.hidden)pause();});
-window.addEventListener('blur',()=>pause());
 reduced.addEventListener('change',()=>pause());
 document.addEventListener('keydown',e=>{
   if (e.key !== 'Escape' || !inPlayer) return;

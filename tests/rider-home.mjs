@@ -56,7 +56,7 @@ async function fixture(t,{cameraBaseline}={}) {
   });
   server.listen(0,'127.0.0.1');await once(server,'listening');
   return {base:`http://127.0.0.1:${server.address().port}/kotr27/`,files,requests,fault,
-    chrome:(events)=>browser({after:fn=>cleanup.push(fn)},events)};
+    chrome:(events,options)=>browser({after:fn=>cleanup.push(fn)},events,options)};
 }
 const ready=b=>until(()=>b.js(`document.getElementById('fly')?.disabled===false`));
 const click=(b,id)=>b.js(`document.getElementById('${id}').click()`);
@@ -87,8 +87,10 @@ async function currentTerrain(b) {
         done(document.getElementById('terrain-status').textContent+' '+JSON.stringify(p));
     }
     observer.observe(el,{attributes:true,attributeFilter:['data-frame']});
-    timer=setTimeout(()=>done('No current rendered terrain proof'),14000);check();
+    timer=setTimeout(()=>done('No current rendered terrain proof: '+
+      document.getElementById('terrain-status').textContent+' '+el.dataset.frame),14000);check();
   })`});
+  if(r.exceptionDetails)await screenshot(b,`terrain-proof-failed-${Date.now()}`);
   assert.ok(!r.exceptionDetails,JSON.stringify(r.exceptionDetails));return r.result.value;
 }
 
@@ -120,7 +122,7 @@ function observeTerrainEntry(m,version) {
   const snapshot=reason=>{
     try {
       const el=document.getElementById('terrain'),p=m.getFreeCameraOptions().position,ll=p.toLngLat();
-      const sources=['dem','rider-dem','rider-satellite'].map(id=>{
+      const sources=['rider-dem','satellite'].map(id=>{
         const c=m.style?._otherSourceCaches?.[id],source=m.getSource(id);
         const tiles=Object.values(c?._tiles??{}).map(t=>({
           id:t.tileID.canonical,state:t.state,uses:t.uses,aborted:!!t.aborted,
@@ -207,7 +209,7 @@ async function observeRasterCoverage(b) {
     m.on('render',()=>{
       const tr=m.painter?.terrain;
       if(!tr?.proxyCoords || performance.now()-(window.lastRaster?.at||0)<200)return;
-      if(!strict && m.getSource('rider-satellite'))strict=kotrTerrainTools.rasterCoverage(m);
+      if(!strict && m.getSource('satellite'))strict=kotrTerrainTools.rasterCoverage(m);
       const proof=JSON.parse(document.getElementById('terrain').dataset.frame||'{}');
       window.lastRaster={at:performance.now(),strict:strict?.(),visible:proof.raster,proxies:tr.proxyCoords.map(p=>({
         id:p.canonical,wrap:p.wrap,layers:m.getStyle().layers.filter(l=>l.type==='raster'&&l.layout?.visibility!=='none').map(l=>{
@@ -613,11 +615,11 @@ test(`built forward rider ${playbackRate}x ${width}: current DEM, actual camera 
       assert.equal((await state()).playing,false);
       assert.equal((await state()).proof.mode,'rider','Old aerial implementation must fail');
       t.diagnostic(JSON.stringify({width,label,detail:await b.js(`(()=>{
-        const m=observedTerrain,s=m.style._otherSourceCaches['rider-satellite'];
+        const m=observedTerrain,s=m.style._otherSourceCaches['satellite'];
         const p=m.getFreeCameraOptions().position;
         const loaded=Object.values(s._tiles).filter(t=>t.state==='loaded').map(t=>t.tileID.canonical);
         const near=loaded.filter(c=>Math.floor(p.x*2**c.z)===c.x&&Math.floor(p.y*2**c.z)===c.y);
-        return {sourceMax:m.getSource('rider-satellite').maxzoom,loaded:loaded.length,near,
+        return {sourceMax:m.getSource('satellite').maxzoom,loaded:loaded.length,near,
           proxyMax:Math.max(...m.painter.terrain.proxyCoords.map(c=>c.canonical.z))};
       })()`)}));
       await screenshot(b,`rider-${playbackRate}x-${width}-${label}-paused`);
@@ -647,7 +649,7 @@ test(`built forward rider ${playbackRate}x ${width}: current DEM, actual camera 
       assert.equal(approach.proof.road,true,JSON.stringify({message:'Forward approach must not be a blank hillside',
         distance:approach.distance,bearing:approach.camera.bearing,target:approach.camera.target}));
       t.diagnostic(JSON.stringify({width,label,refinedImagery:await b.js(`(()=>{
-        const m=observedTerrain,p=m.getFreeCameraOptions().position,s=m.style._otherSourceCaches['rider-satellite'];
+        const m=observedTerrain,p=m.getFreeCameraOptions().position,s=m.style._otherSourceCaches['satellite'];
         return Object.values(s._tiles).filter(t=>t.state==='loaded').map(t=>t.tileID.canonical)
           .filter(c=>Math.floor(p.x*2**c.z)===c.x&&Math.floor(p.y*2**c.z)===c.y);
       })()`)}));
@@ -849,10 +851,10 @@ test(`built forward rider ${playbackRate}x ${width}: current DEM, actual camera 
   }
 });
 
-test('built D1 Long high-DPI admission and resize bound actual GPU pixels, retaining CSS input and markers',async t=>{
+test('built D1 Long high-DPI uses native pixels through resize, retaining CSS input and markers',async t=>{
   const f=await fixture(t),b=await f.chrome();
   await b.cmd('Page.enable');
-  await b.cmd('Emulation.setDeviceMetricsOverride',{width:2560,height:1440,deviceScaleFactor:3,mobile:false});
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width:1920,height:1080,deviceScaleFactor:2,mobile:false});
   await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
     window.nativeRatioDescriptor=Object.getOwnPropertyDescriptor(window,'devicePixelRatio');
     window.pixelFrames=[];window.pixelInputs=[];
@@ -883,7 +885,7 @@ test('built D1 Long high-DPI admission and resize bound actual GPU pixels, retai
   await select(b,'player-route','rwgps-57874024');await ready(b);await currentTerrain(b);
   assert.equal(await b.js(`document.getElementById('player-route').value`),'rwgps-57874024');
   const observations=[];
-  for(const [width,height,dpr] of [[2560,1440,3],[3840,2160,2],[1440,900,3],[1440,900,2]]) {
+  for(const [width,height,dpr] of [[1920,1080,2],[2560,1440,2],[1440,900,2],[1440,900,1]]) {
     await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:dpr,mobile:false});
     // CDP DPI-only emulation need not emit a native window resize; invoke the
     // browser's normal resize notification, not any SDK/private buffer method.
@@ -912,11 +914,13 @@ test('built D1 Long high-DPI admission and resize bound actual GPU pixels, retai
     observations.push(await b.js(`({width:innerWidth,height:innerHeight,
       native:nativeRatioDescriptor.get.call(window),renderRatio:devicePixelRatio,
       frame:pixelFrames.at(-1),status:document.getElementById('terrain-status').textContent})`));
+    await screenshot(b,`native-pixels-${width}-${height}-${dpr}`);
   }
   const frames=await b.js('pixelFrames');
   assert.ok(frames.length>10);
-  assert.ok(frames.every(p=>p.canvas<=4000000&&p.buffer<=4000000&&p.depth<=4000000),JSON.stringify(frames.filter(p=>p.canvas>4000000||p.buffer>4000000||p.depth>4000000)));
-  assert.ok(observations.every(p=>p.renderRatio<p.native&&!p.status.includes('unavailable')));
+  assert.ok(observations.every(p=>p.renderRatio===p.native&&!p.status.includes('unavailable')),JSON.stringify(observations));
+  for(const p of observations)assert.equal(p.frame.canvas,p.width*p.height*p.native**2);
+  assert.ok(frames.some(p=>p.canvas>4000000),'Ordinary Retina must not be downscaled');
   while(await b.js('observedTerrain.getZoom()')>14)await pointer('zoom-farther');
   await b.cmd('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
   const beforePinch=await b.js('observedTerrain.getZoom()');
@@ -927,14 +931,327 @@ test('built D1 Long high-DPI admission and resize bound actual GPU pixels, retai
   }
   await b.cmd('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
   await until(()=>b.js('!observedTerrain.isZooming()'));
-  assert.ok(await b.js('observedTerrain.getZoom()')>beforePinch+.5,'Native CSS-coordinate pinch works at capped DPR');
+  assert.ok(await b.js('observedTerrain.getZoom()')>beforePinch+.5,'Native CSS-coordinate pinch works at native DPR');
   const pinchProof=await currentTerrain(b);
   assert.ok(pinchProof.aligned&&pinchProof.road&&pinchProof.elevation);
   await pointer('back');
   assert.equal(await b.js(`Object.getOwnPropertyDescriptor(window,'devicePixelRatio').get===nativeRatioDescriptor.get`),true,
-    'Disposal restores the exact native DPR getter');
+    'The native DPR getter is never replaced');
+  const dir=process.env.RIDE_EXPLORER_EVIDENCE_DIR;
+  if(dir)await writeFile(join(dir,'native-pixels.json'),JSON.stringify({observations,frames:frames.length},null,2));
   t.diagnostic(JSON.stringify({observations,frames:frames.length,maxPixels:Math.max(...frames.map(p=>Math.max(p.canvas,p.buffer,p.depth)))}));
   assert.deepEqual(b.exceptions,[]);
+});
+
+// Test-only settlement observer. SDK idle can occur DURING our custom camera
+// transition; coverage proof can precede native tile refinement. Require both,
+// for the same final pose, without replacing the SDK's all-tiles-loaded check.
+function observeSettledDetail(read,subscribe,emit) {
+  let stopped=false,idleSequence;
+  const check=event=>{
+    if(stopped)return;
+    const s=read(),error=s.status.includes('unavailable');
+    const settled=s.online&&!s.transition&&!s.moving&&s.loaded;
+    if(!settled||s.sequence!==idleSequence)idleSequence=undefined;
+    if(event==='idle'&&settled)idleSequence=s.sequence;
+    if(!error&&!(idleSequence!==undefined&&s.sequence===idleSequence&&s.proof.ok&&
+        s.proof.current&&s.proof.sequence===s.sequence&&s.proof.view===s.view&&s.proof.distanceM===s.distanceM))return;
+    stopped=true;disconnect();emit({state:s,error});
+  };
+  const disconnect=subscribe(check);
+  return ()=>{stopped=true;disconnect();};
+}
+
+test('detail settlement observer requires final-pose idle, all tiles and fresh matching proof',()=>{
+  let state={online:true,status:'Approximate terrain',transition:true,moving:false,loaded:true,
+    sequence:1,view:'rider',distanceM:0,proof:{ok:true,current:true,sequence:1,view:'rider',distanceM:0}};
+  const listeners=new Set(),results=[];
+  const subscribe=fn=>{listeners.add(fn);return ()=>listeners.delete(fn);};
+  const send=(event,patch={})=>{state={...state,...patch};for(const fn of [...listeners])fn(event);};
+  const stop=observeSettledDetail(()=>state,subscribe,r=>results.push(r));
+  send('idle');assert.equal(results.length,0,'Early SDK idle during custom transition is not settled');
+  send('render',{transition:false,loaded:false,sequence:2});
+  send('idle');assert.equal(results.length,0,'Current coverage with pending native tiles is insufficient');
+  // Completion may occur after the old arbitrary five-second poll expired.
+  send('sourcedata',{loaded:true});assert.equal(results.length,0,'Source completion alone is not a draw');
+  send('idle',{proof:{...state.proof,current:false}});
+  send('render',{sequence:3,proof:{...state.proof,current:true}});
+  assert.equal(results.length,0,'An idle event from the previous pose cannot qualify the new camera');
+  send('idle',{proof:{...state.proof,current:false}});
+  send('render',{proof:{...state.proof,current:true,view:'aerial'}});
+  assert.equal(results.length,0,'Wrong preset is never accepted');
+  send('render',{proof:{...state.proof,view:'rider'}});
+  assert.equal(results.length,0,'A stale pose sequence is never accepted even if labelled current');
+  send('render',{proof:{...state.proof,sequence:3}});
+  assert.equal(results.length,1);assert.equal(results[0].error,false);
+  assert.equal(listeners.size,0);stop();
+  const cancel=observeSettledDetail(()=>state,subscribe,r=>results.push(r));
+  cancel();send('idle');assert.equal(results.length,1);
+  observeSettledDetail(()=>state,subscribe,r=>results.push(r));
+  send('render',{status:'Terrain unavailable'});
+  assert.equal(results.at(-1).error,true);assert.equal(listeners.size,0);
+});
+
+test('built everyday native detail is available before Rider in all five presets',async t=>{
+  const cacheDelay=Number(process.env.KOTR_DETAIL_CACHE_DELAY_MS||0);
+  assert.ok([0,6000].includes(cacheDelay),'Only the bounded six-second cache-completion regression is supported');
+  const requests=[],responses=[],network=new Map();
+  const f=await fixture(t),b=await f.chrome(e=>{
+    if(e.method==='Network.requestWillBeSent') {
+      const path=new URL(e.params.request.url).pathname;
+      const tile=path.match(/(mapbox\.satellite|mapbox\.mapbox-terrain-dem-v1)\/(\d+)\/(\d+)\/(\d+)/);
+      if(tile) {
+        const r={source:tile[1],z:Number(tile[2]),path,start:e.params.timestamp,wall:e.params.wallTime};
+        requests.push(r);network.set(e.params.requestId,r);
+      }
+    }
+    if(e.method==='Network.responseReceived') {
+      const r=e.params.response,u=new URL(r.url);
+      if(u.hostname.endsWith('mapbox.com'))responses.push({path:u.pathname,status:r.status});
+      const request=network.get(e.params.requestId);
+      if(request)Object.assign(request,{response:e.params.timestamp,status:r.status,timing:r.timing});
+    }
+    const request=network.get(e.params?.requestId);
+    if(request&&e.method==='Network.loadingFinished')Object.assign(request,{finish:e.params.timestamp,bytes:e.params.encodedDataLength});
+    if(request&&e.method==='Network.loadingFailed')Object.assign(request,{failed:e.params.timestamp,error:e.params.errorText,canceled:e.params.canceled});
+  });
+  await b.cmd('Page.enable');await b.cmd('Network.enable');
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+    window.detailErrors=[];window.detailTrace=[];window.detailCache=[];window.detailDispatch=[];
+    let heldDetailCache=false;
+    for(const name of ['match','put','delete']) {
+      const original=Cache.prototype[name];
+      Cache.prototype[name]=function(...args) {
+        const path=typeof args[0]==='string'?args[0]:args[0]?.url;
+        const row=path?.includes('mapbox.com')?{name,path:new URL(path).pathname,start:performance.now()}:null;
+        if(row&&detailCache.length<2048)detailCache.push(row);
+        let result=original.apply(this,args);
+        // Optional negative timing control: hold ONE actual Cache.match result,
+        // never substitute a tile/body/proof or alter the application deadline.
+        if(${cacheDelay}&&!heldDetailCache&&name==='match'&&row?.path.includes('mapbox.satellite/22/')&&
+            document.getElementById('terrain')?.dataset.transition==='false') {
+          heldDetailCache=true;row.holdMs=${cacheDelay};
+          result=result.then(async value=>{row.nativeEnd=performance.now();
+            await new Promise(resolve=>setTimeout(resolve,${cacheDelay}));return value;});
+        }
+        if(row)result.then(value=>{row.end=performance.now();row.hit=!!value;},error=>{row.end=performance.now();row.error=error.name;});
+        return result;
+      };
+    }
+    Object.defineProperty(window,'mapboxgl',{configurable:true,set(gl){
+      Object.defineProperty(window,'mapboxgl',{value:gl,configurable:true});
+      gl.Map=new Proxy(gl.Map,{construct(T,args){
+        window.detailOptions=args[0].style.sources;
+        const transform=args[0].transformRequest;
+        args[0].transformRequest=function(url,type) {
+          if(type==='Tile'&&detailDispatch.length<2048)detailDispatch.push({path:new URL(url).pathname,at:performance.now()});
+          return transform.apply(this,arguments);
+        };
+        const m=window.observedTerrain=new T(...args);
+        window.detailSnapshot=reason=>{
+          const el=document.getElementById('terrain'),proof=JSON.parse(el.dataset.frame||'{}');
+          return {reason,at:performance.now(),wall:Date.now(),view:proof.view,
+            phase:document.getElementById('play').getAttribute('aria-label'),
+            transition:el.dataset.transition,zoom:m.getZoom(),pitch:m.getPitch(),bearing:m.getBearing(),
+            center:m.getCenter().toArray(),moving:m.isMoving(),tilesLoaded:m.areTilesLoaded(),
+            proof:{ok:proof.ok,current:proof.current,sequence:proof.sequence,render:proof.renderSequence},
+            sources:Object.entries(m.style?._otherSourceCaches||{}).map(([id,c])=>({id,paused:c._paused,
+              tiles:Object.values(c._tiles).map(t=>({id:t.tileID.canonical,state:t.state,uses:t.uses,aborted:!!t.aborted}))}))};
+        };
+        let last=-Infinity;
+        const record=reason=>{detailTrace.push(detailSnapshot(reason));if(detailTrace.length>512)detailTrace.shift();};
+        m.on('render',()=>{if(performance.now()-last>=250){last=performance.now();record('render');}});
+        m.on('idle',()=>record('idle'));
+        m.on('sourcedata',e=>{if(e.sourceDataType==='content')record('content:'+e.sourceId);});
+        m.on('error',e=>detailErrors.push({source:e.sourceId,status:e.error?.status,message:String(e.error?.message).replace(/https?:\\S+/g,'[url]')}));
+        return m;
+      }});
+    }});`});
+  const evidence={requests,responses,views:[]};
+  t.after(async()=>{
+    const dir=process.env.RIDE_EXPLORER_EVIDENCE_DIR;
+    if(dir){await mkdir(dir,{recursive:true});await writeFile(join(dir,'everyday-detail.json'),JSON.stringify(evidence,null,2));}
+  });
+  await b.cmd('Page.navigate',{url:f.base});await ready(b);
+  await click(b,'fly');
+  try {
+    await currentTerrain(b);
+    for(const view of ['aerial','chase','side','cinematic','rider']) {
+      await click(b,`view-${view}`);
+      if(view==='aerial')for(let i=0;i<7;i++)await click(b,'zoom-nearer');
+      // One normal bounded CDP promise replaces coverage→5s polling→coverage.
+      // It waits for the SDK lifecycle, not extra sleeps or a larger fixture
+      // timeout. Every maximum-detail and current-render requirement remains.
+      const settled=await b.cmd('Runtime.evaluate',{awaitPromise:true,returnByValue:true,expression:`
+        new Promise((resolve,reject)=>{
+          const m=observedTerrain,el=document.getElementById('terrain'),start=performance.now();
+          const read=()=>({online:document.getElementById('player').classList.contains('online'),
+            status:document.getElementById('terrain-status').textContent,
+            transition:el.dataset.transition==='true',moving:m.isMoving(),loaded:m.areTilesLoaded(),
+            sequence:JSON.parse(el.dataset.pose||'{}').sequence,view:${JSON.stringify(view)},
+            distanceM:Number(el.dataset.distance),proof:JSON.parse(el.dataset.frame||'{}')});
+          let cancel;
+          const timer=setTimeout(()=>{cancel();reject(Error('Native detail did not settle: '+JSON.stringify(read())));},14000);
+          cancel=(${observeSettledDetail.toString()})(read,check=>{
+            const idle=()=>check('idle'),render=()=>check('render');
+            const observer=new MutationObserver(render);
+            observer.observe(el,{attributes:true,attributeFilter:['data-frame']});
+            m.on('idle',idle);m.on('render',render);
+            return ()=>{observer.disconnect();m.off('idle',idle);m.off('render',render);};
+          },result=>{
+            clearTimeout(timer);
+            result.error?reject(Error(result.state.status)):resolve({...result.state,waitMs:performance.now()-start});
+          });
+          m.triggerRepaint();
+        })`});
+      assert.ok(!settled.exceptionDetails,JSON.stringify(settled.exceptionDetails));
+      const {proof}=settled.result.value;
+      const detail=await b.js(`({sources:Object.keys(observedTerrain.getStyle().sources),
+        satellite:observedTerrain.getSource('satellite').maxzoom,
+        dem:observedTerrain.getSource('rider-dem')?.maxzoom,
+        initialSatellite:detailOptions.satellite,initialDEM:detailOptions['rider-dem'],
+        loadedSatellite:Object.values(observedTerrain.style._otherSourceCaches.satellite._tiles)
+          .filter(t=>t.state==='loaded'&&t.texture).map(t=>t.tileID.canonical.z),
+        errors:detailErrors,proof:JSON.parse(document.getElementById('terrain').dataset.frame)})`);
+      evidence.views.push({view,settled:settled.result.value,...detail});
+      assert.equal(detail.initialSatellite.maxzoom,undefined,'Satellite max comes from TileJSON, not an app cap');
+      assert.ok(detail.satellite>=18);assert.equal(detail.dem,14);
+      assert.ok(!detail.sources.includes('dem')&&!detail.sources.includes('rider-satellite'),'No coarse/detail source pair');
+      assert.ok(proof.ok);
+      await screenshot(b,`everyday-detail-${view}`);
+    }
+    assert.ok(requests.some(r=>r.source==='mapbox.satellite'&&r.z>12),JSON.stringify(requests));
+    assert.ok(requests.some(r=>r.source==='mapbox.mapbox-terrain-dem-v1'&&r.z===14),JSON.stringify(requests));
+    if(cacheDelay) {
+      const held=await b.js('detailCache.filter(c=>c.holdMs)');
+      assert.equal(held.length,1);assert.ok(held[0].end-held[0].nativeEnd>=cacheDelay-1);
+      assert.ok(evidence.views.at(-1).settled.loaded&&evidence.views.at(-1).loadedSatellite.includes(22));
+    }
+    assert.deepEqual(b.exceptions,[]);
+  } catch(error) {
+    evidence.atFailure=await b.js('detailSnapshot("settlement-failure")');
+    evidence.failure=await b.js(`({errors:detailErrors,status:document.getElementById('terrain-status').textContent,
+      proof:document.getElementById('terrain').dataset.frame,
+      zoom:observedTerrain.getZoom(),moving:observedTerrain.isMoving(),zooming:observedTerrain.isZooming(),
+      sources:Object.entries(observedTerrain.style._otherSourceCaches).map(([id,c])=>({id,paused:c._paused,
+        loaded:c._sourceLoaded,tiles:Object.values(c._tiles).map(t=>({z:t.tileID.canonical.z,state:t.state}))}))})`);
+    await screenshot(b,'everyday-detail-failed');throw error;
+  } finally {
+    evidence.trace=await b.js('window.detailTrace||[]');
+    evidence.cache=await b.js('window.detailCache||[]');
+    evidence.dispatched=await b.js('window.detailDispatch||[]');
+    const {targetInfos}=await b.cmd('Target.getTargets');
+    evidence.targets=targetInfos.map(t=>({type:t.type,attached:t.attached}));
+  }
+});
+
+test('built everyday short windows: default controls fit and remain recoverable after focus/scroll',async t=>{
+  const f=await fixture(t),b=await f.chrome();
+  await b.cmd('Page.enable');
+  await b.cmd('Page.navigate',{url:f.base});await ready(b);
+  await click(b,'fly');await currentTerrain(b);
+  const observations=[];
+  for(const [width,height] of [[1280,560],[1280,720],[1440,800],[1440,900],[375,812]]) {
+    await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+    await b.js(`document.getElementById('player').scrollTop=0`);
+    const layout=await b.js(`(()=>{
+      const player=document.getElementById('player');
+      const ids=['back','view-rider','view-chase','view-aerial','view-side','view-cinematic','play','player-profile','gear-easier','coast'];
+      return {width:innerWidth,height:innerHeight,scrollHeight:player.scrollHeight,
+        controls:ids.map(id=>{const e=document.getElementById(id),r=e.getBoundingClientRect();
+          return {id,top:r.top,bottom:r.bottom,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};})};
+    })()`);
+    observations.push(layout);
+    await screenshot(b,`everyday-${width}-${height}`);
+    assert.ok(layout.controls.every(r=>r.top>=0&&r.bottom<=height&&r.hit),JSON.stringify(layout));
+    // Focus can scroll the fixed player. Returning to the top must expose every
+    // viewpoint rather than leaving controls at a negative/unreachable origin.
+    await b.js(`document.getElementById('play').focus();document.getElementById('player').scrollTop=0`);
+    assert.ok(await b.js(`document.getElementById('view-rider').getBoundingClientRect().top>=0`));
+    await b.js(`document.documentElement.style.fontSize='200%';
+      document.getElementById('play').focus();document.getElementById('play').scrollIntoView({block:'center'});
+      document.getElementById('view-rider').scrollIntoView({block:'center'})`);
+    const accessible=await b.js(`(()=>{
+      const e=document.getElementById('view-rider'),r=e.getBoundingClientRect();
+      return r.top>=0&&r.bottom<=innerHeight&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    })()`);
+    assert.ok(accessible,'200% text: returning from scrolled mechanics never traps the camera');
+    await screenshot(b,`everyday-${width}-${height}-text200-camera`);
+    await b.js(`document.documentElement.style.fontSize='100%';document.getElementById('player').scrollTop=0`);
+  }
+  t.diagnostic(JSON.stringify(observations));
+});
+
+test('built everyday camera ownership never pauses visible riding',async t=>{
+  const f=await fixture(t),b=await f.chrome();
+  await b.cmd('Page.enable');
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  await b.cmd('Page.navigate',{url:f.base});await ready(b);
+  await click(b,'fly');await currentTerrain(b);
+  await click(b,'play');
+  const state=()=>b.js(`({playing:document.getElementById('play').getAttribute('aria-label')==='Pause route preview',
+    seconds:Number(document.getElementById('cockpit').dataset.seconds),hidden:document.hidden})`);
+  await until(async()=>(await state()).seconds>1);
+  const before=await state();
+  await b.js(`window.dispatchEvent(new Event('blur'));document.getElementById('view-aerial').focus()`);
+  await sleep(250);
+  assert.equal((await state()).playing,true,'Visible window focus loss is not Pause');
+  const x=850,y=350;
+  await b.cmd('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',buttons:1,clickCount:1});
+  for(let i=1;i<=8;i++)await b.cmd('Input.dispatchMouseEvent',{type:'mouseMoved',x:x-i*8,y,button:'left',buttons:1});
+  await b.cmd('Input.dispatchMouseEvent',{type:'mouseReleased',x:x-64,y,button:'left',clickCount:1});
+  await until(()=>b.js(`!document.getElementById('return-rider').hidden`));
+  assert.equal((await state()).playing,true,'Manual pan detaches only the camera');
+  await click(b,'return-rider');await sleep(250);
+  assert.equal((await state()).playing,true,'Return follows without pausing');
+  assert.ok((await state()).seconds>before.seconds);
+  await click(b,'play');assert.equal((await state()).playing,false);
+  const paused=await state();await sleep(250);assert.equal((await state()).seconds,paused.seconds);
+  await click(b,'play');
+  await b.cmd('Page.setWebLifecycleState',{state:'frozen'});
+  await b.cmd('Page.setWebLifecycleState',{state:'active'});
+  assert.equal((await state()).playing,false,'Hidden/frozen page lifecycle still pauses');
+  assert.deepEqual(b.exceptions,[]);
+});
+
+test('built everyday visible browser fullscreen and return use native resize',{
+  skip:process.env.KOTR_RIDE_FULLSCREEN==='1'?false:'Requires a usable GUI session; fullscreen remains unverified, not PASS',
+},async t=>{
+  const f=await fixture(t),startup=[];
+  t.after(async()=>{
+    const dir=process.env.RIDE_EXPLORER_EVIDENCE_DIR;
+    if(dir){await mkdir(dir,{recursive:true});await writeFile(join(dir,'gui-startup.json'),JSON.stringify(startup,null,2));}
+  });
+  const b=await f.chrome(undefined,{headless:false,transport:'port',
+    diagnostic:(event,data)=>startup.push({at:Date.now(),event,data})});
+  await b.cmd('Page.enable');
+  await b.cmd('Page.navigate',{url:f.base});await ready(b);
+  await click(b,'fly');await currentTerrain(b);
+  // Real browser fullscreen, no fake fullscreenElement or resized-only claim.
+  await b.cmd('Runtime.evaluate',{expression:`document.getElementById('player').requestFullscreen()`,
+    userGesture:true,awaitPromise:true});
+  await until(()=>b.js(`document.fullscreenElement===document.getElementById('player')`));
+  await currentTerrain(b);await screenshot(b,'everyday-fullscreen');
+  const full=await b.js(`({width:innerWidth,height:innerHeight,dpr:devicePixelRatio})`);
+  await b.js(`document.exitFullscreen()`);await until(()=>b.js(`!document.fullscreenElement`));
+  await currentTerrain(b);await screenshot(b,'everyday-fullscreen-return');
+  const returned=await b.js(`({width:innerWidth,height:innerHeight,dpr:devicePixelRatio,
+    top:document.getElementById('view-rider').getBoundingClientRect().top,
+    status:document.getElementById('terrain-status').textContent})`);
+  assert.ok(returned.top>=0);assert.doesNotMatch(returned.status,/unavailable/);
+  assert.deepEqual(b.exceptions,[]);t.diagnostic(JSON.stringify({full,returned}));
+});
+
+test('built everyday Asolo first entry retains rendered proof at full detail',async t=>{
+  const f=await fixture(t),b=await f.chrome();
+  await b.cmd('Page.enable');
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  await b.cmd('Page.navigate',{url:f.base});await ready(b);
+  await select(b,'player-route','rwgps-57873112');await ready(b);
+  assert.equal(await b.js(`document.getElementById('player-route').value`),'rwgps-57873112');
+  await click(b,'fly');await currentTerrain(b);
+  await screenshot(b,'everyday-asolo');
 });
 
 test('built moving camera: trusted wheel/buttons/keyboard/pinch retain zoom and the one ride clock at desktop/375',async t=>{
@@ -1071,16 +1388,19 @@ test('built moving camera: trusted wheel/buttons/keyboard/pinch retain zoom and 
     await sleep(300);assert.equal((await state()).distance,paused.distance);
     await pointer('play');await sleep(350);
     assert.ok(Math.abs((await state()).zoom-near.zoom)<.001);
-    // Deliberate pan is still inspection and explicitly pauses; zoom isn't.
+    // Deliberate pan detaches the camera, not the ride clock.
     await b.cmd('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',buttons:1,clickCount:1});
     for(let i=1;i<=8;i++) {
       await b.cmd('Input.dispatchMouseEvent',{type:'mouseMoved',x:x-i*8,y,button:'left',buttons:1});await sleep(30);
     }
     await b.cmd('Input.dispatchMouseEvent',{type:'mouseReleased',x:x-64,y,button:'left',clickCount:1});
-    await until(async()=>!(await state()).playing);
+    await until(()=>b.js(`!document.getElementById('return-rider').hidden`));
+    assert.equal((await state()).playing,true);
     await currentTerrain(b);
     assert.match(await b.js(`document.getElementById('terrain-status').textContent`),/Manual/);
     await pointer('return-rider');assert.ok(Math.abs((await state()).zoom-near.zoom)<.001);
+    assert.equal((await state()).playing,true);
+    await pointer('play');
     await currentTerrain(b);
     // Source resolution stays fixed even at the finite closer bound.
     // Cover the entire 10..16 range plus fractional native zoom, not an
@@ -1093,8 +1413,8 @@ test('built moving camera: trusted wheel/buttons/keyboard/pinch retain zoom and 
     assert.equal(await b.js(`document.getElementById('zoom-nearer').disabled`),true);
     await currentTerrain(b);
     const budget=await b.js(`({requests:Number(document.getElementById('terrain').dataset.requests),
-      satellite:observedTerrain.getSource('satellite').maxzoom,dem:observedTerrain.getSource('dem').maxzoom})`);
-    assert.ok(budget.requests<=240);assert.equal(budget.satellite,12);assert.equal(budget.dem,11);
+      satellite:observedTerrain.getSource('satellite').maxzoom,dem:observedTerrain.getSource('rider-dem').maxzoom})`);
+    assert.ok(budget.requests<=60000);assert.ok(budget.satellite>=18);assert.equal(budget.dem,14);
     await screenshot(b,`moving-zoom-${width}-bound`);
     await pointer('profile-toggle');
     await b.js(`document.getElementById('player-profile').focus()`);
@@ -1827,6 +2147,104 @@ test('built 375px enlarged Profile keeps navigation, seek and playback actual hi
   t.diagnostic(JSON.stringify({profileAt200Percent:targets}));
 });
 
+test('built playback continuity: trusted rate changes and foreground stalls retain model ownership',async t=>{
+  const f=await fixture(t),b=await f.chrome(),evidence={stalls:[],rates:[]};
+  const app=[...f.files.keys()].find(p=>/^js\/rider-home\./.test(p));
+  let source=f.files.get(app).toString();
+  for(const [from,to] of [
+    ["let simulation, scheduler, notice = '';",
+      "let simulation, scheduler, notice = ''; window.readPlayback=()=>({playing,model:simulation?.snapshot(),trial:simulation?.exportTrial()});"],
+    ['function tick(time) {','function tick(time) { (window.playbackTicks??=[]).push(time);'],
+    ['const {previous,current,alpha,notice:late} = scheduler.frame(time);',
+      'const playbackBefore=window.playbackFrame?readPlayback():null; const {previous,current,alpha,notice:late} = scheduler.frame(time); window.playbackFrame?.({time,before:playbackBefore,after:readPlayback(),alpha,previous});'],
+  ]) {
+    assert.equal(source.split(from).length,2);source=source.replace(from,to);
+  }
+  f.files.set(app,Buffer.from(source)); // Read-only observation of the served candidate.
+  await b.cmd('Page.enable');
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  await b.cmd('Page.navigate',{url:f.base+'?terrain=off'});await ready(b);
+  const pointer=async id=>{
+    const r=await b.js(`document.getElementById('${id}').getBoundingClientRect().toJSON()`);
+    for(const type of ['mousePressed','mouseReleased'])
+      await b.cmd('Input.dispatchMouseEvent',{type,x:r.x+r.width/2,y:r.y+r.height/2,button:'left',clickCount:1});
+  };
+  await pointer('fly');await seek(b,200);
+  await b.js(`window.rateChanges=[];document.addEventListener('change',e=>{
+    if(e.target.id!=='playback-rate')return;
+    const before=readPlayback();
+    queueMicrotask(()=>rateChanges.push({trusted:e.isTrusted,value:e.target.value,before,after:readPlayback()}));
+  },true)`);
+  const nativeRate=async value=>{
+    const label=await b.js(`(()=>{
+      const el=document.getElementById('playback-rate');el.focus();
+      return [...el.options].find(o=>o.value===${JSON.stringify(value)}).textContent;
+    })()`);
+    await sleep(1100); // Native select typeahead expiry, not a fixture/readiness deadline.
+    for(const text of label)await b.cmd('Input.dispatchKeyEvent',{type:'char',text});
+    assert.equal(await b.js(`document.getElementById('playback-rate').value`),value);
+  };
+  await pointer('play');
+  for(const value of ['4','60','1','16']) {
+    await nativeRate(value);
+    const before=await b.js('readPlayback()');
+    assert.equal(before.playing,true);assert.equal(before.model.phase,'playing');
+    await until(async()=>(await b.js('readPlayback().model.simulationSeconds'))>before.model.simulationSeconds);
+  }
+  for(const gap of [320,1200,320]) {
+    const result=(await b.cmd('Runtime.evaluate',{returnByValue:true,awaitPromise:true,expression:`new Promise(resolve=>{
+      let last=playbackTicks.at(-1);const frames=[],start=performance.now();
+      window.playbackFrame=state=>{
+        const gap=state.time-last;last=state.time;
+        frames.push({gap,advance:state.after.model.simulationSeconds-state.before.model.simulationSeconds});
+        if(gap>250) {
+          window.playbackFrame=null;
+          resolve({...state,gap,frames,blockedMs:${gap},notice:document.getElementById('ride-notice').textContent});
+        }
+      };
+      while(performance.now()-start<${gap}){}
+    })`})).result.value;
+    assert.equal(result.after.playing,true);assert.equal(result.after.model.phase,'playing');
+    assert.deepEqual(result.after.model,result.before.model,'Blocked wall time is not accumulated model time');
+    assert.deepEqual(result.after.trial,result.before.trial);
+    assert.equal(result.alpha,0);assert.deepEqual(result.previous,result.after.model);
+    for(const frame of result.frames)
+      assert.ok(frame.advance<=(frame.gap>250?0:frame.gap/1000*16+.02),'No old-debt catch-up before the late frame');
+    assert.doesNotMatch(result.notice,/late frame|Press Play/);
+    await until(async()=>(await b.js('readPlayback().model.simulationSeconds'))>result.after.model.simulationSeconds);
+    evidence.stalls.push(result);
+  }
+  await pointer('play');
+  const paused=await b.js('readPlayback()');
+  for(const value of ['1','4','60','16']) {
+    await nativeRate(value);assert.deepEqual(await b.js('readPlayback()'),paused);
+  }
+  evidence.rates=await b.js('rateChanges');
+  assert.ok(evidence.rates.length>=8);
+  for(const event of evidence.rates) {
+    assert.equal(event.trusted,true);assert.deepEqual(event.after,event.before,'Rate change never advances or resets model');
+  }
+  const ticks=await b.js('playbackTicks');
+  assert.equal(new Set(ticks).size,ticks.length,'One callback per RAF timestamp, no second animation loop');
+  await pointer('play');
+  const {targetInfo}=await b.cmd('Target.getTargetInfo');
+  const hidden=await b.cmd('Target.createTarget',{url:'about:blank'});
+  try {
+    await until(()=>b.js('document.hidden && !readPlayback().playing'));
+    assert.equal(await b.js('readPlayback().model.phase'),'paused');
+    await b.cmd('Target.activateTarget',{targetId:targetInfo.targetId});
+    await until(()=>b.js('!document.hidden'));
+    assert.equal(await b.js('readPlayback().playing'),false,'Visibility restoration does not auto-play');
+  } finally {await b.cmd('Target.closeTarget',{targetId:hidden.targetId});}
+  const dir=process.env.RIDE_EXPLORER_EVIDENCE_DIR;
+  if(dir) {
+    await mkdir(dir,{recursive:true});
+    await writeFile(join(dir,'playback-model.json'),JSON.stringify({...evidence,uniqueRafTicks:ticks.length,hiddenPause:true},null,2));
+    const shot=await b.cmd('Page.captureScreenshot',{format:'png'});
+    await writeFile(join(dir,'playback-model.png'),Buffer.from(shot.data,'base64'));
+  }
+});
+
 test('built cockpit: actual Grappa effort/gear/coast, trial lifecycle, unavailable inputs and seven geometries',async t=>{
   const f=await fixture(t),b=await f.chrome();
   await b.cmd('Page.enable');
@@ -1940,12 +2358,11 @@ test('built cockpit: actual Grappa effort/gear/coast, trial lifecycle, unavailab
     assert.equal((await state()).play,'Play route preview');
     // An actual blocked main thread, not fake RAF or a virtual clock.
     await seek(b,200);await click(b,'play');await sleep(100);
+    const beforeStall=await state();
     await b.js(`{const start=performance.now();while(performance.now()-start<320){}}`);
-    await until(async()=>(await state()).play==='Play route preview');
-    assert.match((await state()).notice,/late frame/);
-    const paused=await state();await sleep(150);
-    assert.equal((await state()).distance,paused.distance);
-    await click(b,'play');await sleep(100);
+    assert.equal((await state()).play,'Pause route preview');
+    assert.doesNotMatch((await state()).notice,/late frame|Press Play/);
+    await until(async()=>Number((await state()).seconds)>Number(beforeStall.seconds));
     const {targetInfo}=await b.cmd('Target.getTargetInfo');
     const other=await b.cmd('Target.createTarget',{url:'about:blank'});
     try {
@@ -2469,7 +2886,7 @@ test('built root live Chrome: Grappa play, off-rider manual pan/zoom/return, rou
       profileHidden:document.getElementById('profile-panel').hidden
     })`)}));
     const manual=await terrainReady();
-    assert.equal(manual.proof.mode,'manual',JSON.stringify(manual));assert.equal(manual.playing,false);
+    assert.equal(manual.proof.mode,'manual',JSON.stringify(manual));assert.equal(manual.playing,true);
     assert.equal(await b.js(`(()=>{
       const rider=observedTerrain._markers.find(m=>m.getElement().classList.contains('route-rider'));
       const p=observedTerrain.project(rider.getLngLat());return p.x<0||p.y<0||p.x>innerWidth||p.y>innerHeight;
@@ -2478,10 +2895,10 @@ test('built root live Chrome: Grappa play, off-rider manual pan/zoom/return, rou
     await b.cmd('Input.dispatchMouseEvent',{type:'mouseWheel',x:width/2,y:height/2,deltaX:0,deltaY:-100});
     await sleep(3500);await terrainReady();
     assert.notEqual(await b.js('observedTerrain.getZoom()'),zoom);
-    assert.equal((await state()).distance,manual.distance);
+    assert.ok((await state()).distance>manual.distance);
     await click(b,'return-rider');const returned=await terrainReady();
-    assert.equal(returned.proof.mode,'follow');assert.equal(returned.playing,false);
-    assert.equal(returned.distance,manual.distance);
+    assert.equal(returned.proof.mode,'follow');assert.equal(returned.playing,true);
+    assert.ok(returned.distance>manual.distance);
     for (const key of ['framed','aligned','clear','road','elevation','imagery']) assert.equal(returned.proof[key],true,key);
     await select(b,'camera','overview');await terrainReady();
     assert.equal((await state()).playing,false);

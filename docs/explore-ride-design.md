@@ -1,5 +1,166 @@
 # Explore the ride — experience contract v1
 
+## Native-detail corrective candidate — 2026-11-29, kotr27-s1m
+
+**Implementation candidate; fullscreen qualification remains blocked. Not independent PASS or publication.**
+This supersedes the historical pixel/source caps and foreground-stall/rate-change pause policies below.
+Prior native-detail package (retained): `/tmp/kotr27-s1m-final`, release
+`82a94063afa64873460d0124d176af06efe4970a1c2100e7ac0a56964dd1ce04`
+(76 files, 4,215,233 bytes). No route, physics, credentials or account changes.
+
+### Actual causes and corrections
+
+- Satellite z12 / DEM z11 were app caps, with separate detail sources created
+  only by Rider. Now all five presets share one satellite source using provider
+  TileJSON (maxzoom 22 observed) and the existing guarded `rider-dem` source at
+  tileSize 512 / maxzoom 14 from entry. No route prefetch or forced maximum-zoom
+  requests: the SDK chooses view-appropriate tiles. The existing z10 cover is
+  retained only underneath refinement for oblique coverage, not as detail proof.
+- The global DPR getter and render-event 4m rejection confused valid native
+  allocations with failure. Negative control actually rendered DPR 1.3885 rather
+  than 2 at 1920×1080; final native canvas/buffer/depth are 8,294,400 pixels there
+  and 14,745,600 at 2560×1440 DPR 2. Removed both policies, not just the message.
+  ResizeObserver/window resize use `map.resize()`. Pinned 2.15 needs the existing
+  synchronous, restored one-CSS-pixel width nudge for DPI-only resize; this is
+  custom lifecycle glue, not a private SDK write. Context/auth/allocation failures
+  and near-road safety still fail explicitly. The exact reported popup was not
+  reproduced in the pre-change native run; downscaling was.
+- A second detail bottleneck was the app's global four-image-request throttle:
+  the settled-detail probe timed out with high-zoom tiles queued, no HTTP/SDK
+  errors and only coarser imagery loaded. SDK-default concurrency removes this
+  unnecessary restriction, but does not guarantee completion in five seconds.
+  The corrected lifecycle probe below verifies loaded satellite z17 before any
+  Rider toggle and z22 in Rider. Geographic imagery may still be upsampled.
+- At 1280×560 the 18dvh spacer plus short-height 30dvh margin made the player
+  793px tall and put Play at y701. A height-responsive spacer and removal of the
+  second margin fit all default controls in 560px (Play y469). Normal
+  1280×720, 1440×800/900 and 375×812 remain accessible; 200% text intentionally
+  scrolls, including back from mechanics to all camera controls.
+- Manual pan/rotation, visible-window blur and Return no longer call Pause in
+  the primary app. Camera ownership is separate from the ride clock. Explicit
+  Pause, hidden/frozen-page lifecycle, transactional scrub restoration, input/
+  mode new-trial semantics and legacy Explore camera/visibility semantics remain intact.
+
+### Playback follow-up: late frames and speed selection
+
+The scheduler's `gap > 250` branch explicitly paused the model; the rate UI,
+modeled setter and recorded setter each explicitly paused too. Positive late
+frames now drop fractional debt/rebase adjacent snapshots without model writes,
+then advance from a fresh wall anchor. No late-frame warning or catch-up burst.
+Rate changes preserve playing/paused/finished state and rebase without advancing
+model/source time. The UI retains its single RAF, cancels an active scrub safely,
+and does not resume a paused user. Shared Explore rate consumers use the same
+state-preserving contract; camera manipulation still has its legacy pause policy.
+Nonmonotonic clocks, explicit Pause and hidden pages still pause. No physics change.
+
+New package: `/tmp/kotr27-s1m-playback-candidate`, release
+`bec6b6dc1d746f78bb7dff0462710c9e41cfdbc1d965375f989b8191b78dd553`
+(76 files, 4,215,801 bytes). Playback extension awaits fresh independent review.
+Commands used `node --test --test-concurrency=1 --test-reporter=tap`; native tests
+used `KOTR_INTEGRATION_BUILD=/tmp/kotr27-s1m-playback-candidate`.
+
+| Arguments | Actual outcome |
+|---|---|
+| `tests/{ride-simulation,route-playback,recorded-replay,ride-comparison,route-pace}.mjs` | **69 passed**. Strengthened comparison then passed alone with `--test-name-pattern='same scheduler interpolation' tests/ride-comparison.mjs`. Four new unit negative controls failed against the original forced pauses before the fix. |
+| `--test-name-pattern='built playback continuity\|built Relive playback continuity' tests/rider-home.mjs tests/ride-relive-browser.mjs` | Relive **passed**; modeled observer literal failed installation. Corrected model-only `--test-name-pattern='built playback continuity' tests/rider-home.mjs`: **passed**. Both final native cases pass; no all-green combined run is claimed. |
+| `--test-name-pattern='built transactional scrub\|built Relive scrub\|built cockpit:' tests/rider-home.mjs tests/ride-relive-browser.mjs` | **5 passed**: desktop/phone model and private scrub accounting, finish/input lifecycle, actual 320ms stall and hidden pause. |
+| `--test-name-pattern='final public artifact' tests/final-qualification.mjs` | **1 passed**, two independent identical builds, hashes, seven revisions and privacy closure. Syntax and `git diff --check` passed. |
+
+JSON/screenshots: `/tmp/kotr27-s1m-playback-evidence/playback-{model,relive}.*`;
+both screenshot outputs inspected. Trusted rate events preserve exact model/source
+state; recorded 0.5/1/2/4× deltas match actual adjacent RAF timestamps. Modeled
+320/1200/320ms blocks yielded late gaps 300/1199.9/300.1ms with **zero** model
+advance/debt and automatic subsequent progress; 281/272 unique modeled/recorded
+RAF ticks, no duplicate loop. The initial new native fixture also failed on an
+unsupported helper and an already-latched pre-stall RAF; the corrected observer
+checks the actual late scheduler boundary, not an assumed first callback.
+No deadline inflation, GUI retries or repeat of the prior rendering matrix.
+
+### Mapbox comparison and honest limits
+
+Followed: [satellite coverage/zoom reference](https://docs.mapbox.com/data/tilesets/reference/mapbox-satellite/),
+[official terrain example](https://docs.mapbox.com/mapbox-gl-js/example/add-terrain/)
+(`style.load`, raster-dem 512/14, `setTerrain`), and
+[public map lifecycle](https://docs.mapbox.com/mapbox-gl-js/api/map/#map#resize).
+Satellite coverage is global z16, regional z18 and selected z21+; TileJSON's
+maximum is not a promise of new photographic detail at every coordinate.
+Native pixels cannot create missing imagery or model road cuts. The near-road
+view still stretches aerial photography; it is not Street View.
+Still custom: camera geometry/transitions, lifetime request/cache limits, coarse
+cover, and pinned 2.15 read-only DEM/depth/raster proof. Those private proof reads
+are **not** official APIs. No SDK upgrade, DPR spoof or new private mutation.
+
+### Reproduction and evidence
+
+All Node tests used TAP and natural process exits, with our browsers serialized.
+For browser commands below set `KOTR_INTEGRATION_BUILD=/tmp/kotr27-s1m-final`;
+set `RIDE_EXPLORER_EVIDENCE_DIR` to a new evidence directory.
+
+| Actual command (`node --test --test-reporter=tap`, plus `--test-concurrency=1` for multiple files) | Outcome |
+|---|---|
+| `--test-name-pattern='detail settlement observer\|built everyday native detail' tests/rider-home.mjs` | Final correction **2 passed**: final-pose idle, all tiles loaded, fresh exact-sequence proof in all five views. |
+| `--test-name-pattern='browser startup\|browser bootstrap' tests/release.mjs` | **2 passed**: exact startup-target selection and unchanged 60s bootstrap / 15s command gates. |
+| `--test-name-pattern='built D1 Long high-DPI\|built everyday short windows\|built everyday camera ownership\|built public terrain\|native Chrome real WebGL' tests/rider-home.mjs tests/ride-relive-browser.mjs tests/route-flyover-browser.mjs` | Final **5 passed**: native DPR/dimensions, wheel/pinch, changed heights/focus/scroll, text recovery, explicit/hidden pause, privacy, synthetic-provider legacy context loss. 43 already queued **public** requests after private entry; zero private provider inputs/requests. |
+| `--test-name-pattern='all presets start\|manual missing viewport\|route replacement resets\|genuine initialization' tests/route-flyover.mjs` | Final **4 passed**: native pixels/default concurrency and unchanged fatal-failure/budget isolation. Initial full adapter run was 31 pass / 3 obsolete 240-budget failures; those three now test the shared full-detail lifetime budget, not relaxed failure handling. |
+| `--test-name-pattern='final public artifact' tests/final-qualification.mjs` | Final **1 passed**: independent repeat build, bytes/hashes, seven revisions and privacy closure. |
+| `tests/ride-simulation.mjs tests/ride-clock.mjs tests/ride-comparison.mjs tests/ride-insights.mjs tests/route-playback.mjs` | **54 passed**, unchanged by the final concurrency-only correction. |
+| `--test-name-pattern='release/offline graph\|final public artifact\|real pack has seven\|closed publication graph' tests/release.mjs tests/final-qualification.mjs tests/route-pack.mjs` | Earlier candidate **4 passed**. |
+| `--test-name-pattern='integrated packaged\|terrain readiness\|built Relive scrub\|built Relive (1440\|375):\|built public terrain\|opt-in →\|native Chrome packaged controls\|native Chrome real WebGL\|native manual and follow missing' tests/explore-integration.mjs tests/ride-relive-browser.mjs tests/offline-packs.mjs tests/route-flyover-browser.mjs` | Earlier candidate **16 passed**: both integrated motion journeys, private scrub/replay, truly disconnected save/reload/export/delete, legacy denied/missing providers. Final differs only by removing the global image throttle. |
+
+Final screenshots/JSON: `/tmp/kotr27-s1m-correction-reviewed-candidate/everyday-detail*` and
+`/tmp/kotr27-s1m-final-evidence/{native-pixels*,everyday-*}`. Opened and inspected
+settled aerial/Rider, short desktop, phone 200%-text camera and Retina views.
+Earlier native control/scrub/integration images remain in `/tmp/kotr27-s1m-evidence`.
+Before/failing evidence remains in `/tmp/kotr27-s1m-before-evidence` and
+`/tmp/kotr27-s1m-detail-diagnostic`; no earlier failure is relabelled PASS.
+
+**Review correction (test-only; package/runtime unchanged):** the fresh reviewer
+reproduced the five-second polling failure in Rider despite current coverage.
+`/tmp/kotr27-s1m-correction-diagnostic/everyday-detail.json` records a paused,
+nonmoving final camera at 25,079.8ms, with 57 satellite tiles pending; actual SDK
+idle at 25,806.6ms has zero pending tiles. High-zoom HTTP requests completed in
+50–167ms after the queue released. Follow-up passive Cache API observations in
+`/tmp/kotr27-s1m-correction-cache-gui/everyday-detail.json` measured
+`Cache.match` delays up to 3,406ms, before fetch. Pinned 2.15's
+[cache-before-fetch path](https://github.com/mapbox/mapbox-gl-js/blob/v2.15.0/src/util/ajax.js)
+and [tile cache](https://github.com/mapbox/mapbox-gl-js/blob/v2.15.0/src/util/tile_request_cache.js)
+explain why healthy queued work need not finish within that arbitrary poll.
+No permanently stuck/offscreen load, continuous camera motion or provider error
+was observed. Cache contents, source limits and SDK behavior were not bypassed.
+
+The fixture now uses one event-based readiness promise (existing 14s bound,
+inside unchanged 15s CDP limit), replacing coverage → 5s polling → coverage.
+It ignores idle during custom transitions and requires final-pose idle,
+`areTilesLoaded() === true`, and fresh matching proof for that same pose.
+Deterministic observer cases reject early idle, pending tiles, stale/wrong-view
+proof and changed poses. A native timing control holds **one real cache result**
+for 6,001.5ms; Rider then qualifies after 7,456.7ms with loaded z22 and current
+proof. Command: `KOTR_DETAIL_CACHE_DELAY_MS=6000 node --test --test-reporter=tap
+--test-name-pattern='detail settlement observer|built everyday native detail'
+tests/rider-home.mjs` with the package/evidence environment above: **2 passed**.
+Durable timing, HTTP completion, source states, camera/frame and worker-target
+evidence: `/tmp/kotr27-s1m-correction-held-cache/everyday-detail.json`.
+No model/privacy suites were repeated for this test-only correction.
+
+**Remaining qualification:** after three failed pipe GUI launches, a distinct
+owned-profile localhost WebSocket launch established DevTools in 2.44s, exposed
+only extension-worker targets (no page), then closed its transport at 7.37s
+while the owned launch PID had not yet exited. Cleanup then exited that PID
+normally. Stderr contained only the DevTools endpoint. Aqua was available; no
+application page or permission denial was observed, so no application defect
+or extension/policy cause is inferred. Exact evidence:
+`/tmp/kotr27-s1m-correction-cache-gui/gui-startup.json`; the opt-in command was
+`KOTR_RIDE_FULLSCREEN=1` with `--test-name-pattern='built everyday visible browser'`
+on `tests/rider-home.mjs`. It **failed before application entry**, not PASS.
+The fixture's optional port transport retains unique-profile and exact-target
+checks; it never attaches to foreign pages. Recovery allowance **2/2 consumed**;
+no further GUI launch attempts. Real DOM Fullscreen API return and native
+browser-menu zoom remain unverified; DPR/viewport and CSS text tests do not
+substitute for them. Earlier intermittent Asolo timeouts passed their focused
+reruns and integrated journeys, but their original cause remains unestablished.
+Parent owns fresh review and environment disposition. No foreign browsers,
+preview 4177, Beads, index, commits or publication were changed.
+
 ## Qualified candidate handoff — 2026-11-28, kotr27-qy7.4
 
 **Ready for fresh independent review, not independent PASS or publication.**
@@ -1143,9 +1304,10 @@ The proposed names above are design intent; **no cockpit or ghost UI is added**.
 - The optional pure scheduler has `play/pause/setRate/frame(timestampMs)`.
   Frame results contain adjacent `previous/current` snapshots, fractional
   `alpha`, `steps`, `rate` and `notice`. It uses 0.02-second steps, ≤750 per
-  callback; >250 ms gaps or non-monotonic timestamps pause/discard debt.
-  Rate changes pause/rebase. The UI must call pause on hidden/manual movement,
-  and explicitly Play on return. External seek/restart/pause rebases by
+  callback; positive >250 ms gaps discard debt/rebase while retaining play.
+  Non-monotonic timestamps pause. Rate changes rebase while preserving phase.
+  Hidden pages require explicit Play on return; manual camera movement does not.
+  External seek/restart/pause rebases by
   sequence. No extrapolation across discontinuities; camera/UI integration
   belongs to the next task.
 
@@ -1187,9 +1349,9 @@ decoded actual gearing.
 1. **Simulation/source clock:** one controller consumes monotonic wall-time
    deltas. Fixed 0.02 s simulation steps; rate choices 1/4/16/60× for modeled
    exploration, default 16×, prominently labelled. Keep fractional accumulator.
-   A foreground gap >250 ms pauses with a stalled-frame notice, discarding
+   A foreground gap >250 ms keeps playing without a warning, discarding
    unsimulated debt; at ≤250 ms and 60×, at most 750 steps per callback.
-   Rate changes pause/rebase, not alter physics. Recorded replay defaults 1×
+   Rate changes preserve phase/rebase, not alter physics. Recorded replay defaults 1×
    and retains existing 0.5/1/2/4× source-time behavior.
 2. **Presentation clock:** one RAF renders every available frame, interpolating
    between adjacent simulation snapshots, evaluating `positionAt` on the same
