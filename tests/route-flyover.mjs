@@ -424,17 +424,22 @@ async function terrainFixture({initialView='aerial',loadDelay=0,load=true,
     }}};
   class FixtureMap {
     events={}; imagery=true; elevation=100; clear=true; road=true; removed=0; fits=0;
+    sources=new Map(); layers=new Map(); listens=0;
     constructor(options){this.options=options;map=this;depthFixture(this);}
-    on(name,fn){this.events[name]=fn;}
+    on(name,fn){this.events[name]=fn;this.listens++;}
     once(name,fn){this.on(name,fn);}
     emit(name,e={}){this.events[name]?.({type:name,...e});}
-    addControl(){} addSource(){} addLayer(){} setTerrain(){} triggerRepaint(){} resize(){}
+    addControl(){} setTerrain(){} triggerRepaint(){} resize(){}
+    addSource(id,source){this.sources.set(id,{...source,setData(data){this.data=data;},serialize:()=>source});}
+    removeSource(id){this.sources.delete(id);}
+    addLayer(layer){this.layers.set(layer.id,layer);}
+    removeLayer(id){this.layers.delete(id);}
     // SDK lifecycle stubs exercise the real adapter, not a GPU render proof.
     scrollZoom={enabled:true,enable(){this.enabled=true;},disable(){this.enabled=false;}};touchZoomRotate=this.scrollZoom;
     doubleClickZoom=this.scrollZoom;keyboard=this.scrollZoom;
-    setMaxZoom(){} setMaxPitch(){} getLayer(){return false;}
+    setMaxZoom(){} setMaxPitch(){} getLayer(id){return this.layers.get(id);}
     getStyle(){return {layers:[]};}
-    getSource(){return {serialize:()=>({tiles:[],tileSize:256,url:'mapbox://mapbox.satellite'})};}
+    getSource(id){return this.sources.get(id)??{serialize:()=>({tiles:[],tileSize:256,url:'mapbox://mapbox.satellite'})};}
     getCanvasContainer(){return surface;}
     getCanvas(){return {width:200,height:200};}
     zooming=false;zoom=12.6;
@@ -451,7 +456,7 @@ async function terrainFixture({initialView='aerial',loadDelay=0,load=true,
     queryRenderedFeatures(){return this.road?[{}]:[];}
     remove(){this.removed++;}
   }
-  class Marker {setLngLat(){return this;} addTo(){return this;}}
+  class Marker {setLngLat(){return this;} addTo(){return this;} remove(){}}
   const gl={Map:FixtureMap,Marker,NavigationControl:class {},supported:()=>true,maxParallelImageRequests:16};
   const window={mapboxgl:gl,KOTR_CONFIG:{MAPBOX_TOKEN:'fixture'},
     matchMedia:()=>({matches:reducedMotion}),
@@ -497,6 +502,76 @@ async function terrainFixture({initialView='aerial',loadDelay=0,load=true,
     advance(ms){now+=ms;for(const [id,t] of [...timers])if(t.at<=now){timers.delete(id);t.fn();}
       for(const [id,fn] of [...frames]){frames.delete(id);fn(now);}}};
 }
+
+test('public binding A-B-A retains one map, sources, listeners and lifetime budget; stale work cannot publish',async()=>{
+  const f=await terrainFixture(),map=f.map,cover=map.getSource('sat-cover');
+  const listeners=map.listens,surface=f.surface.events.size,events=Object.keys(f.document.events);
+  const b={...f.analysis,identity:{...f.analysis.identity,geometrySha256:'B'},
+    points:f.analysis.points.map(p=>({...p,lon:p.lon+.01}))};
+  const next=analysis=>({analysis,snapshot:{...f.snapshot,identity:analysis.identity,position:positionAt(analysis,0)},
+    onStatus:(state)=>published.push([analysis.identity.geometrySha256,state]),
+    onPresent:s=>presented.push(s.identity.geometrySha256),onManual:()=>{}});
+  const published=[],presented=[];
+  f.camera.setView('side');f.handle.update(f.snapshot,true);map.emit('render');
+  const staleFrames=[...f.frames.values()],staleTimers=[...f.timers.values()].map(t=>t.fn);
+  const oldStatuses=f.statuses.length,oldPresented=f.presented.length;
+  f.handle.clearRoute();
+  assert.equal(f.frames.size,0);assert.equal(f.container.style.visibility,'hidden');
+  assert.equal(map.layers.has('route'),false);
+  assert.equal(map.options.transformRequest('https://tile/pending','Tile').url,'data:application/json,{}');
+  assert.equal(map.options.transformRequest('https://source/metadata','Source').url,'https://source/metadata',
+    'A route-load gap must not replace pending source metadata with empty TileJSON');
+  map.emit('render');assert.equal(f.container.dataset.frame,undefined);
+  assert.equal(f.handle.bindRoute(next(b)),true);
+  const sourceB=map.layers.get('route').source;
+  assert.equal(f.handle.bindRoute(next(f.analysis)),true);
+  assert.notEqual(map.layers.get('route').source,sourceB);
+  assert.equal(map.sources.has(sourceB),false,'Old worker geometry has no destination');
+  const poses=f.poses.length;
+  for(const fn of staleFrames)fn(2000);
+  for(const fn of staleTimers)fn();
+  f.handle.update(next(b).snapshot,true);
+  assert.equal(f.poses.length,poses,'Old frames and old route snapshots cannot move the camera');
+  assert.equal(f.statuses.length,oldStatuses);assert.equal(f.presented.length,oldPresented);
+  map.emit('render');
+  assert.equal(JSON.parse(f.container.dataset.frame).geometrySha256,'test');
+  assert.equal(f.handle.disposed,false);assert.equal(map.removed,0);
+  assert.equal(map.getSource('sat-cover'),cover);
+  assert.equal(map.listens,listeners);assert.equal(f.surface.events.size,surface);
+  assert.deepEqual(Object.keys(f.document.events),events);
+  assert.deepEqual(presented,['B','test']);assert.ok(published.length);
+  // Split a finite request budget over bindings; changing routes is no reset.
+  for(let i=0;i<30000;i++)map.options.transformRequest('same','Tile');
+  assert.equal(f.handle.bindRoute(next(b)),true);
+  for(let i=0;i<30000;i++)map.options.transformRequest('same','Tile');
+  assert.equal(map.options.transformRequest('over','Tile').url,'data:application/json,{}');
+  await Promise.resolve();
+  assert.equal(map.removed,1);assert.equal(f.handle.bindRoute(next(f.analysis)),false);
+  assert.equal(map.options.transformRequest('after-disposal','Tile').url,'data:application/json,{}');
+  f.handle.dispose();assert.equal(map.removed,1);
+});
+
+test('public binding before style readiness and a failed pending load never resurrect old terrain',async()=>{
+  const pending=await terrainFixture({load:false});
+  pending.handle.clearRoute();
+  const identity={...pending.analysis.identity,geometrySha256:'before-style'};
+  assert.equal(pending.handle.bindRoute({
+    analysis:{...pending.analysis,identity},snapshot:{...pending.snapshot,identity},
+    onStatus:(state)=>pending.statuses.push({state}),onManual:()=>{},
+  }),true);
+  pending.map.emit('style.load');pending.map.emit('render');
+  assert.equal(JSON.parse(pending.container.dataset.frame).geometrySha256,'before-style');
+  assert.equal(pending.map.removed,0);
+  pending.handle.dispose();
+  const f=await terrainFixture({load:false});
+  f.handle.clearRoute();f.map.emit('style.load');f.map.emit('render');
+  assert.equal(f.container.style.visibility,'hidden');assert.equal(f.statuses.length,0);
+  assert.equal(f.map.layers.has('route'),false);assert.equal(f.frames.size,0);
+  f.advance(flyoverLimits.loadMs);
+  assert.equal(f.map.removed,1);assert.equal(f.handle.disposed,true);
+  f.map.emit('render');assert.equal(f.container.dataset.frame,undefined);
+  assert.equal(f.statuses.length,0,'No callback belongs to the cleared route');
+});
 
 test('preset transition replacement, seek cancellation, reduced motion and owned cleanup',async()=>{
   for(const reducedMotion of [false,true]) {

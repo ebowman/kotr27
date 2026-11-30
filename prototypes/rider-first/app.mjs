@@ -37,7 +37,7 @@ const sheetLayout = new ResizeObserver(layoutSheets);
 for (const el of [document.querySelector('.player-header'),document.querySelector('.player-status'),document.querySelector('.camera-distance'),$('player')])
   sheetLayout.observe(el);
 let pack, selected, analysis, inPlayer = false, playing = false, distance = 0;
-let generation = 0, routeController, terrainController, terrainHandle, frame, projection;
+let generation = 0, routeController, terrainController, terrainHandle, terrainDeadline, frame, projection;
 let simulation, scheduler, notice = '';
 let routeLoading = false;
 $('play').setAttribute('aria-describedby','ride-notice');
@@ -47,7 +47,7 @@ let selectedChapterId, highlightedChapterId, insights, lastHUD = -Infinity;
 let mode = 'explore';
 let privateView = false;
 const profileHelp = $('profile-help').textContent;
-let terrainReady = false;
+let terrainReady = false, terrainFailure;
 const rideCamera = createRideCamera();
 function cameraControls(available = terrainReady) {
   $('zoom-help').title='Satellite imagery and approximate terrain only. Road surfaces and road cuts are not modeled; this is not literal rider eyesight.';
@@ -596,7 +596,10 @@ function tick(time) {
   if (current.phase !== 'playing') pause();
   else frame = requestAnimationFrame(tick);
 }
-function stopTerrain() {
+function stopTerrain(resetFailure=true) {
+  terrainDeadline?.();
+  if(resetFailure)terrainFailure=undefined;
+  else if(terrainHandle?.disposed)terrainFailure??='Renderer lifetime ended.';
   terrainReady = false;
   cameraControls(false);
   $('camera').disabled = !analysis;
@@ -608,44 +611,60 @@ function stopTerrain() {
   for (const key of ['frame','pose','renderSequence','distance','requests','uniqueRequests','camera','input']) delete $('terrain').dataset[key];
 }
 async function terrain() {
-  stopTerrain();
-  if (!inPlayer) return;
+  if (!inPlayer) {stopTerrain();return;}
   // Privacy boundary is checked before any provider import/mount. It remains
   // closed during parsing, unavailable files and modeled local alternatives.
   if (privateView) {
+    stopTerrain();
     $('provider-credit').hidden = true;
     text('terrain-status','Private local · first-party 2D only');
     return;
   }
   if ($('offline').checked) {
+    stopTerrain();
     $('terrain-status').textContent = '2D route preview · terrain off';
     return;
   }
-  const controller = new AbortController();
+  if (!analysis) return;
+  if(terrainFailure) {
+    text('terrain-status','Terrain unavailable · turn terrain off and on to explicitly enable again.');
+    return;
+  }
+  const request=generation, selectedAnalysis=analysis;
+  const controller = terrainController ?? new AbortController();
   terrainController = controller;
-  const status = text => {if (!controller.signal.aborted) $('terrain-status').textContent = text;};
+  const current=()=>!controller.signal.aborted && terrainController===controller &&
+    generation===request && analysis===selectedAnalysis && inPlayer && !privateView && !$('offline').checked;
+  const status = text => {if (current()) $('terrain-status').textContent = text;};
   status('Loading terrain · 2D route ready');
   $('provider-credit').hidden = false;
   // The reused SDK loader itself has no timeout. Bound this prototype request.
   const deadline = setTimeout(() => {
+    finishDeadline();
+    if(!current())return;
     status('Terrain unavailable · 2D route preview');
-    stopTerrain();
+    terrainFailure='Renderer initialization timed out.';stopTerrain(false);
   },15000);
-  controller.signal.addEventListener('abort',()=>clearTimeout(deadline),{once:true});
+  const finishDeadline=()=>{
+    clearTimeout(deadline);controller.signal.removeEventListener('abort',finishDeadline);
+    if(terrainDeadline===finishDeadline)terrainDeadline=undefined;
+  };
+  terrainDeadline?.();terrainDeadline=finishDeadline;
+  controller.signal.addEventListener('abort',finishDeadline,{once:true});
   try {
     const { mountRouteTerrain } = await import('../../js/route-terrain-view.mjs');
-    if (controller.signal.aborted) return;
-    const handle = await mountRouteTerrain({
-      container:$('terrain'),analysis,snapshot:snapshot(),signal:controller.signal,
-      camera:rideCamera,presets:true,onCamera:()=>cameraControls(),
+    if (!current()) {finishDeadline();return;}
+    const binding={
+      container:$('terrain'),analysis:selectedAnalysis,snapshot:snapshot(),signal:controller.signal,
+      camera:rideCamera,presets:true,onCamera:()=>{if(current())cameraControls();},
       onManual:()=>{
-        if (controller.signal.aborted) return;
+        if (!current()) return;
         manual = true;returnRider.hidden = false;cameraControls();
       },
       onStatus:(state,reason) => {
-        if (controller.signal.aborted) return;
+        if (!current()) return;
         if (state === 'ready' || state === 'available') {
-          clearTimeout(deadline);terrainReady = true;$('player').classList.add('online');
+          finishDeadline();terrainReady = true;$('player').classList.add('online');
           cameraControls(true);
           $('camera').disabled = false;
           status(state === 'available' ? reason : manual ? 'Manual terrain view' : 'Approximate terrain');
@@ -654,7 +673,8 @@ async function terrain() {
           status(reason);
         }
         if (state === 'unavailable') {
-          clearTimeout(deadline);
+          terrainFailure=reason;
+          finishDeadline();
           terrainReady = false;$('player').classList.remove('online');
           cameraControls(false);
           $('camera').disabled = !analysis;
@@ -662,19 +682,38 @@ async function terrain() {
           status(`Terrain unavailable · ${reason} · 2D route preview`);
         }
       },
-    });
-    if (controller.signal.aborted) handle?.dispose();
+    };
+    if (terrainHandle) {
+      // A fatal renderer/budget failure stays latched until explicit off/on or
+      // exit/reentry. Switching routes is not permission for a fresh budget.
+      if(!terrainHandle.bindRoute(binding)) {
+        finishDeadline();
+        terrainFailure='Renderer lifetime ended.';
+        status('Terrain unavailable · turn terrain off and on to explicitly enable again.');
+      }
+      updatePosition(true);
+      return;
+    }
+    const handle = await mountRouteTerrain(binding);
+    if (!current()) {finishDeadline();handle?.dispose();}
     else {terrainHandle = handle;updatePosition(true);}
   } catch (error) {
-    if (controller.signal.aborted || terrainController !== controller) return;
+    finishDeadline();
+    if (!current()) return;
     status(`Terrain unavailable · 2D route preview. Details: ${errorDetail(error)}`);
-    stopTerrain();
+    terrainFailure='Renderer initialization failed.';stopTerrain(false);
   }
 }
 async function choose(id) {
   cancelScrub(false);
   const request = ++generation;
-  pause();stopTerrain();
+  pause();
+  if(inPlayer && !privateView && !$('offline').checked && terrainHandle) {
+    terrainDeadline?.();
+    terrainHandle.clearRoute();
+    terrainReady=false;cameraControls(false);$('player').classList.remove('online');
+    manual=false;returnRider.hidden=true;
+  } else stopTerrain(false);
   rideCamera.reset();
   relive.library.cancelPending();relive.clear();
   if (privateView) {
@@ -746,6 +785,7 @@ async function choose(id) {
     if (inPlayer) void terrain();
   } catch (error) {
     if (request !== generation) return;
+    stopTerrain(false);
     routeLoading = false;
     analysis = null;
     simulation = {status:'unavailable',issues:[{code:'route-load',message:errorDetail(error)}]};
@@ -762,7 +802,7 @@ async function choose(id) {
 }
 window.addEventListener('kotr-offline-withdrawn',event=>{
   for (const id of event.detail) {withdrawn.add(id);cache.delete(id);}
-  if (withdrawn.has(selected)) void choose(selected);
+  if (withdrawn.has(selected)) {stopTerrain();void choose(selected);}
 });
 async function enter() {
   if (!analysis) return;

@@ -544,6 +544,189 @@ worker/GPU/memory and real-geography limitations explicit. The parked .9/.11
 acceptance blockers remain untouched. No Beads/branch/config writes,
 commits, discovered beads, or model-selection errors occurred.
 
+## Public renderer lifecycle reuse — kotr27-nvn.4, 2026-11-30
+
+### Lifetime and binding contract
+
+`mountRouteTerrain(options)` remains compatible with legacy mount/dispose
+consumers. Its signal owns the **map lifetime**, not an individual route.
+The returned handle adds:
+
+- `clearRoute()`: invalidate the binding generation and rendered proof, cancel
+  owned presentation/proof frames and camera transitions, remove route-owned
+  layers/sources and markers, and hide the obsolete route immediately.
+- `bindRoute({analysis, snapshot, camera, onStatus, onManual, onPresent,
+  onCamera})`: bind an already verified public analysis and matching identity;
+  return false if the lifetime has ended. Container and preset mode cannot
+  change. Each binding gets new GeoJSON source identities, so late worker
+  geometry cannot populate the next route, including A→B→A.
+- `disposed`: read-only lifetime state. Existing `update`, `setZoom`, `resize`
+  and `dispose` remain available. Callbacks are replaced, not accumulated.
+
+The homepage retains exactly one renderer across compatible public selections,
+including rebinding before adapter style readiness. Satellite, DEM and coarse
+cover source objects survive; no private SDK cache mutation, map pool,
+resolution reduction or new playback clock is introduced. Route loading and
+callbacks are fenced by selection generation and analysis identity; adapter
+frames additionally carry a binding generation. Presentation, camera bearing,
+manual ownership, highlights and current-frame proof reset on binding. Cached
+imagery/DEM are **not** proof for the new route: unchanged native-detail,
+elevation, rendered-road, occlusion and camera-clearance checks must pass again.
+
+A load gap is bounded to 12 seconds, not a supported hidden suspension mode.
+It schedules no application presentation/proof RAF and admits no new tile
+requests; already-started source metadata initialization may finish (replacing
+TileJSON with empty data would corrupt a source). Failure disposes the map.
+Explicit off, exit, private/import entry, selected-route withdrawal and fatal
+renderer/context loss still hard-dispose. SDK requests already in flight may
+complete/cancel; this is not a promise to erase prior network traffic.
+Transform calls after disposal cannot issue provider requests.
+
+The existing **16,000 distinct / 60,000 total tile** budget is per map lifetime,
+never reset by binding. Exhaustion/fatal failure remains latched across route
+switches, including a failed selection followed by a valid one. Explicit off/on
+or exit/reentry can start a new lifetime. No cache-size policy changed.
+
+### Same fixed workload, new artifact
+
+Final evidence: **`/tmp/kotr27-nvn4-final-_kl66teo/`** — four complete matrices,
+`lifecycle.json` and `reused-A.png`. All four have 26 strict rendered checkpoints.
+The lifecycle case uses real native Chrome input, the pinned SDK and the
+unchanged public-route-derived synthetic DEM; the screenshot is synthetic,
+not provider-geography or marker/HUD acceptance.
+
+Comparison remains **`nvn3-v1`**, against
+`/tmp/kotr27-nvn3-final-4ao5x70o/`. The prior dirty artifact
+`25fa1acea30fa33feda93dcae4a46dee25f761dabe169c888375da9289043706`
+explicitly includes unaccepted .11 HUD. That provenance and the historical
+synthetic command-failure uncertainty above remain unchanged.
+
+New built graph:
+`bea88d3ba4ee48685273de02b536d7733db235851fe9d25d5516b69303591845`.
+Only the app/terrain adapter change in the shipped graph; parked HUD styles,
+HTML, focus work and `route-flyover.mjs` remain unchanged. Source SHA256:
+
+| Component | SHA256 |
+|---|---|
+| App | `5bcf72a06b7872e7a49686c4c02323a88e568da8e62758948993407e0a499f8e` |
+| Terrain adapter | `29a2d2c8e47b27934c598a86da79401c7b061fef071a7bef5583029a7025c48e` |
+| Browser tests, including separate lifecycle probe | `9e43c211364fd838ea34bd52cd57bf740c180a51b8bd146ced66ceeb49aa5b49` |
+
+Chrome was **158.0.8127.88**, SDK JS hash remains `302ee915…5b2f7`
+(full value in the .3 table and every report). Desktop/phone are still
+1440×900/375×812, DPR 1. All 11 desktop / 9 phone synthetic DEM hashes match
+the accepted surface-v2 bytes exactly. No fixture, timeout, proof, journey,
+provider endpoint or cache-default change was used for these comparisons.
+Fresh profiles/origins, no warm cache disabling, and independent teardown
+remain in effect. Earlier successful development matrices remain at their
+unique temporary paths; the bundle above is the final source fingerprint.
+
+### Transfers versus retained renderer work
+
+Each cold/warm journey now creates **one map through A→B→A**, then a second
+after explicit exit/reentry; reload creates one more in a new document.
+Previously it created four before reload and one afterwards. Native lifecycle
+assertions independently check identical map and satellite/DEM/cover objects,
+stable map/DOM listener counts, two endpoints/one rider, and at most one
+player RAF plus one adapter presentation RAF.
+
+Whole cold+warm workload, source-separated **observed completed CDP bytes**:
+
+| Scene / viewport | Satellite before → after | DEM before → after | Satellite canceled before → after |
+|---|---:|---:|---:|
+| Provider desktop | 3,946,230 → 3,982,000 | 2,059,993 → 2,059,910 | 33 → 38 |
+| Provider phone | 1,829,273 → 1,851,187 | 1,518,825 → 1,518,832 | 11 → 11 |
+| Synthetic desktop | 469,497 → 467,516 | 713,564 → 713,564 | 12 → 6 |
+| Synthetic phone | 211,967 → 209,986 | 677,472 → 677,472 | 11 → 16 |
+
+Satellite totals remain **unknown**, not those lower bounds: canceled transfers
+lack `loadingFinished`. Phone provider has 896 bytes of partial chunk evidence,
+not a completed-transfer total. Final pending counts are zero. Request counts,
+fresh SDK matches and HTTP-cache response flags remain separate in the JSON.
+The real-provider satellite lower bound did **not** decrease overall; small
+identity/HTTP-byte differences and one sample cannot establish causal savings.
+
+All A→B→A phases had **no observed provider tile-network requests before or
+after**: the existing SDK persistent cache already removed those transfers.
+After reuse, switch-B makes 44 desktop / 18 phone satellite transform attempts
+and fresh SDK matches, with zero DEM attempts. Return-A makes zero satellite
+or DEM attempts. Previously each switch made 53/19 satellite plus one DEM
+attempt, satisfied by fresh SDK matches. The same deterministic synthetic
+journey shows 44/18 HTTP-cache-served satellite requests on B and none on A,
+versus 53/19 plus one DEM on *each* switch before. This is retained-resource
+reuse, not a claim that new visible terrain downloads nothing.
+
+Readiness and decode/render remain separate. Provider observations:
+
+| Viewport / phase | Strict usable imagery ms before → after | Page bitmap calls before → after | Render-method wall ms before → after |
+|---|---:|---:|---:|
+| Desktop cold B / A | 272 / 446 → 305 / 258 | 54 / 54 → 44 / 0 | 27 / 32 → 44 / 20 |
+| Desktop warm B / A | 662 / 442 → 281 / 252 | 54 / 54 → 44 / 0 | 30 / 32 → 29 / 17 |
+| Phone cold B / A | 479 / 246 → 301 / 255 | 20 / 20 → 18 / 0 | 21 / 21 → 21 / 12 |
+| Phone warm B / A | 256 / 243 → 284 / 240 | 20 / 20 → 18 / 0 | 21 / 18 → 19 / 9 |
+
+Across *all* provider action windows, desktop cold/warm TaskDuration was
+2451/2322 ms versus 1641/1359 before; phone 1970/1687 versus 1128/972.
+New render-method wall sums were 1161/1185 and 834/735 ms. Page bitmap async
+wall sums were 1437/1645 ms over 454/461 calls desktop, and 747/866 over
+179/180 calls phone. Thus fewer creations/decodes at route switching do **not**
+establish a whole-workload CPU or latency improvement. Single-run variability,
+pending HUD, instrumentation and all .3 worker/GPU/source-attribution/memory
+limitations still apply. No performance threshold or release promise is inferred.
+
+### Actual validation and remaining unrelated blockers
+
+```sh
+node --test tests/route-flyover.mjs tests/route-playback.mjs
+# 55 passed; includes pre-style binding, stale callbacks, finite non-resettable budget.
+node --test --test-name-pattern='built public renderer reuse' tests/rider-home.mjs
+# 1 passed: pre-style A-B-A, delayed success/failure, all four views, trusted
+# play/pause, source/listener/frame ownership, off/re-enable, real context loss,
+# fatal latch through failed selection, and exit. Off observed zero new tile requests.
+KOTR_CACHE_MEASURE=synthetic node --test --test-name-pattern='cache journey baseline synthetic' tests/rider-home.mjs
+KOTR_CACHE_MEASURE=provider node --test --test-name-pattern='cache journey baseline provider' tests/rider-home.mjs
+# Final source: 2 + 2 passed, no stalled checkpoint/retry.
+node --test --test-name-pattern='cache journey synthetic DEM|cache journey accounting|detail settlement observer' tests/rider-home.mjs
+# 3 passed.
+node --test --test-name-pattern='native Chrome packaged controls|native focus refresh|native same-preset|native Chrome real WebGL|native rendered road proof' tests/route-flyover-browser.mjs
+# 5 passed: legacy adapter, real input/focus, native renderer/proof and context failure.
+node --test --test-name-pattern='built public terrain → private → public|built Relive rejects stale import|built Relive library' tests/ride-relive-browser.mjs
+# 3 passed; private/import entry disposed before parsing, zero new provider tiles.
+node --test --test-name-pattern='built four viewpoints|built root live Chrome|built root refuses malformed|built unavailable UX: Brentha|built transactional scrub' tests/rider-home.mjs
+# Four-view desktop/phone, malformed/failed routes, Brentha and scrub: 6 passed.
+# Root live case: old remount assertion updated for reuse; desktop then passes,
+# phone still fails its pre-existing landscape-height requirement (below).
+node --test tests/offline-packs.mjs
+# 10 passed, 1 baseline failure (below); no expectation weakened.
+node --check prototypes/rider-first/app.mjs
+node --check js/route-terrain-view.mjs
+node --check tests/rider-home.mjs
+git diff --check
+```
+
+Two failures were independently reproduced against the supplied **pre-.4**
+app/test snapshots and HEAD terrain adapter using bounded Node module-load
+hooks in disposable served/build fixtures, without changing checkout bytes:
+
+- `tests/offline-packs.mjs:401`, `opt-in → truly disconnected…`: expected
+  cockpit seconds `0`, actual `100.8263195497712`, identical before/after.
+  Existing section/trial expectation conflicts with the retained steady UI.
+- `tests/rider-home.mjs:3613`, `built root live Chrome…`: phone landscape
+  height `343.671875` is below `812/2`, with identical bounding boxes
+  before/after. This is retained parked HUD/layout work, not waived or fixed.
+
+The first new lifecycle-probe run incorrectly counted nested SDK RAF calls as
+adapter-owned; immediate-caller attribution corrected the probe, then it passed.
+An initial unit regression caught duplicate initial camera painting; the
+duplicate call was removed, not the assertion. These are retained validation
+history, not hidden passes. Nonprogress recovery **0/2**.
+
+Parked .9 rendered-bob and .11 HUD/focus changes and their acceptance blockers
+remain unchanged/unaccepted. The unrelated comparison timeout was not pursued.
+No independent review or release acceptance is claimed here; changes remain
+uncommitted for fresh review. No discovered-bead writes or model-selection
+errors occurred.
+
 ## Current Chrome DevTools MCP evidence — parent, approximately 12:00 UTC
 
 **Provenance:** the native parent performed these operations through the actual

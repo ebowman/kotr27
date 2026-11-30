@@ -29,6 +29,8 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   let highlighted, routeDetail;
   let imageryReady;
   let selectedView, transition;
+  let bound=true, bindingGeneration=0, routeSource='route', sectionSource='selected-section';
+  const endpoints=[];
   const reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)');
   const orbit=()=>({center:map.getCenter().toArray(),zoom:map.getZoom(),pitch:map.getPitch(),bearing:map.getBearing()});
   const budget=createTerrainBudget();
@@ -63,7 +65,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       surface.addEventListener(name,fn,{capture:true,passive:false});
       inputCleanup.push(()=>surface.removeEventListener(name,fn,true));
     };
-    const owned=e=>presets && current.cameraMode==='follow' && !manual && !stopped && !e.defaultPrevented;
+    const owned=e=>bound && presets && current.cameraMode==='follow' && !manual && !stopped && !e.defaultPrevented;
     const consume=e=>{e.preventDefault();e.stopImmediatePropagation();};
     const distance=value=>{
       camera.setZoom(value);onCamera?.(camera.zoom);
@@ -111,11 +113,11 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       }
     });
   }
-  const presentation=createRoutePresentation(analysis);
+  let presentation=createRoutePresentation(analysis);
   function announce(name,message) {
     const key=name+message;
     if (status===key) return;
-    status=key;onStatus(name,message);
+    status=key;if(bound)onStatus?.(name,message);
   }
   function invalidate() {
     if (proof?.current) {
@@ -162,6 +164,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     timer=setTimeout(()=>{if(version===deadlineVersion)fail(reason);},ms);
   }
   function waiting() {
+    if (!bound) return;
     // Coverage is recoverable quality, not renderer availability. Never start
     // an outage deadline, hide the map, or take ownership of playback/input.
     outageAt ??= performance.now();
@@ -230,6 +233,10 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       maxTileCacheSize:limits.tileCache,fadeDuration:0,renderWorldCopies:false,
       antialias:false,refreshExpiredTiles:false,preserveDrawingBuffer:false,
       transformRequest(url,type) {
+        // A bounded route-load gap has no tile work of its own. Let source
+        // metadata initialization finish: substituting empty TileJSON while
+        // rebinding before style.load would permanently corrupt the source.
+        if(stopped || signal.aborted || !bound && type==='Tile')return {url:'data:application/json,{}'};
         if (!budget.consume(url,type)) {
           queueMicrotask(()=>fail('This view reached its bounded tile budget. Use 2D/profile, or explicitly enable again.'));
           return {url:'data:application/json,{}'};
@@ -264,7 +271,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     map.on('touchend',e=>{touching=e.originalEvent.touches.length>0;});
     map.on('touchcancel',()=>{touching=false;});
     const inspect=e=>{
-      if (stopped || !e.originalEvent || updating) return;
+      if (stopped || !bound || !e.originalEvent || updating) return;
       // Two-finger translation is part of a pinch, not deliberate inspection.
       if (e.type==='dragstart' && e.originalEvent.touches?.length>1) return;
       manual=true; transition=undefined;configureCameraInput(false);onManual();
@@ -282,7 +289,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       }
     });
     map.on('zoom',e=>{
-      if (stopped || updating || !nativeZoom && !zoomIntent(e)) return;
+      if (stopped || !bound || updating || !nativeZoom && !zoomIntent(e)) return;
       const zoom=map.getZoom();
       // SDK terrain anchoring can round an endpoint by a fraction of a pixel.
       camera.setZoom(
@@ -298,7 +305,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     });
     map.on('move',()=>{if (!stopped) invalidate();});
     map.on('moveend',()=>{
-      if (manual && !stopped) map.triggerRepaint();
+      if (manual && bound && !stopped) map.triggerRepaint();
     });
     // style.load means the renderer can be configured. Map's later `load`
     // also waits for visible tiles, which must not own an initialization timer.
@@ -314,20 +321,6 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
           tileSize:sat.tileSize,maxzoom:10});
         map.addLayer({id:'sat-cover',type:'raster',source:'sat-cover',
           paint:{'raster-fade-duration':0}},'satellite');
-        routeDetail=detailAt(current);
-        map.addSource('route',{type:'geojson',tolerance:0,data:{type:'Feature',
-          properties:{},geometry:{type:'LineString',coordinates:routeLine(analysis,routeDetail)}}});
-        map.addLayer({id:'route',type:'line',source:'route',
-          paint:{'line-color':'#ff932e','line-width':5}});
-        map.addSource('selected-section',{type:'geojson',tolerance:0,
-          data:{type:'FeatureCollection',features:[]}});
-        map.addLayer({id:'selected-section',type:'line',source:'selected-section',
-          paint:{'line-color':'#ffe097','line-width':7,'line-opacity':0.9}});
-        // 2.15 produces its terrain depth texture for circle/symbol layers.
-        // No visible geometry or extra source/request: this enables the SDK's
-        // own current-frame occlusion pass, read by frameEvidence on render.
-        map.addLayer({id:'terrain-depth-pass',type:'circle',source:'route',
-          paint:{'circle-opacity':0}});
         map.setTerrain({source:'rider-dem',exaggeration:1});
         map.once('render',()=>{
           if (!stopped) {
@@ -335,35 +328,26 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
             try {map.setMaxZoom(limits.maxZoom);} finally {updating=false;}
           }
         });
-        ghost=new gl.Marker({element:ghostBeacon,anchor:'center'}).setLngLat(cameraPose(analysis,current).center).addTo(map);
-        // Live rider paints last if the hollow ghost crosses its position.
-        rider=new gl.Marker({element:beacon,anchor:'center'}).setLngLat(cameraPose(analysis,current).center).addTo(map);
-        for(const [point,text,offset] of [[analysis.points[0],'S',[-12,-12]],[analysis.points.at(-1),'F',[12,12]]]) {
-          const mark=document.createElement('span');mark.className='route-endpoint';mark.textContent=text;
-          mark.title=text==='S' ? 'Source route start' : 'Source route finish';
-          new gl.Marker({element:mark,offset}).setLngLat([point.lon,point.lat]).addTo(map);
-        }
         imageryReady=tools.rasterCoverage(map);
         ready=true;
-        clearDeadline();
-        container.style.visibility='visible';
-        announce('available','Terrain detail loading · exploration available.');
+        if(bound)installRoute();
         map.on('render',()=>{
-          if (stopped || !ready || document.hidden) return;
+          if (stopped || !ready || !bound || document.hidden) return;
           try {
+            const generation=bindingGeneration;
             if(lastRatio!==devicePixelRatio) {safeResize();if(!stopped)map.triggerRepaint();return;}
             const now=performance.now();
             // Finish bounded camera damping after Pause without advancing the
             // shared route distance/time. Otherwise a mid-switchback pause can
             // freeze a lagging heading with the road outside a phone frustum.
             if (transition && !manual && !frame)
-              frame=requestAnimationFrame(()=>{frame=undefined;update(current);});
+              frame=requestAnimationFrame(()=>{if(generation!==bindingGeneration)return;frame=undefined;update(current);});
             container.dataset.renderSequence=String(++renderSequence);
             invalidate();
             if (now-lastProof<limits.frameMs) {
               proofTimer ??= setTimeout(()=>{
                 proofTimer=undefined;
-                if (!stopped && !document.hidden) map.triggerRepaint();
+                if (!stopped && bound && generation===bindingGeneration && !document.hidden) map.triggerRepaint();
               },limits.frameMs-(now-lastProof));
               return;
             }
@@ -371,7 +355,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
             lastProof=now;
             proof={...frameEvidence(map,current.position,beacon,container,imageryReady,manual?'manual':'follow'),
               current:false,at:now,sequence,renderSequence,proofSequence:++proofSequence,distanceM:current.distanceM,
-              geometrySha256:analysis.identity.geometrySha256};
+              geometrySha256:analysis.identity.geometrySha256,bindingGeneration};
             if(transition)proof={...proof,ok:false,transition:true};
             proof.view=presets?camera.view:current.cameraMode;
             proof.current=proof.ok;
@@ -383,7 +367,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
               waiting();
               proofTimer=setTimeout(()=>{
                 proofTimer=undefined;
-                if (!stopped && !document.hidden) map.triggerRepaint();
+                if (!stopped && bound && generation===bindingGeneration && !document.hidden) map.triggerRepaint();
               },limits.frameMs);
               return;
             }
@@ -392,11 +376,83 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
               'Satellite terrain · orange route, white-ring rider. Compass: north; route direction shown below.');
           } catch { fail('Rendered terrain could not be verified.'); }
         });
-        update(current,true);
       } catch { fail('Terrain setup unavailable.'); }
     });
   } catch { fail('WebGL or terrain setup unavailable.'); }
+  function installRoute() {
+    // Route-owned sources get a fresh identity. A worker response for removed
+    // geometry cannot populate the new route, even in a rapid A-B-A sequence.
+    // Imagery, DEM and coarse cover are never removed/recreated here.
+    routeDetail=detailAt(current);
+    map.addSource(routeSource,{type:'geojson',tolerance:0,data:{type:'Feature',
+      properties:{},geometry:{type:'LineString',coordinates:routeLine(analysis,routeDetail)}}});
+    map.addLayer({id:'route',type:'line',source:routeSource,
+      paint:{'line-color':'#ff932e','line-width':5}});
+    map.addSource(sectionSource,{type:'geojson',tolerance:0,data:{type:'FeatureCollection',features:[]}});
+    map.addLayer({id:'selected-section',type:'line',source:sectionSource,
+      paint:{'line-color':'#ffe097','line-width':7,'line-opacity':0.9}});
+    // Retain the SDK's current-frame terrain depth pass, not cached proof.
+    map.addLayer({id:'terrain-depth-pass',type:'circle',source:routeSource,paint:{'circle-opacity':0}});
+    ghost=new gl.Marker({element:ghostBeacon,anchor:'center'}).setLngLat(cameraPose(analysis,current).center).addTo(map);
+    rider=new gl.Marker({element:beacon,anchor:'center'}).setLngLat(cameraPose(analysis,current).center).addTo(map);
+    for (const [point,text,offset] of [[analysis.points[0],'S',[-12,-12]],[analysis.points.at(-1),'F',[12,12]]]) {
+      const mark=document.createElement('span');mark.className='route-endpoint';mark.textContent=text;
+      mark.title=text==='S' ? 'Source route start' : 'Source route finish';
+      endpoints.push(new gl.Marker({element:mark,offset}).setLngLat([point.lon,point.lat]).addTo(map));
+    }
+    clearDeadline();
+    update(current,true);
+    if(stopped)return;
+    container.style.visibility='visible';
+    announce('available','Terrain detail loading · exploration available.');
+  }
+  function clearRoute() {
+    if(stopped)return;
+    bound=false;bindingGeneration++;
+    cancelAnimationFrame(frame);frame=undefined;
+    clearTimeout(proofTimer);proofTimer=undefined;
+    invalidate();proof=undefined;
+    container.style.visibility='hidden';
+    cancelPinch();touching=false;pointing=false;nativeZoom=false;wheelUntil=0;
+    updating=true;
+    try {
+      map.stop();
+      rider?.remove();ghost?.remove();rider=ghost=undefined;
+      for(const marker of endpoints.splice(0))marker.remove();
+      if(ready) {
+        for(const id of ['terrain-depth-pass','selected-section','route'])if(map.getLayer(id))map.removeLayer(id);
+        for(const id of [routeSource,sectionSource])if(map.getSource(id))map.removeSource(id);
+      }
+    } catch {fail('Terrain route detachment unavailable.');}
+    finally {updating=false;}
+    for(const key of ['frame','pose','renderSequence','distance','camera','input','section','transition'])delete container.dataset[key];
+    // A route-load gap is bounded, not an offscreen cache-retention mode.
+    if(!stopped)deadline(limits.loadMs,'Selected route binding did not become ready.');
+  }
+  function bindRoute(next) {
+    if(stopped)return false; // In particular, never reset an exhausted budget.
+    clearRoute();
+    if(stopped)return false;
+    if(next.analysis?.status!=='supported' || !next.snapshot?.position ||
+        next.container && next.container!==container || next.presets!==undefined && next.presets!==presets ||
+        ['geometrySha256','revisionId','routeId'].some(key=>next.snapshot.identity?.[key]!==next.analysis.identity?.[key])) {
+      fail('Verified route binding unavailable.');return false;
+    }
+    analysis=next.analysis;current=next.snapshot;
+    camera=next.camera??createRideCamera();
+    onStatus=next.onStatus;onManual=next.onManual;onPresent=next.onPresent;onCamera=next.onCamera;
+    presentation=createRoutePresentation(analysis);
+    manual=false;transition=undefined;bearing=undefined;selectedView=undefined;
+    highlighted=undefined;refinements={};status=undefined;outageAt=undefined;
+    lastPaint=lastProof=-Infinity;sequence=renderSequence=proofSequence=0;
+    routeSource=`route-${bindingGeneration}`;sectionSource=`selected-section-${bindingGeneration}`;
+    bound=true;
+    try {if(ready)installRoute();}
+    catch {fail('Terrain route binding unavailable.');}
+    return !stopped;
+  }
   function update(s,force=false,options=refinements) {
+    if(!bound || ['geometrySha256','revisionId','routeId'].some(key=>s.identity?.[key]!==analysis.identity[key]))return;
     refinements=options;
     if (stopped || !ready || !s.position || document.hidden) return;
     cancelAnimationFrame(frame);frame=undefined;
@@ -408,7 +464,9 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     // that exact distance. Sparse owners must accept onPresent for their linked
     // profile too; never introduce a private lag behind an unaware consumer.
     paint(presentation.push(s,now,reset || !onPresent),now,force,reset);
+    const generation=bindingGeneration;
     function tick(now) {
+      if(generation!==bindingGeneration || !bound)return;
       frame=undefined;
       if (stopped || document.hidden) return;
       paint(presentation.sample(now),now);
@@ -436,7 +494,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       const detail=detailAt(s);
       if (detail!==routeDetail) {
         routeDetail=detail;
-        map.getSource('route').setData({type:'Feature',properties:{},
+        map.getSource(routeSource).setData({type:'Feature',properties:{},
           geometry:{type:'LineString',coordinates:routeLine(analysis,routeDetail)}});
       }
       ghostBeacon.hidden=!s.baseline?.position;
@@ -446,7 +504,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       }
       if (highlighted!==s.selectedChapterId) {
         highlighted=s.selectedChapterId;
-        map.getSource('selected-section').setData(highlighted ? {type:'Feature',properties:{},
+        map.getSource(sectionSource).setData(highlighted ? {type:'Feature',properties:{},
           geometry:{type:'LineString',coordinates:routeSection(analysis,highlighted)}} :
           {type:'FeatureCollection',features:[]});
         container.dataset.section=highlighted || '';
@@ -497,7 +555,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     finally { updating=false; }
   }
   function setZoom(value) {
-    if (stopped || !ready) return;
+    if (stopped || !ready || !bound) return;
     camera.setZoom(value);
     // Button/slider zoom is immediate: no competing native animation and no
     // second clock. Leave inspection ownership and the ride snapshot untouched.
@@ -507,5 +565,5 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     onCamera?.(camera.zoom);
     update(current);
   }
-  return {update,dispose,setZoom,resize};
+  return {update,dispose,setZoom,resize,clearRoute,bindRoute,get disposed(){return stopped;}};
 }

@@ -3299,7 +3299,8 @@ test('built root live Chrome: Grappa play, off-rider manual pan/zoom/return, rou
     assert.equal(await b.js(`observedTerrain.getPitch()`),20,
       'Return preserves the shared Birds-eye preset, not the retired 45-degree follow');
     await select(b,'player-route','rwgps-57873112');await ready(b);await terrainReady();
-    assert.equal(await b.js(`maps.length===2 && maps[0]._removed`),true);
+    assert.equal(await b.js(`maps.length===1 && !maps[0]._removed`),true,
+      'Compatible public route selection retains the sole renderer');
     await click(b,'profile-toggle');await click(b,'main-climb');await terrainReady();
     assert.notEqual((await state()).distance,10750);
     assert.equal(await b.js(`document.getElementById('terrain').dataset.section`),
@@ -3677,6 +3678,169 @@ test('cache journey accounting distinguishes attempts, freshness, incomplete tra
   assert.equal(canceled.unfinishedEncodedChunkBytesObserved,100);
   assert.equal(canceled.transferredBytesObserved,0,'Chunk bytes never impersonate a completed transfer');
   assert.equal(canceled.transferredBytesTotal,null);
+});
+
+test('built public renderer reuse: rapid A-B-A, stale loads, failure, off and lifetime ownership',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'kotr27-nvn4-lifecycle-'));
+  t.diagnostic(`Lifecycle evidence: ${dir}`);
+  const evidence={complete:false,checkpoints:[],limits:'Synthetic public-route DEM, real pinned SDK; not marker/HUD acceptance.'};
+  t.after(()=>writeFile(join(dir,'lifecycle.json'),JSON.stringify(evidence,null,2)));
+  const f=await fixture(t),tiles=await cacheTileServer(t),jobs=[],network=cacheNetwork();
+  const b=await f.chrome((e,cmd)=>{
+    network.onEvent(e);
+    if(e.method==='Fetch.requestPaused')jobs.push(cmd(
+      /\/mapbox-gl\.(js|css)$/.test(new URL(e.params.request.url).pathname)?'Fetch.continueRequest':'Fetch.failRequest',
+      {requestId:e.params.requestId,...(/\/mapbox-gl\.(js|css)$/.test(new URL(e.params.request.url).pathname)?{}:{errorReason:'BlockedByClient'})}));
+  });
+  await b.cmd('Page.enable');await b.cmd('Network.enable');
+  await b.cmd('Fetch.enable',{patterns:[{urlPattern:'*mapbox.com/*',requestStage:'Request'}]});
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  const lifecycleProbe=installCacheJourney.toString().replace('state.maps.push(row);',`state.maps.push(row);
+    // Delay only the adapter's initial style-ready notification. The SDK and
+    // actual HTTP sources continue normally; no proof/result is substituted.
+    if(state.maps.length===1) {
+      const once=m.once;
+      m.once=function(name,fn) {
+        return once.call(this,name,name==='style.load'?e=>setTimeout(()=>fn(e),1200):fn);
+      };
+    }`);
+  await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+    window.cacheJourneyTile=${cacheTile.toString()};
+    (${lifecycleProbe})(${JSON.stringify(tiles.origin)},${observeSettledDetail.toString()});
+    window.lifecycle={frames:new Map(),max:{},listeners:new Map()};
+    const request=window.requestAnimationFrame,cancel=window.cancelAnimationFrame;
+    window.requestAnimationFrame=function(fn) {
+      // Only the immediate scheduler owns this frame. SDK calls lower in an
+      // adapter's stack are SDK work, not extra application playback clocks.
+      const caller=new Error().stack.split('\\n')[2];
+      const owner=/\\/rider-home\\./.test(caller)?'player':
+        /\\/route-terrain-view\\./.test(caller)?'adapter':null;
+      const id=request.call(this,time=>{lifecycle.frames.delete(id);fn(time);});
+      if(owner) {
+        lifecycle.frames.set(id,owner);
+        lifecycle.max[owner]=Math.max(lifecycle.max[owner]||0,[...lifecycle.frames.values()].filter(v=>v===owner).length);
+      }
+      return id;
+    };
+    window.cancelAnimationFrame=function(id){lifecycle.frames.delete(id);return cancel.call(this,id);};
+    for(const name of ['addEventListener','removeEventListener']) {
+      const original=EventTarget.prototype[name];
+      EventTarget.prototype[name]=function(type,fn,...args) {
+        if((this===document && ['visibilitychange','mouseup'].includes(type)) || (this===window && type==='resize')) {
+          const key=(this===document?'document:':'window:')+type;
+          if(!lifecycle.listeners.has(key))lifecycle.listeners.set(key,new Set());
+          lifecycle.listeners.get(key)[name==='addEventListener'?'add':'delete'](fn);
+        }
+        return original.call(this,type,fn,...args);
+      };
+    }`});
+  await b.cmd('Page.navigate',{url:f.base});await ready(b);
+  const pointer=[...f.files.keys()].find(p=>/^assets\/route-pack\./.test(p));
+  const pack=JSON.parse(f.files.get(JSON.parse(f.files.get(pointer)).path));
+  const profile=id=>pack.catalog.routes.find(r=>r.id===id).revisions[0].profile.path;
+  const A='rwgps-57873183',B='rwgps-57874024';
+  const tap=async id=>{
+    const selector=await exposePlayerTarget(b,`#${id}`);
+    const p=await b.js(`(()=>{
+      const el=document.querySelector(${JSON.stringify(selector)}),r=el.getBoundingClientRect();
+      return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+    for(const type of ['mousePressed','mouseReleased'])
+      await b.cmd('Input.dispatchMouseEvent',{type,...p,button:'left',clickCount:1});
+  };
+  await select(b,'player-route',A);await ready(b);await tap('fly');
+  await until(()=>b.js('cacheJourney.maps.length===1'));
+  assert.equal(await b.js(`!!cacheJourneyMap.getLayer('route')`),false);
+  // Rebind twice before adapter style readiness, then prove only current A.
+  await select(b,'player-route',B);await ready(b);
+  await select(b,'player-route',A);await ready(b);await currentTerrain(b);
+  await b.js(`window.lifecycleMap=cacheJourneyMap;
+    window.lifecycleSources=['satellite','rider-dem','sat-cover'].map(id=>cacheJourneyMap.getSource(id));
+    window.lifecycleMapListeners=Object.fromEntries(Object.entries(cacheJourneyMap._listeners).map(([k,v])=>[k,v.length]));
+    window.lifecycleDOM=Object.fromEntries([...lifecycle.listeners].map(([k,v])=>[k,v.size]));`);
+  const checkpoint=async label=>{
+    const proof=await currentTerrain(b);
+    const row=await b.js(`({
+      sameMap:cacheJourneyMap===lifecycleMap,
+      sameSources:['satellite','rider-dem','sat-cover'].every((id,i)=>cacheJourneyMap.getSource(id)===lifecycleSources[i]),
+      maps:cacheJourney.maps.length,removals:cacheJourney.maps.filter(m=>m.removed).length,
+      listeners:JSON.stringify(Object.fromEntries(Object.entries(cacheJourneyMap._listeners).map(([k,v])=>[k,v.length])))===JSON.stringify(lifecycleMapListeners),
+      dom:JSON.stringify(Object.fromEntries([...lifecycle.listeners].map(([k,v])=>[k,v.size])))===JSON.stringify(lifecycleDOM),
+      route:document.getElementById('player-route').value,
+      terrain:Number(document.getElementById('terrain').dataset.distance),
+      profileRatio:Number(document.getElementById('profile-dot').getAttribute('cx'))/640,
+      seekRatio:Number(document.getElementById('seek').value)/1000,
+      cockpit:Number(document.getElementById('cockpit').dataset.distance),
+      endpoints:document.querySelectorAll('#terrain .route-endpoint').length,
+      riders:document.querySelectorAll('#terrain .route-rider').length,
+      maxFrames:lifecycle.max
+    })`);
+    evidence.checkpoints.push({label,...row,proof});
+    assert.ok(row.sameMap && row.sameSources && row.listeners && row.dom,JSON.stringify(row));
+    assert.equal(row.maps,1);assert.equal(row.removals,0);assert.equal(row.endpoints,2);assert.equal(row.riders,1);
+    assert.ok(Math.abs(row.terrain-row.cockpit)<.01);
+    assert.ok(Math.abs(row.profileRatio-row.seekRatio)<=.00051,'Profile dot and seek share the presented route position');
+    assert.ok((row.maxFrames.player??0)<=1 && (row.maxFrames.adapter??0)<=1);
+    return proof;
+  };
+  const first=await checkpoint('entry-A');
+  assert.ok(first.bindingGeneration>0);
+  // Delayed genuine HTTP success, then failure, fenced by selection generation.
+  for(const fails of [false,true]) {
+    const delayed='rwgps-57874121';
+    f.fault.path=profile(delayed);f.fault.delayMs=700;f.fault.bytes=fails?null:f.files.get(f.fault.path);
+    const start=f.requests.length;
+    await select(b,'player-route',delayed);
+    assert.equal(await b.js(`document.getElementById('terrain').dataset.frame??null`),null);
+    assert.equal(await b.js(`document.getElementById('terrain').style.visibility`),'hidden');
+    await until(()=>f.requests.slice(start).some(r=>r.path===f.fault.path));
+    await select(b,'player-route',A);await ready(b);await sleep(800);
+    assert.equal((await checkpoint(fails?'stale-failure-A':'stale-success-A')).geometrySha256,first.geometrySha256);
+  }
+  f.fault.path=null;
+  await select(b,'player-route',B);await ready(b);
+  const second=await checkpoint('bound-B');assert.notEqual(second.geometrySha256,first.geometrySha256);
+  await select(b,'player-route',A);await ready(b);await checkpoint('bound-A');
+  for(const view of ['aerial','chase','side','cinematic']) {
+    await tap(`view-${view}`);await checkpoint(view);
+  }
+  await tap('view-aerial');await tap('play');await sleep(600);await tap('play');
+  await checkpoint('one-clock-after-play');
+  const shot=await b.cmd('Page.captureScreenshot',{format:'png'});
+  await writeFile(join(dir,'reused-A.png'),Buffer.from(shot.data,'base64'));
+  await tap('offline');await until(()=>b.js('cacheJourney.maps[0].removed===true'));
+  const count=network.rows.length;
+  await sleep(600);
+  assert.equal(network.rows.length,count,'Off starts no new provider tile requests');
+  assert.equal(await b.js(`document.querySelectorAll('#terrain canvas').length`),0);
+  assert.equal(await b.js('lifecycle.frames.size'),0);
+  await tap('offline');await currentTerrain(b);
+  assert.equal(await b.js('cacheJourney.maps.length'),2,'Explicit re-enable owns a fresh lifetime');
+  // A genuinely failed selection hard-disposes; no old-route fallback.
+  f.fault.path=profile('rwgps-57874121');f.fault.bytes=null;f.fault.delayMs=0;
+  await select(b,'player-route','rwgps-57874121');
+  await until(()=>b.js(`document.getElementById('route-title').textContent==='Route unavailable'`));
+  assert.equal(await b.js('cacheJourney.maps.filter(m=>m.removed).length'),2);
+  assert.equal(await b.js(`document.querySelectorAll('#terrain canvas').length`),0);
+  await select(b,'player-route',A);await ready(b);await currentTerrain(b);
+  assert.equal(await b.js('cacheJourney.maps.length'),3);
+  await b.js(`{
+    const canvas=cacheJourneyMap.getCanvas(),gl=canvas.getContext('webgl2')||canvas.getContext('webgl');
+    gl.getExtension('WEBGL_lose_context').loseContext();
+  }`);
+  await until(()=>b.js('cacheJourney.maps[2].removed===true'));
+  await select(b,'player-route',B);await ready(b);
+  assert.equal(await b.js('cacheJourney.maps.length'),3,'Fatal lifetime is not reset by a compatible switch');
+  await select(b,'player-route','rwgps-57874121');
+  await until(()=>b.js(`document.getElementById('route-title').textContent==='Route unavailable'`));
+  await select(b,'player-route',A);await ready(b);
+  assert.equal(await b.js('cacheJourney.maps.length'),3,'A failed selection cannot launder a fatal lifetime');
+  assert.equal(await b.js(`document.querySelectorAll('#terrain canvas').length`),0);
+  await tap('offline');await tap('offline');await currentTerrain(b);
+  assert.equal(await b.js('cacheJourney.maps.length'),4);
+  await tap('back');await sleep(250);
+  assert.equal(await b.js('lifecycle.frames.size'),0);
+  await Promise.all(jobs);assert.deepEqual(b.exceptions,[]);
+  evidence.complete=true;
 });
 
 for(const mode of ['synthetic','provider'])for(const [width,height] of [[1440,900],[375,812]]) {
