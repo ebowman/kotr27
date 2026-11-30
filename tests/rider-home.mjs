@@ -2245,6 +2245,185 @@ test('built playback continuity: trusted rate changes and foreground stalls reta
   }
 });
 
+const unavailableState=b=>b.js(`({
+  kind:document.getElementById('ride-notice').dataset.state,
+  notice:document.getElementById('ride-notice').textContent,
+  details:document.getElementById('rider-errors').textContent,
+  advice:document.getElementById('rider-assumptions').textContent,
+  terrain:document.getElementById('terrain-status').textContent,
+  disabled:document.getElementById('play').disabled,
+  cursor:getComputedStyle(document.getElementById('play')).cursor,
+  distance:Number(document.getElementById('cockpit').dataset.distance),
+  seconds:document.getElementById('cockpit').dataset.seconds
+})`);
+const riderInput=(b,id,value)=>b.js(`document.getElementById('${id}').value=${JSON.stringify(value)};
+  document.getElementById('${id}').dispatchEvent(new Event('input'))`);
+
+test('built unavailable UX: Brentha data limitation, native disabled Play, profile and supported-route recovery',async t=>{
+  const f=await fixture(t),b=await f.chrome();
+  await b.cmd('Page.enable');
+  for (const [width,height] of [[1440,900],[375,812]]) {
+    await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+    await b.cmd('Page.navigate',{url:f.base+'?terrain=off'});await ready(b);await click(b,'fly');
+    const targets=()=>b.js(`[...document.querySelectorAll('.camera-distance button')]
+      .filter(e=>e.id!=='return-rider').map(e=>e.getBoundingClientRect().toJSON())`);
+    const before=await targets();
+    await select(b,'player-route','rwgps-57874050');await ready(b);
+    const state=await unavailableState(b);
+    assert.equal(state.kind,'route-data');
+    assert.match(state.notice,/route elevation-data limitation/);
+    assert.match(state.notice,/\+68\.4% at 25\.5–25\.75 km/);
+    assert.match(state.notice,/-50\.0% to \+50\.0%/);
+    assert.match(state.notice,/input discrepancy, not a verified road gradient/);
+    assert.doesNotMatch(state.notice,/RangeError|Correct.*input|Approximate terrain/);
+    assert.doesNotMatch(state.advice,/Correct inputs/);
+    assert.match(state.details,/"code":"model-domain".*"field":"window grade"/);
+    assert.match(state.details,/"value":0\.683929/);
+    assert.equal(state.disabled,true);assert.equal(state.cursor,'default');
+    assert.equal(state.seconds,'');
+    assert.equal(await b.js(`document.getElementById('play').getAttribute('aria-describedby')`),'ride-notice');
+    assert.equal(await b.js(`document.getElementById('ride-notice').getAttribute('role')`),'status');
+    assert.deepEqual(await targets(),before,'Real unavailable notice must not move camera controls');
+    await click(b,'play');await sleep(200);
+    assert.equal((await unavailableState(b)).distance,state.distance,'Disabled playback cannot fabricate movement');
+    assert.equal(await b.js(`document.getElementById('player-profile').getAttribute('aria-disabled')`),'false');
+    await b.js(`document.getElementById('player-profile').focus()`);
+    await b.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowRight',code:'ArrowRight'});
+    await b.cmd('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowRight',code:'ArrowRight'});
+    assert.equal((await unavailableState(b)).distance,250);
+    await seek(b,500);
+    const sought=await unavailableState(b);
+    assert.ok(sought.distance>26000);assert.equal(sought.seconds,'');
+    assert.equal(sought.notice,state.notice,'Seeking retains the accessible unavailable explanation');
+    for(const size of ['100%','200%']) {
+      await b.js(`document.documentElement.style.fontSize=${JSON.stringify(size)}`);
+      await click(b,'tools-toggle');
+      assert.equal(await b.js(`document.getElementById('player').scrollWidth<=innerWidth`),true);
+      assert.equal(await b.js(`document.documentElement.scrollWidth`),width);
+      const layout=await b.js(`({
+        notice:document.querySelector('.player-status').getBoundingClientRect().toJSON(),
+        bottom:document.querySelector('.player-bottom').getBoundingClientRect().toJSON()
+      })`);
+      assert.ok(layout.bottom.top>=layout.notice.bottom,'Notice and player controls do not overlap');
+      await click(b,'tools-close');
+      await b.js(`document.getElementById('play').scrollIntoView({block:'center'})`);
+      assert.ok(await b.js(`(()=>{const r=document.getElementById('play').getBoundingClientRect();
+        return r.top>=0 && r.bottom<=innerHeight && r.left>=0 && r.right<=innerWidth;})()`));
+    }
+    await b.js(`document.documentElement.style.fontSize='100%'`);
+    await riderInput(b,'rider-mass','85');
+    assert.equal((await unavailableState(b)).kind,'route-data','Valid rider edits cannot repair route elevation data');
+    if(width===1440) {
+      await click(b,'offline');await currentTerrain(b);
+      const mapped=await unavailableState(b);
+      assert.match(mapped.terrain,/Approximate terrain/);
+      assert.equal(mapped.notice,state.notice,'Real approximate terrain status is separate from the model limitation');
+      assert.equal(mapped.disabled,true);
+      await click(b,'offline');
+    }
+    await select(b,'player-route','rwgps-57873112');await ready(b);
+    const recovered=await unavailableState(b);
+    assert.equal(recovered.kind,'ready');assert.equal(recovered.disabled,false);
+    assert.equal(recovered.cursor,'pointer');assert.equal(recovered.details,'');
+    await click(b,'play');
+    await until(async()=>(await unavailableState(b)).distance>recovered.distance);
+    await click(b,'play');
+  }
+  assert.deepEqual(b.exceptions,[]);
+});
+
+test('built unavailable UX: invalid rider input, loading-to-ready and correction recovery',async t=>{
+  const f=await fixture(t),b=await f.chrome();
+  await b.cmd('Page.enable');
+  await b.cmd('Page.navigate',{url:f.base+'?terrain=off'});await ready(b);await click(b,'fly');
+  const pointer=[...f.files.keys()].find(p=>/^assets\/route-pack\./.test(p));
+  const pack=JSON.parse(f.files.get(JSON.parse(f.files.get(pointer)).path));
+  f.fault.path=pack.catalog.routes.find(r=>r.id==='rwgps-57874121').revisions[0].profile.path;
+  f.fault.bytes=f.files.get(f.fault.path);f.fault.delayMs=1000;
+  await select(b,'player-route','rwgps-57874121');
+  await until(async()=>(await unavailableState(b)).kind==='loading');
+  const loading=await unavailableState(b);
+  assert.match(loading.notice,/Loading selected route/);assert.equal(loading.disabled,true);
+  assert.doesNotMatch(loading.advice,/Correct inputs/);
+  assert.equal(await b.js(`document.getElementById('seek').disabled`),true);
+  assert.equal(await b.js(`getComputedStyle(document.getElementById('camera')).cursor`),'default');
+  await ready(b);
+  assert.equal((await unavailableState(b)).kind,'ready');
+  assert.equal((await unavailableState(b)).disabled,false);
+  await click(b,'tools-toggle');
+  for(const [id,bad,good] of [['rider-mass','bad','85'],['rider-ftp','900','250'],
+    ['rider-bike','-20','12'],['rider-bike','12x','12']]) {
+    await riderInput(b,id,bad);
+    const invalid=await unavailableState(b);
+    assert.equal(invalid.kind,'rider-input');assert.equal(invalid.disabled,true);
+    assert.equal(invalid.cursor,'default');assert.match(invalid.notice,/invalid rider input.*Setup/);
+    assert.match(invalid.advice,/Correct inputs/);
+    assert.equal(await b.js(`document.getElementById('${id}').getAttribute('aria-invalid')`),'true');
+    await seek(b,200);assert.ok((await unavailableState(b)).distance>0);
+    await riderInput(b,id,good);
+    assert.equal((await unavailableState(b)).kind,'ready');
+    assert.equal((await unavailableState(b)).disabled,false);
+    assert.equal(await b.js(`document.getElementById('${id}').getAttribute('aria-invalid')`),'false');
+  }
+  await click(b,'tools-close');
+  const corrected=await unavailableState(b);
+  await click(b,'play');await until(async()=>(await unavailableState(b)).distance>corrected.distance);
+  await click(b,'play');
+  assert.deepEqual(b.exceptions,[]);
+});
+
+test('built unavailable UX: structured negative/missing grade details, unknown model and renderer failure stay distinct',async t=>{
+  const f=await fixture(t),b=await f.chrome();
+  // Explicit failure seams in this isolated served artifact only. The real
+  // Brentha/positive-grade and recovery journeys above use unmodified modules.
+  const app=[...f.files.keys()].find(p=>/^js\/rider-home\./.test(p));
+  f.files.set(app,Buffer.from(f.files.get(app).toString()+`
+    window.testUnavailable=model=>{pause();scheduler=undefined;simulation=model;renderCockpit();};`));
+  const terrain=[...f.files.keys()].find(p=>/^js\/route-terrain-view\./.test(p));
+  f.files.set(terrain,Buffer.from(`export function mountRouteTerrain(){throw Error('Renderer fixture failure');}`));
+  const simulation=[...f.files.keys()].find(p=>/^js\/ride-simulation\./.test(p));
+  const start='export function createRideSimulation(options) {',body=f.files.get(simulation).toString();
+  assert.ok(body.includes(start));
+  f.files.set(simulation,Buffer.from(body.replace(start,start+
+    `if(globalThis.testModelThrow) throw Error('Unexpected solver fixture');`)));
+  await b.cmd('Page.enable');
+  await b.cmd('Page.navigate',{url:f.base});await ready(b);await click(b,'fly');
+  await until(async()=>(await unavailableState(b)).terrain.includes('Renderer fixture failure'));
+  const renderer=await unavailableState(b);
+  assert.match(renderer.terrain,/Terrain unavailable · 2D route preview/);
+  assert.equal(renderer.kind,'ready');assert.equal(renderer.disabled,false);
+  await click(b,'play');await until(async()=>(await unavailableState(b)).distance>0);await click(b,'play');
+  await b.js(`globalThis.testModelThrow=true`);
+  await riderInput(b,'rider-mass','80');
+  const thrown=await unavailableState(b);
+  assert.equal(thrown.kind,'unknown');assert.equal(thrown.disabled,true);
+  assert.match(thrown.details,/Error: Unexpected solver fixture/);
+  await b.js(`globalThis.testModelThrow=false`);
+  await riderInput(b,'rider-mass','85');
+  assert.equal((await unavailableState(b)).kind,'ready');
+  const issue={code:'model-domain',field:'window grade',unit:'rise/run',value:-.57795718,
+    startM:26000,endM:26250,minimum:-.5,maximum:.5,message:'window grade must be a finite number in [-0.5, 0.5]'};
+  await b.js(`testUnavailable({status:'unavailable',issues:[${JSON.stringify(issue)}]})`);
+  const negative=await unavailableState(b);
+  assert.match(negative.notice,/-57\.8% at 26–26\.25 km/);
+  assert.match(negative.notice,/not a verified road gradient/);
+  assert.match(negative.details,/"value":-0\.57795718/);
+  await b.js(`testUnavailable({status:'unavailable',issues:[{code:'model-domain',field:'window grade'}]})`);
+  const missing=await unavailableState(b);
+  assert.match(missing.notice,/route elevation-data limitation/);
+  assert.doesNotMatch(missing.notice,/NaN|undefined| km|%/);
+  for (const model of [{status:'unavailable',issues:[{code:'future-issue',message:'Unknown diagnostic sentinel'}]},
+    {status:'unavailable'}]) {
+    await b.js(`testUnavailable(${JSON.stringify(model)})`);
+    const unknown=await unavailableState(b);
+    assert.equal(unknown.kind,'unknown');assert.equal(unknown.disabled,true);assert.equal(unknown.cursor,'default');
+    assert.match(unknown.notice,/unexpected model problem.*technical details/);
+    assert.match(unknown.details,/Unknown diagnostic sentinel|No diagnostic details were supplied/);
+    assert.doesNotMatch(unknown.advice,/Correct inputs/);
+  }
+  assert.deepEqual(b.exceptions,[]);
+});
+
 test('built cockpit: actual Grappa effort/gear/coast, trial lifecycle, unavailable inputs and seven geometries',async t=>{
   const f=await fixture(t),b=await f.chrome();
   await b.cmd('Page.enable');

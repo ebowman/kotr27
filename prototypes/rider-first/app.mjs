@@ -39,6 +39,8 @@ for (const el of [document.querySelector('.player-header'),document.querySelecto
 let pack, selected, analysis, inPlayer = false, playing = false, distance = 0;
 let generation = 0, routeController, terrainController, terrainHandle, frame, projection;
 let simulation, scheduler, notice = '';
+let routeLoading = false;
+$('play').setAttribute('aria-describedby','ride-notice');
 let scrub, scrubSnapshot;
 let comparison, comparisonSample, comparisonHistory, presentedSeconds, comparisonNotice = '';
 let selectedChapterId, highlightedChapterId, insights, lastHUD = -Infinity;
@@ -171,6 +173,45 @@ const duration = seconds => {
 };
 const km = m => `${(m/1000).toFixed(1)} km`;
 const grade = n => `${n>0?'+':''}${n.toFixed(1)}%`;
+const errorDetail = error => error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+function riderIssueField(issue) {
+  if (['mass','ftp','bike'].includes(issue.field)) return issue.field;
+  // The shared numeric validator reports bike bounds without a field. Match
+  // that specific validation result, not arbitrary model-domain failures.
+  if (issue.code === 'model-domain' &&
+      issue.message === 'bikeKitKg must be a finite number in [3, 60]') return 'bike';
+}
+function modelUnavailable(model) {
+  if (routeLoading) return {kind:'loading',summary:'Loading selected route and ride model…',
+    advice:'Estimates will be checked when loading finishes.',details:''};
+  const issues = Array.isArray(model?.issues) ? model.issues : [];
+  const details = issues.length ? JSON.stringify(issues) :
+    model?.unavailableReasons?.join(' ') || 'No diagnostic details were supplied.';
+  const window = issues.find(issue=>issue.code === 'model-domain' && issue.field === 'window grade');
+  if (window) {
+    const percent = window.unit === 'rise/run' && Number.isFinite(window.value) ? grade(window.value*100) : '';
+    const interval = Number.isFinite(window.startM) && Number.isFinite(window.endM) &&
+      window.startM >= 0 && window.endM > window.startM ?
+      `${Number((window.startM/1000).toFixed(3))}–${Number((window.endM/1000).toFixed(3))} km` : '';
+    const bounds = window.unit === 'rise/run' && Number.isFinite(window.minimum) && Number.isFinite(window.maximum) ?
+      ` (${grade(window.minimum*100)} to ${grade(window.maximum*100)})` : '';
+    return {kind:'route-data',summary:`Ride estimates unavailable: route elevation-data limitation. Processed grade${
+      percent ? ' '+percent : ''}${interval ? ' at '+interval : ''} is outside the model’s supported range${bounds}. `+
+      'This is an input discrepancy, not a verified road gradient. Profile & seek still work.',
+    advice:'Rider values cannot resolve this route elevation-data limitation.',details};
+  }
+  if (issues.length && issues.every(issue=>riderIssueField(issue) || issue.code === 'invalid-rider'))
+    return {kind:'rider-input',summary:'Ride estimates unavailable: invalid rider input. Correct the highlighted values in Setup.',
+      advice:'Correct inputs to restore estimates; geometry is unchanged.',details};
+  if (issues.some(issue=>['unsupported-analysis','invalid-analysis'].includes(issue.code)))
+    return {kind:'route-data',summary:'Ride estimates unavailable: the route geometry or elevation data is not supported.',
+      advice:'Choose another route. Changing rider values will not repair route data.',details};
+  if (issues.some(issue=>issue.code === 'route-load'))
+    return {kind:'route-load',summary:'Selected route unavailable. Choose another route or return to Routes.',
+      advice:'Reload to try loading this route again.',details};
+  return {kind:'unknown',summary:'Ride estimates unavailable: an unexpected model problem prevents playback. See Setup for technical details.',
+    advice:'Try another route or reload. No riding estimates have been substituted.',details};
+}
 function renderSections() {
   $('section-list').replaceChildren();
   text('section-count',`(${analysis.chapters.length})`);
@@ -278,6 +319,7 @@ function selectSection(id) {
 function renderCockpit() {
   $('player').classList.toggle('reliving',mode === 'relive');
   if (mode === 'relive') {
+    delete $('ride-notice').dataset.state;
     delete $('cockpit').dataset.work; // No modeled work may leak into actual replay.
     const available = !!relive.clock;
     $('player-profile').setAttribute('aria-disabled',String(!available));
@@ -304,6 +346,8 @@ function renderCockpit() {
   $('cockpit').setAttribute('aria-label','Modeled riding cockpit');
   for (const key of ['sample','age','exact']) delete $('cockpit').dataset[key];
   const available = simulation?.status === 'available';
+  const unavailable = available ? null : modelUnavailable(simulation);
+  $('ride-notice').dataset.state = unavailable?.kind || 'ready';
   const s = available ? scrubSnapshot || simulation.snapshot() : null;
   const interactive = available && !scrub && mode === 'experiment' && s.motion !== 'finished';
   $('seek').disabled = !analysis;$('restart').disabled = !analysis;
@@ -325,12 +369,13 @@ function renderCockpit() {
   text('ride-cadence', s ? `${Math.round(s.cadenceRpm)} rpm` : '— rpm');
   text('ride-elapsed', s ? `${duration(s.simulationSeconds)}` : 'Estimates unavailable');
   text('ride-remaining', scrub ? 'Preview · time & work unchanged until release' : s ? (s.remainingSeconds === null ? 'ETA unknown · live choices' :
-    `${duration(s.remainingSeconds)} remaining`) : 'Profile & seek still available');
+    `${duration(s.remainingSeconds)} remaining`) : analysis ? 'Profile & seek still available' :
+    routeLoading ? 'Loading route…' : 'Route unavailable');
   text('model-provenance', s ? `${mode === 'experiment' ? 'Experiment' : 'Explore · Steady'} · ${
     s.provenance.telemetry === 'example-model' ? 'Example model' : 'Personal inputs · model'}` : 'Model unavailable');
-  text('rider-errors', available ? '' : simulation?.unavailableReasons?.join(' ') || '');
+  text('rider-errors', unavailable ? `${unavailable.summary}${unavailable.details ? ' Technical details: '+unavailable.details : ''}` : '');
   text('rider-assumptions', s ? `Rider ${s.assumptions.riderKg} kg · FTP ${s.assumptions.ftpW} W · bike + kit ${s.assumptions.bikeKitKg} kg. ${
-    s.assumptions.defaultedInputs.length ? 'Example fields: '+s.assumptions.defaultedInputs.map(k=>({riderKg:'rider mass',ftpW:'FTP',bikeKitKg:'bike + kit'}[k])).join(', ')+'.' : 'All three inputs supplied.'}` : 'Correct inputs to restore estimates; geometry is unchanged.');
+    s.assumptions.defaultedInputs.length ? 'Example fields: '+s.assumptions.defaultedInputs.map(k=>({riderKg:'rider mass',ftpW:'FTP',bikeKitKg:'bike + kit'}[k])).join(', ')+'.' : 'All three inputs supplied.'}` : unavailable.advice);
   text('drivetrain-assumptions', `Example drivetrain: ${exampleDrivetrain.frontTeeth.join('/')} rings, ${
     exampleDrivetrain.rearTeeth.join('/')} cassette, ${exampleDrivetrain.circumferenceM} m wheel. Gears change cadence, not speed. Grade is processed from the route, not a live measurement.`);
   text('physics-assumptions', s ? `Assumed still air, CdA ${s.assumptions.dragAreaM2} m², rolling coefficient ${
@@ -340,9 +385,8 @@ function renderCockpit() {
   for (const button of document.querySelectorAll('[data-effort]'))
     pressed(button,!!s && s.effortFraction === Number(button.dataset.effort));
   pressed($('coast'),!!s?.coast);
-  text('ride-notice', scrub ? (mode === 'experiment' ? 'Preview · release for new segment; Esc cancels' :
+  text('ride-notice', !available ? unavailable.summary : scrub ? (mode === 'experiment' ? 'Preview · release for new segment; Esc cancels' :
     'Preview · release for steady arrival; Esc cancels') :
-    !available ? (simulation?.unavailableReasons?.join(' ') || 'Loading model…') :
     s.motion === 'finished' ? 'Finished · restart or seek' :
     s.motion === 'stalled' ? 'Coasting · stopped; choose effort' :
     notice || (playing ? 'Playing' : 'Paused'));
@@ -428,9 +472,13 @@ function buildModel(originM = distance) {
     const bike = $('rider-bike').value.trim();
     // Keep an invalid numeric value invalid; never drop it into example defaults.
     const bikeKitKg = /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(bike) ? Number(bike) : NaN;
-    simulation = createRideSimulation({analysis,mode,originM,rider:{
-      ...rider.rider,...(bike === '' ? {} : {bikeKitKg}),
-    }});
+    try {
+      simulation = createRideSimulation({analysis,mode,originM,rider:{
+        ...rider.rider,...(bike === '' ? {} : {bikeKitKg}),
+      }});
+    } catch (error) {
+      simulation = {status:'unavailable',issues:[{code:'unexpected-model',message:errorDetail(error)}]};
+    }
   }
   if (simulation.status === 'available') {
     scheduler = createSimulationScheduler(simulation,{rate:Number($('playback-rate').value)});
@@ -440,7 +488,7 @@ function buildModel(originM = distance) {
     $(id).setAttribute('aria-invalid',String(rider.issues?.some(issue=>issue.field === field) || false));
     $(id).setAttribute('aria-describedby','rider-errors');
   }
-  $('rider-bike').setAttribute('aria-invalid',String(simulation.issues?.some(issue=>issue.message.includes('bikeKitKg')) || false));
+  $('rider-bike').setAttribute('aria-invalid',String(simulation.issues?.some(issue=>riderIssueField(issue) === 'bike') || false));
   $('rider-bike').setAttribute('aria-describedby','rider-errors');
   renderCockpit();
 }
@@ -605,9 +653,9 @@ async function terrain() {
     });
     if (controller.signal.aborted) handle?.dispose();
     else {terrainHandle = handle;updatePosition(true);}
-  } catch {
+  } catch (error) {
     if (controller.signal.aborted || terrainController !== controller) return;
-    status('Terrain unavailable · 2D route preview');
+    status(`Terrain unavailable · 2D route preview. Details: ${errorDetail(error)}`);
     stopTerrain();
   }
 }
@@ -629,6 +677,7 @@ async function choose(id) {
   routeController?.abort();
   const controller = new AbortController();routeController = controller;
   analysis = null;projection = undefined;selected = id;distance = 0;
+  routeLoading = true;
   $('camera').disabled = true;
   selectedChapterId = undefined;highlightedChapterId = undefined;insights = undefined;
   camera = 'follow';$('camera').value = camera;
@@ -653,6 +702,7 @@ async function choose(id) {
     if (next.status !== 'supported') throw Error('Route analysis unavailable');
     cache.set(id,next);
     selected = id;analysis = next;distance = 0;
+    routeLoading = false;
     notice = '';buildModel(0);
     const groupIndex = groups.findIndex(g=>g.routes.includes(id)), group = groups[groupIndex];
     $('landing-route').value = groupIndex;
@@ -682,9 +732,11 @@ async function choose(id) {
     $('load-status').textContent = '';
     $('fly').disabled = false;$('landing-route').disabled = false;
     if (inPlayer) void terrain();
-  } catch {
+  } catch (error) {
     if (request !== generation) return;
-    simulation = {status:'unavailable',unavailableReasons:['Selected route unavailable. Choose another route or return to Routes.']};
+    routeLoading = false;
+    analysis = null;
+    simulation = {status:'unavailable',issues:[{code:'route-load',message:errorDetail(error)}]};
     renderCockpit();
     $('load-status').textContent = 'Route unavailable. Reload to try this public preview again.';
     $('terrain-status').textContent = 'Selected route unavailable · return to Routes';
@@ -1016,6 +1068,7 @@ function configureRate(recorded) {
 function beginPrivate() {
   // Dispose the public provider BEFORE the importer may parse/derive anything.
   pause();stopTerrain();generation++;routeController?.abort();
+  routeLoading=false;
   privateView=true;$('offline').checked=true;$('offline').disabled=true;
   cameraControls(false);
   credit.firstChild.textContent='Private local recording / course · first-party 2D ';
