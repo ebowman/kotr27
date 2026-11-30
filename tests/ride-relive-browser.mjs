@@ -421,7 +421,7 @@ test('built public terrain → private → public: provider disposed before pars
   await f.click('tools-toggle');await f.click('relive-public');
   await until(()=>f.js(`document.getElementById('player-route').value==='rwgps-57873019' && !document.getElementById('fly').disabled`));
   assert.equal(await f.js('window.providerMaps'),maps,'Return is 2D until explicit public terrain choice');
-  assert.equal(await f.js(`document.getElementById('ride-mode').value`),'experiment');
+  assert.equal(await f.js(`document.getElementById('ride-mode').value`),'explore');
   assert.equal(await f.js(`document.getElementById('relive-source').textContent`),'');
   const requests=f.network.slice(boundary),wire=JSON.stringify(requests);
   const external=requests.filter(r=>/^https?:/.test(r.url)&&!r.url.startsWith(f.base));
@@ -513,7 +513,7 @@ test('built Relive rejects stale import success/failure after public route chang
     await sleep(100);
     assert.equal(await f.js(`document.getElementById('local-status').textContent`),'');
     assert.equal(await f.js(`document.getElementById('relive-source').textContent`),'');
-    assert.equal(await f.js(`document.getElementById('ride-mode').value`),'experiment');
+    assert.equal(await f.js(`document.getElementById('ride-mode').value`),'explore');
     assert.equal(await f.js(`document.querySelectorAll('[data-private]').length`),0);
   }
   assert.deepEqual(f.exceptions,[]);

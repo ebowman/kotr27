@@ -3,7 +3,7 @@ import { positionAt } from '../../js/route-analysis.mjs';
 import { verifyAsset } from '../../js/route-catalog.mjs';
 import { validatePackPointer, validateRoutePack } from '../../js/route-pack-contract.mjs';
 import { createRideSimulation, createSimulationScheduler, rideRiderFromInput, exampleDrivetrain } from '../../js/ride-simulation.mjs';
-import { rideInsights, sectionName } from '../../js/ride-insights.mjs';
+import { rideInsights, sectionName, routeProgress } from '../../js/ride-insights.mjs';
 import { routeSection, createRideCamera, rideViews, flyoverLimits } from '../../js/route-flyover.mjs';
 import { createRideComparison } from '../../js/ride-comparison.mjs';
 import { installRideRelive } from '../../js/ride-relive.mjs';
@@ -44,7 +44,7 @@ $('play').setAttribute('aria-describedby','ride-notice');
 let scrub, scrubSnapshot;
 let comparison, comparisonSample, comparisonHistory, presentedSeconds, comparisonNotice = '';
 let selectedChapterId, highlightedChapterId, insights, lastHUD = -Infinity;
-let mode = 'experiment';
+let mode = 'explore';
 let privateView = false;
 const profileHelp = $('profile-help').textContent;
 let terrainReady = false;
@@ -315,6 +315,12 @@ function selectSection(id) {
   const chapter = analysis?.chapters.find(c=>c.id === id);
   if (chapter) seekTo(chapter.startM,id);
 }
+// Read-only projection for the upcoming HUD; no new clock or persisted state.
+export function currentRouteProgress() {
+  return routeProgress(analysis,distance,{mode,estimate:simulation?.routeTime,
+    trial:simulation?.status === 'available' ? simulation.snapshot() : null,
+    recorded:mode === 'relive' ? relive.actual() : null});
+}
 function renderCockpit() {
   $('player').classList.toggle('reliving',mode === 'relive');
   if (mode === 'relive') {
@@ -348,6 +354,7 @@ function renderCockpit() {
   const unavailable = available ? null : modelUnavailable(simulation);
   $('ride-notice').dataset.state = unavailable?.kind || 'ready';
   const s = available ? scrubSnapshot || simulation.snapshot() : null;
+  const progress = currentRouteProgress();
   const interactive = available && !scrub && mode === 'experiment' && s.motion !== 'finished';
   $('seek').disabled = !analysis;$('restart').disabled = !analysis;
   $('play').disabled = !available || (s.motion === 'finished' && s.trialOriginM === analysis.distanceM);
@@ -366,9 +373,14 @@ function renderCockpit() {
   text('ride-grade', s ? `${(s.grade*100).toFixed(1)}%` : '—');
   text('ride-gear', s ? `${s.gear.frontTeeth}×${s.gear.rearTeeth}` : '—');
   text('ride-cadence', s ? `${Math.round(s.cadenceRpm)} rpm` : '— rpm');
-  text('ride-elapsed', s ? `${duration(s.simulationSeconds)}` : 'Estimates unavailable');
-  text('ride-remaining', scrub ? 'Preview · time & work unchanged until release' : s ? (s.remainingSeconds === null ? 'ETA unknown · live choices' :
-    `${duration(s.remainingSeconds)} remaining`) : analysis ? 'Profile & seek still available' :
+  text('ride-elapsed', mode === 'explore' && progress.time.status === 'available' ?
+    `${duration(progress.time.elapsedSeconds)} estimated from start` :
+    mode === 'experiment' && s ? `${duration(s.simulationSeconds)} trial` : 'Estimates unavailable');
+  text('ride-remaining', mode === 'explore' && progress.time.status === 'available' ?
+    `${duration(progress.time.remainingSeconds)} estimated remaining` :
+    scrub && mode === 'experiment' ? 'Preview · time & work unchanged until release' :
+    mode === 'experiment' && s ? (s.remainingSeconds === null ? 'ETA unknown · live choices' :
+    `${duration(s.remainingSeconds)} remaining · trial`) : analysis ? 'Profile & seek still available' :
     routeLoading ? 'Loading route…' : 'Route unavailable');
   text('model-provenance', s ? `${mode === 'experiment' ? 'Experiment' : 'Explore · Steady'} · ${
     s.provenance.telemetry === 'example-model' ? 'Example model' : 'Personal inputs · model'}` : 'Model unavailable');
@@ -512,7 +524,8 @@ function updatePosition(force = false) {
   if (force || !playing || performance.now()-lastHUD >= 100) {
     renderInsights();renderCockpit();lastHUD = performance.now();
     $('player-profile').setAttribute('aria-valuenow',String(Math.round(distance/analysis.distanceM*1000)));
-    const label = `${km(distance)} · ${sectionName(analysis,insights.current)}${scrub ? ' · preview, release for new segment' : ''}`;
+    const label = `${km(distance)} · ${sectionName(analysis,insights.current)}${scrub ?
+      mode === 'experiment' ? ' · preview, release for new segment' : ' · preview, release for steady arrival' : ''}`;
     $('player-profile').setAttribute('aria-valuetext',label);
     $('seek').setAttribute('aria-valuetext',label);
   }
@@ -665,7 +678,7 @@ async function choose(id) {
   rideCamera.reset();
   relive.library.cancelPending();relive.clear();
   if (privateView) {
-    privateView = false;mode = 'experiment';$('ride-mode').value = mode;
+    privateView = false;mode = 'explore';$('ride-mode').value = mode;
     configureRate(false);
   }
   $('player-route').querySelector('[data-private]')?.remove();

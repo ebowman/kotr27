@@ -1577,6 +1577,7 @@ test(`built four viewpoints ${width}: native presets, moving zoom, transition re
       gl.Map=new Proxy(gl.Map,{construct(T,args){return window.observedTerrain=new T(...args);}});
     }});`});
   await b.cmd('Page.navigate',{url:f.base});await ready(b);
+  await select(b,'ride-mode','experiment'); // Includes an optional pinned live baseline.
   const pointer=async id=>{
     const clicks=await b.js('trustedClickCount');
     if(id.startsWith('#'))await b.js(`document.querySelector(${JSON.stringify(id)}).scrollIntoView({block:'center'})`);
@@ -1732,6 +1733,7 @@ test(`built compact cockpit ${width}: native paused controls, road/profile, disc
   await b.cmd('Page.enable');
   await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
   await b.cmd('Page.navigate',{url:f.base});await ready(b);
+  await select(b,'ride-mode','experiment'); // This test exercises optional live choices.
   const pointer=async(selector,{scroll=false,fraction=.5}={})=>{
     if(scroll)await b.js(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center'})`);
     const p=await b.js(`(()=>{
@@ -1860,6 +1862,11 @@ test('built baseline: first Grappa what-if loop in 2D and terrain, coherent cloc
       if (m.method==='Network.requestWillBeSent' && /^https?:/.test(m.params.request.url) &&
           !m.params.request.url.startsWith(f.base)) outside.push(m.params.request.url);
     });
+    const evaluate=b.js;
+    b.js=async expression=>{
+      try {return await evaluate(expression);}
+      catch(error) {t.diagnostic(`Failed browser expression: ${expression}`);throw error;}
+    };
     await b.cmd('Page.enable');await b.cmd('Network.enable');
     await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
     await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
@@ -1873,6 +1880,7 @@ test('built baseline: first Grappa what-if loop in 2D and terrain, coherent cloc
         gl.Map=new Proxy(gl.Map,{construct(T,args){return window.observedTerrain=new T(...args);}});
       }});`});
     await b.cmd('Page.navigate',{url:f.base+(terrain?'':'?terrain=off')});await ready(b);
+    await select(b,'ride-mode','experiment'); // What-if baseline owns a trial clock.
     const pointer=async(selector,scroll=true)=>{
       if (scroll) await b.js(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center'})`);
       const p=await b.js(`(()=>{
@@ -2101,6 +2109,7 @@ test('built sections: actual profile pointer/keyboard, shared paused trials, sev
   for (const [width,height] of [[1440,900],[375,812]]) {
     await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
     await b.cmd('Page.navigate',{url:f.base+'?terrain=off'});await ready(b);
+    await select(b,'ride-mode','experiment'); // Preserve reset-on-seek assertions.
     await pointer('#fly');await pointer('#profile-details-toggle');await pointer('#main-climb');
     let s=await state();
     assert.equal(s.distance,10750);assert.equal(s.seconds,0);assert.equal(s.history,0);
@@ -2523,6 +2532,101 @@ test('built unavailable UX: structured negative/missing grade details, unknown m
   assert.deepEqual(b.exceptions,[]);
 });
 
+test('built route progress: steady default, six pairs, reverse seek, preview, movie rate and explicit trial transitions',async t=>{
+  const f=await fixture(t),b=await f.chrome();
+  const app=[...f.files.keys()].find(p=>/^js\/rider-home\./.test(p));
+  await b.cmd('Page.enable');
+  for(const [width,height] of [[1440,900],[375,812]]) {
+    await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+    await b.cmd('Page.navigate',{url:f.base+'?terrain=off'});await ready(b);
+    const loaded=await b.cmd('Runtime.evaluate',{awaitPromise:true,expression:
+      `import(${JSON.stringify(f.base+app)}).then(m=>window.readRouteProgress=m.currentRouteProgress)`});
+    assert.ok(!loaded.exceptionDetails);
+    const state=()=>b.js('readRouteProgress()');
+    assert.equal(await b.js(`document.getElementById('ride-mode').value`),'explore');
+    await click(b,'fly');
+    const start=await state();
+    assert.equal(start.mode,'explore');
+    assert.deepEqual([start.distance.coveredKm,start.ascent.completedM,start.time.elapsedSeconds],[0,0,0]);
+    assert.equal(start.clock.kind,'steady-route');
+    assert.equal(await b.js(`document.getElementById('coast').disabled`),true);
+    const assumptions=start.time.assumptions;
+    for(const fraction of [200,800,300,1000,0,200]) {
+      await seek(b,fraction);
+      const p=await state();
+      assert.ok(Math.abs(p.distance.coveredKm/p.distance.totalKm-fraction/1000)<1e-10);
+      assert.ok(Math.abs(p.distance.coveredKm+p.distance.remainingKm-p.distance.totalKm)<1e-8);
+      assert.ok(Math.abs(p.ascent.completedM+p.ascent.remainingM-p.ascent.totalM)<1e-8);
+      assert.ok(Math.abs(p.time.elapsedSeconds+p.time.remainingSeconds-p.time.totalSeconds)<1e-8);
+      assert.equal(p.time.elapsedSeconds,p.clock.elapsedSeconds);
+      assert.deepEqual(p.time.assumptions,assumptions);
+      assert.match(await b.js(`document.getElementById('ride-elapsed').textContent`),/estimated from start/);
+      if(fraction===1000)
+        assert.deepEqual([p.distance.remainingKm,p.ascent.remainingM,p.time.remainingSeconds],[0,0,0]);
+    }
+    const paused=await state();
+    for(const rate of ['1','4','16','60']) {
+      await select(b,'playback-rate',rate);
+      assert.deepEqual(await state(),paused,'Movie rate never rescales the route estimate');
+    }
+    // Preview changes route-arrival projection, not the owned running clock.
+    await b.js(`document.getElementById('seek').value=500;
+      document.getElementById('seek').dispatchEvent(new Event('input'))`);
+    const preview=await state();
+    assert.ok(preview.time.elapsedSeconds>paused.time.elapsedSeconds);
+    assert.equal(preview.clock.elapsedSeconds,paused.clock.elapsedSeconds);
+    assert.match(await b.js(`document.getElementById('ride-remaining').textContent`),/estimated remaining/);
+    await b.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});
+    await b.cmd('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape'});
+    assert.deepEqual(await state(),paused);
+    await select(b,'playback-rate','16');
+    await click(b,'play');
+    await until(async()=>(await state()).distance.coveredKm>paused.distance.coveredKm);
+    await click(b,'play');
+    assert.deepEqual((await state()).time.assumptions,assumptions);
+    await select(b,'ride-mode','experiment');
+    const trial=await state();
+    assert.equal(trial.clock.kind,'trial');assert.equal(trial.clock.elapsedSeconds,0);
+    assert.equal(trial.time.elapsedSeconds,null);assert.equal(trial.time.remainingSeconds,null);
+    assert.equal(await b.js(`document.getElementById('coast').disabled`),false);
+    assert.match(await b.js(`document.getElementById('ride-elapsed').textContent`),/trial/);
+    await b.js(`document.getElementById('seek').value=1000;
+      document.getElementById('seek').dispatchEvent(new Event('input'))`);
+    const trialPreview=await state();
+    assert.equal(trialPreview.distance.remainingKm,0);
+    assert.deepEqual(trialPreview.clock,trial.clock,'Previewing the finish does not finish the trial clock');
+    assert.equal(trialPreview.time.remainingSeconds,null);
+    await b.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});
+    await b.cmd('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape'});
+    assert.deepEqual(await state(),trial);
+    await click(b,'play');await until(async()=>(await state()).clock.elapsedSeconds>0);
+    await click(b,'play');await seek(b,400);
+    assert.equal((await state()).clock.elapsedSeconds,0);
+    assert.equal((await state()).clock.remainingSeconds,null);
+    await select(b,'ride-mode','explore');
+    assert.ok((await state()).time.elapsedSeconds>0);
+    for(const [id] of routes) {
+      await select(b,'player-route',id);await ready(b);await seek(b,500);
+      const p=await state(),bad=id==='rwgps-57874050';
+      assert.equal(p.identity.routeId,id);
+      assert.equal(p.distance.status,'available');
+      assert.equal(p.ascent.status,bad?'uncertain':'available');
+      assert.equal(p.time.status,bad?'unavailable':'available');
+      assert.equal(await b.js(`document.getElementById('seek').disabled`),false);
+      if(bad) assert.equal(p.time.elapsedSeconds,null);
+    }
+    await b.js(`document.getElementById('rider-mass').value='bad';
+      document.getElementById('rider-mass').dispatchEvent(new Event('input'))`);
+    await seek(b,200);
+    const invalid=await state();
+    assert.equal(invalid.time.elapsedSeconds,null);assert.equal(invalid.distance.status,'available');
+    assert.equal(invalid.ascent.status,'available');assert.equal(invalid.clock.status,'unavailable');
+    await click(b,'rider-reset');
+    assert.equal((await state()).time.status,'available');
+  }
+  assert.deepEqual(b.exceptions,[]);
+});
+
 test('built cockpit: actual Grappa effort/gear/coast, trial lifecycle, unavailable inputs and seven geometries',async t=>{
   const f=await fixture(t),b=await f.chrome();
   await b.cmd('Page.enable');
@@ -2542,6 +2646,7 @@ test('built cockpit: actual Grappa effort/gear/coast, trial lifecycle, unavailab
   for (const [width,height] of [[1440,900],[375,812]]) {
     await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
     await b.cmd('Page.navigate',{url:f.base+'?terrain=off&layout=long-name'});await ready(b);
+    await select(b,'ride-mode','experiment'); // Live-control/trial acceptance, not steady preview.
     await click(b,'fly');
     assert.equal((await state()).play,'Play route preview');
     assert.equal(await b.js(`document.getElementById('playback-rate').value`),'16');
@@ -2863,6 +2968,7 @@ test(`built transactional scrub ${width}: trusted continuous capture, cancel, ac
   const touch=width===375;
   if(touch)await b.cmd('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
   await b.cmd('Page.navigate',{url:f.base});await ready(b);
+  await select(b,'ride-mode','experiment'); // Transactional trial accounting remains explicit.
   const rect=async(selector,scroll=false)=>{
     if(scroll)await b.js(`document.querySelector('${selector}').scrollIntoView({block:'center'})`);
     return b.js(`document.querySelector('${selector}').getBoundingClientRect().toJSON()`);

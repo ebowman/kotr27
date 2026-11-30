@@ -10,6 +10,7 @@ import {createRouteClock} from '../js/ride-clock.mjs';
 import {createRideSimulation, createSimulationScheduler, rideSimulationModel,
   rideRiderFromInput, exampleDrivetrain} from '../js/ride-simulation.mjs';
 import {readRoutePack} from '../tools/route-pack.mjs';
+import {routeProgress} from '../js/ride-insights.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const near = (a, b, epsilon = 1e-7) => assert.ok(Math.abs(a - b) <= epsilon, `${a} vs ${b}`);
@@ -25,6 +26,35 @@ const make = options => available(createRideSimulation({analysis: slope(), ...op
 const run = (model, seconds = 86400) => {model.play(); return model.advance(seconds);};
 const physical = s => [s.distanceM, s.simulationSeconds, s.pedalWorkKJ, s.speedMps, s.cadenceRpm];
 const compare = (a, b, eps = 1e-7) => physical(a).forEach((v, i) => near(v, physical(b)[i], eps));
+
+test('steady route projection reuses immutable estimate through reverse seeks, preview, stops and movie rates',()=>{
+  const analysis=slope(),sim=make({analysis,mode:'explore',
+    stops:[{chapterId:analysis.chapters[0].id,seconds:60}]}),
+    scheduler=createSimulationScheduler(sim),estimate=sim.routeTime,
+    before=JSON.stringify({estimate,identity:sim.modelIdentity});
+  assert.equal(Object.isFrozen(estimate),true);
+  sim.play();sim.advance(30);
+  const stopped=routeProgress(analysis,0,{estimate,trial:sim.snapshot()});
+  assert.equal(stopped.time.elapsedSeconds,0,'Spatial arrival is before the start stop');
+  assert.equal(stopped.clock.elapsedSeconds,30,'Existing running clock counts the actual stop');
+  scheduler.pause();
+  for(const m of [1000,125,analysis.distanceM,0,1800]) {
+    sim.seek(m);
+    const s=sim.snapshot(),p=routeProgress(analysis,m,{estimate,trial:s});
+    assert.equal(p.clock.originM,0,'Steady clock remains route-start-relative after seeking');
+    near(p.time.elapsedSeconds,s.simulationSeconds);
+    near(p.time.remainingSeconds,s.remainingSeconds);
+    for(const rate of [1,4,16,60]) {
+      scheduler.setRate(rate);
+      assert.deepEqual(routeProgress(analysis,m,{estimate,trial:sim.snapshot()}),p);
+    }
+    const preview=routeProgress(analysis,500,{estimate,trial:sim.preview(500)});
+    near(preview.time.elapsedSeconds,routeTimeAtDistance(estimate,500).elapsedSeconds);
+    assert.deepEqual(sim.snapshot(),s,'Spatial preview does not write into the running clock');
+    assert.strictEqual(sim.routeTime,estimate);
+  }
+  assert.equal(JSON.stringify({estimate,identity:sim.modelIdentity}),before);
+});
 
 test('spatial preview uses shared local physics without changing trial, clock, work, controls or pending commands',()=>{
   const analysis=analyzeRoute({...binding,points:points().map((p,i)=>

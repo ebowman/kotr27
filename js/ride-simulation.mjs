@@ -204,6 +204,8 @@ export function createRideSimulation(options) {
   }
   const api = {
     status: 'available', modelVersion: rideSimulationModel, modelIdentity,
+    // Immutable shared estimate for route-progress consumers. No second solver.
+    routeTime: base,
     snapshot: () => snapshot(),
     // Spatial estimates only: use the very same window solver and applied
     // controls, retaining all trial accounting/history and queued commands.
