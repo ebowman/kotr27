@@ -205,6 +205,236 @@ Only these paths changed in this corrective pass:
 branch `epic/kotr27-800` and the empty index were reverified unchanged.
 No Beads writes, staging, commit, closure or discovered task.
 
+## Finite retention decision — kotr27-nvn.5 (2026-11-30)
+
+**Retain `maxTileCacheSize: 32` per source. No production optimization is
+claimed.** Compared the explicit finite set **16, 32, 64** after .4 renderer
+reuse, using the documented Mapbox constructor option only. Six synthetic and
+six provider matrices passed, each with the same 26 strict rendered checkpoints.
+No new per-device setting, persistent store, prefetch, source-resolution change,
+camera/proof relaxation, or request-budget increase was made.
+
+16 increases repeat bitmap work and cannot retain the demonstrated phone
+working set. 64 reduces page bitmap calls, including desktop repeated seeks,
+but increases observed texture creation and retained texture references. It
+does not establish an overall transfer or latency improvement. **Specific
+increase blocker/decision:** the available observations do not justify trading
+the current bound for more texture allocation/retention: no supported total
+GPU/process-memory or physical-phone headroom measurement accompanies that
+tradeoff, and total texture creation actually increases at 64. Keep the current
+smallest tested policy that retains the demonstrated phone working set (32),
+rather than claim a universally fitting cache or manufacture improvement.
+This is the bead's explicit retain-bound outcome, not a claim that desktop
+repeat churn is solved or a new hardware qualification requirement.
+
+### Fixed controls and provenance
+
+The workload is still **`nvn3-v1`**, including forward/reverse/replay seeks,
+four views, public A→B→A, exit/reentry, reload, and the identical warm sequence.
+Each matrix has its own isolated profile/origin; warm cache is never disabled.
+No workload retries or extra routes were added. Execution order was synthetic
+32/16/64, then provider 16/32/64, desktop then phone for each cap. Browser
+matrices did not overlap. A unit suite ran alongside the first 32 synthetic
+and first 16 provider measurement; one sample/order/host activity limits all
+timing comparisons. Chrome 158.0.8127.88, Node 26.10.0, DPR 1,
+1440×900 and 375×812 remain unchanged. **Viewport emulation is not physical
+mobile/GPU qualification.**
+
+All six synthetic fixture hash sets match the accepted .3 surface-v2 bytes
+(11 desktop / 9 phone DEM tiles), including the spatial public-route-derived
+DEM, not the rejected flat-100m fixture. SDK JS SHA256 remains
+`302ee91531bc123693caa52eb74f71a2fb9ff61311f54d59ec3c04325dc5b2f7`.
+All 18 non-SDK provider attempts in each synthetic matrix were blocked
+successfully at Request stage. No private routes or bulk provider requests.
+Reports retain hashed identities, not tokens, query strings or coordinates.
+
+Synthetic built graph equals .4:
+`bea88d3ba4ee48685273de02b536d7733db235851fe9d25d5516b69303591845`.
+Provider graph is
+`8b9819569d66ac7ac456ffc88d509e1177c897a723135ed68e0509933c5051ad`:
+only the two explanatory production comments were added between synthetic and
+provider measurement, not executable behavior. Candidate selection is a
+test-only constructor override; every report includes its cap, source hashes,
+built graph and SDK hashes. Synthetic test source SHA256 was
+`57ac9e31f53852c89514e82474e18fb988e57e99d66b6d87992f79184c1b081d`;
+provider source was
+`50e4da4995228245f77c1c1bebde357801f5ce484098a74efcb8bb7680b463a1`
+(added separate regression, same matrix/instrumentation).
+Later strengthening of that regression's HTTP-cache-signal assertion does not
+change the measured matrix. These artifacts **include PARKED/unaccepted .11
+HUD and unresolved .9 marker work**, as did the .3 baseline. They are not release,
+HUD or marker acceptance. .3/.4 evidence and their uncertainty remain intact.
+
+### Churn, transfers and verified readiness
+
+Totals below cover the entire cold+warm workload. “Bitmaps” means observed
+page `createImageBitmap` calls, not worker decode or pure decode CPU. Texture
+creates are observed WebGL API calls across all page contexts/lifetimes,
+not peak live GPU memory. Ready ms is the sum of action-to-strict-usable-imagery
+wall times over 26 checkpoints, including unchanged transitions and fixture
+generation on cold misses; it is not average interaction latency.
+
+| Scene | Width | Cap | Bitmaps | Texture creates | Satellite completed-byte lower bound | Satellite unfinished | DEM completed bytes | Ready ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Synthetic | 1440 | 16 | 1055 | 1656 | 469497 | 4 | 713564 | 21381 |
+| Synthetic | 1440 | **32** | 920 | 1612 | 465535 | 7 | 713564 | 18040 |
+| Synthetic | 1440 | 64 | 824 | 1677 | 469497 | 6 | 713564 | 18902 |
+| Synthetic | 375 | 16 | 412 | 831 | 211967 | 13 | 677472 | 17396 |
+| Synthetic | 375 | **32** | 351 | 851 | 211967 | 16 | 677472 | 18038 |
+| Synthetic | 375 | 64 | 324 | 901 | 211967 | 13 | 677472 | 16822 |
+| Provider | 1440 | 16 | 1052 | 1665 | 4018697 | 30 | 2059902 | 17422 |
+| Provider | 1440 | **32** | 891 | 1618 | 3912710 | 28 | 2059902 | 21290 |
+| Provider | 1440 | 64 | 790 | 1687 | 3964627 | 31 | 2059895 | 16749 |
+| Provider | 375 | 16 | 424 | 814 | 1852453 | 10 | 1518828 | 14345 |
+| Provider | 375 | **32** | 357 | 847 | 1872035 | 9 | 1518826 | 22435 |
+| Provider | 375 | 64 | 328 | 909 | 1849733 | 9 | 1518834 | 14378 |
+
+Satellite **total bytes remain unknown** because canceled/unfinished requests
+lack `loadingFinished`. Final pending counts were zero; missing totals are
+not converted to zero. Provider .4 completed satellite lower bounds were
+3982000/1851187 desktop/phone; the new 32 samples are 3912710/1872035 with
+unchanged runtime policy. Variation alone cannot establish savings.
+
+Provider A→B→A still had **zero observed tile-network requests** at all three
+caps: existing Mapbox persistent caching already saved those transfers.
+Return-A had zero bitmap calls at every cap. At 32, B required 44 desktop /
+18 phone bitmap calls in both temperatures; at 64 it required 41/42 desktop
+and 8/8 phone. Lower decode-call churn is real observed work avoidance, **not
+new download savings**. In synthetic desktop cold/warm replay-start +
+replay-forward the bitmap counts were 39/40 at 16, 7/8 at 32, and 0/0 at 64;
+phone was 20/20 at 16 and 0/0 at both 32 and 64.
+
+Supplementary action-window costs, each cell **16 / 32 / 64**, rounded ms:
+
+| Scene / width | TaskDuration | Render-method wall | Bitmap async wall | Max checkpoint JS heap MiB |
+|---|---|---|---|---|
+| Synthetic / 1440 | 4031 / 3177 / 2869 | 2070 / 1673 / 1444 | 1981 / 1292 / 1414 | 38.4 / 46.8 / 36.0 |
+| Synthetic / 375 | 2395 / 2659 / 2096 | 1032 / 1157 / 894 | 396 / 480 / 330 | 43.1 / 34.5 / 36.9 |
+| Provider / 1440 | 2792 / 2830 / 2753 | 1366 / 1420 / 1379 | 1970 / 1626 / 1478 | 39.6 / 40.1 / 42.1 |
+| Provider / 375 | 2044 / 2138 / 1994 | 876 / 890 / 863 | 839 / 686 / 638 | 37.3 / 28.1 / 38.4 |
+
+These are not additive CPU categories. Async bitmap wall can overlap; renderer
+wall excludes asynchronous GPU/compositor/worker work. TaskDuration includes
+parked HUD and instrumentation. JS heap is GC-sensitive, not total memory.
+There is no statistical latency/CPU guarantee from these single runs.
+
+### Bounded resources, not a memory guarantee
+
+The supported `maxTileCacheSize` option is a per-source **inactive tile maximum**,
+not a requested minimum or a bound on active tiles. SDK viewport sizing can
+choose less (e.g. observed DEM cache maximum 20 despite requested 32). Read-only
+pinned-SDK observations include active and cached satellite/DEM resources,
+the separate `sat-cover` source, route sources and terrain proxy source.
+No private cache writes, forced evictions, proxy configuration or texture
+patches were used to tune behavior.
+
+Provider checkpoint maxima, each cell **16 / 32 / 64**:
+
+| Resource | Desktop | Phone viewport |
+|---|---|---|
+| Satellite active tiles | 101 / 105 / 111 | 36 / 39 / 42 |
+| Satellite cached tiles | 16 / 32 / 64 | 16 / 32 / 64 |
+| Satellite active+cached texture references | 115 / 134 / 169 | 52 / 70 / 93 |
+| DEM active tiles | 7 / 7 / 7 | 5 / 5 / 5 |
+| DEM cached tiles | 10 / 10 / 10 | 8 / 8 / 8 |
+| DEM active+cached textures | 11 / 11 / 11 | 8 / 8 / 8 |
+| DEM active+cached decoded buffers | 11 / 11 / 11 | 9 / 9 / 9 |
+| Cover active+cached textures | 4 / 4 / 4 | 3 / 3 / 3 |
+| Terrain proxy active tiles/textures | 18 / 18 / 18 | 10 / 10 / 10 |
+
+Maxima are separately sampled, **not simultaneous totals**. Proxy cached count
+was zero. Synthetic maxima corroborate the increased satellite retention:
+115/133/166 desktop and 53/69/92 phone texture references. All observed source
+cache counts respected their requested finite maxima. Active resources exceed
+32 even with cap 32; a “32 tiles total” or “32 × tile bytes total” claim would
+be false. Texture dimensions, buffers, framebuffers, pool retention, driver
+overhead and context memory are not comprehensively observable here.
+
+The transparent texture-call probe uses weak object tracking. Its JSON
+`live`/`peak` fields are **create-minus-explicit-delete API balances** only:
+context destruction can release resources without individual delete calls.
+They remain positive after `map.remove()` and must not be interpreted as a
+leak, peak native allocation, or total memory. Cleanup is independently tested
+by renderer removal, no canvas/listeners/application frames/timers, no new tile
+requests and fatal-state fencing. Total GPU/process bytes remain `null`.
+
+The existing 16000 unique / 60000 total native-detail lifetime request budgets,
+initial 240 request guard, 256px satellite and 512px DEM, satellite native
+TileJSON ceiling, DEM maxzoom 14, proxy native detail, four camera modes,
+elevation/clearance/depth proof and disposal/privacy gates are unchanged.
+
+### Focused regressions and actual validation
+
+New native cacheable-fixture regression uses **production 32 without an
+override**. After 0→200→100 it repeats 0→200 with no new transform attempts,
+page bitmap calls, CDP tile requests or server requests. Normal view changes
+then evict previously visited tiles; 26 observed refetches complete with HTTP
+cache signals and zero completed transfer bytes, while strict production
+imagery/elevation proof passes. It neither pokes SDK caches nor redefines
+readiness. Explicit off removes the canvas and starts no further tile work.
+
+Unit coverage now explicitly injects a resize allocation exception and checks
+fallback, single disposal, empty listeners/timers/frames and no resurrection,
+alongside initialization/auth/context/budget failures. Native lifecycle and
+legacy browser coverage also exercise genuine WebGL context loss.
+
+```sh
+for cap in 16 32 64; do
+  KOTR_CACHE_CAP=$cap KOTR_CACHE_MEASURE=synthetic node --test \
+    --test-name-pattern='cache journey baseline synthetic' tests/rider-home.mjs
+  KOTR_CACHE_CAP=$cap KOTR_CACHE_MEASURE=provider node --test \
+    --test-name-pattern='cache journey baseline provider' tests/rider-home.mjs
+done
+# Reproduction recipe; actual execution order stated above. 12/12 passed.
+node --test tests/route-flyover.mjs tests/route-playback.mjs
+# 55 passed.
+node --test --test-name-pattern='bounded tile retention|built public renderer reuse|cache journey synthetic DEM|cache journey accounting|detail settlement observer' tests/rider-home.mjs
+# 5 passed.
+node --test --test-name-pattern='native Chrome packaged controls|native focus refresh|native same-preset|native Chrome real WebGL|native rendered road proof' tests/route-flyover-browser.mjs
+# 5 passed.
+node --test --test-name-pattern='built public terrain → private → public|built Relive rejects stale import|built Relive library' tests/ride-relive-browser.mjs
+# 3 passed.
+node --test --test-name-pattern='built four viewpoints|built root live Chrome' tests/rider-home.mjs
+# 2 four-view cases passed; root live case failed at known phone-height baseline.
+node --test tests/offline-packs.mjs
+# 10 passed; known elapsed-time baseline case failed.
+node --check js/route-flyover.mjs
+node --check js/route-terrain-view.mjs
+node --check tests/rider-home.mjs
+git diff --check
+```
+
+Fresh failures match the independently established .4 baselines exactly:
+phone spatial height **343.671875 < 406**, and offline elapsed
+**100.8263195497712 instead of 0**. Downstream assertions in those failed cases
+remain unexecuted, not waived. Neither failure was chased or fixed here.
+Parked .9 marker occlusion and .11 comparison-timeout blockers remain unresolved.
+No new selection error or discovered bead. Nonprogress recovery **0/2**.
+
+### Raw evidence locations
+
+All paths below are under
+`/var/folders/ms/8skj9_fx6zs08v2ydsjcjjhc0000gp/T/`; each matrix directory
+contains `baseline.json` with raw sanitized source/network events, complete
+cost/checkpoint observations and hashes:
+
+| Mode / cap | Desktop directory | Phone directory |
+|---|---|---|
+| Synthetic / 16 | `kotr27-nvn3-synthetic-1440-F2saIO` | `kotr27-nvn3-synthetic-375-ekj0sD` |
+| Synthetic / 32 | `kotr27-nvn3-synthetic-1440-7bh7H7` | `kotr27-nvn3-synthetic-375-tLyWxK` |
+| Synthetic / 64 | `kotr27-nvn3-synthetic-1440-fXemVU` | `kotr27-nvn3-synthetic-375-S5AdQk` |
+| Provider / 16 | `kotr27-nvn3-provider-1440-QC7xzS` | `kotr27-nvn3-provider-375-twgAaA` |
+| Provider / 32 | `kotr27-nvn3-provider-1440-jIgj7I` | `kotr27-nvn3-provider-375-BSevih` |
+| Provider / 64 | `kotr27-nvn3-provider-1440-EAu8iu` | `kotr27-nvn3-provider-375-6Qqoy4` |
+
+First focused retention evidence: `kotr27-nvn5-retention-sQDY43/retention.json`.
+Final strengthened HTTP-cache-signal regression: **1 passed**,
+`kotr27-nvn5-retention-glSGNu/retention.json` (26 successful cached refetches).
+Native lifecycle: `kotr27-nvn4-lifecycle-pckNbe/lifecycle.json` and `reused-A.png`.
+Prior accepted comparison roots remain `/tmp/kotr27-nvn3-final-4ao5x70o/` and
+`/tmp/kotr27-nvn4-final-_kl66teo/`. This .5 section is an isolated addition;
+pre-existing shared documentation and parked test hunks remain intact.
+
 ## Cache measurement baseline — kotr27-nvn.3, 2026-11-30
 
 **Measurement awaiting fresh independent review, not an accepted release or a

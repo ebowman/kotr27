@@ -230,6 +230,8 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       // an already-created proxy and makes close route ink blurred/discontinuous.
       minZoom:limits.minZoom,maxZoom:terrainDetailLimits.proxyMaxZoom,maxPitch:limits.maxPitch,
       scrollZoom:{around:'center'},touchZoomRotate:{around:'center'},
+      // Documented SDK retention cap only; do not lower native detail or raise
+      // request budgets to make cache measurements look better.
       maxTileCacheSize:limits.tileCache,fadeDuration:0,renderWorldCopies:false,
       antialias:false,refreshExpiredTiles:false,preserveDrawingBuffer:false,
       transformRequest(url,type) {

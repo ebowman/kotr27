@@ -8,6 +8,9 @@ export const cameraJobs = Object.freeze([
   ['side','Side','Look across the route from the right-hand side.'],
   ['cinematic','Cinematic','A wide trailing-quarter view turning with route distance, not a second clock.'],
 ]);
+// nvn.5: retain 32 after the fixed 16/32/64 comparison (docs/route-flyover.md).
+// This bounds inactive tiles per SDK source, NOT active tiles, terrain proxies
+// or total CPU/GPU bytes. Lifetime request safety ceilings are independent.
 export const flyoverLimits = Object.freeze({vertices:2048, detailVertices:512, detailStep:128, tileRequests:240, tileCache:32,
   frameMs:200, loadMs:12000, coverageMs:2500, minZoom:10, maxZoom:16, maxPitch:55});
 // Viewing distance, not simulation state. Owners keep this across renderer

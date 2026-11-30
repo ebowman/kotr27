@@ -459,6 +459,8 @@ async function terrainFixture({initialView='aerial',loadDelay=0,load=true,
   class Marker {setLngLat(){return this;} addTo(){return this;} remove(){}}
   const gl={Map:FixtureMap,Marker,NavigationControl:class {},supported:()=>true,maxParallelImageRequests:16};
   const window={mapboxgl:gl,KOTR_CONFIG:{MAPBOX_TOKEN:'fixture'},
+    events:{},addEventListener(name,fn){this.events[name]=fn;},
+    removeEventListener(name){delete this.events[name];},
     matchMedia:()=>({matches:reducedMotion}),
     kotrTerrainTools:{loadSDK:async()=>true,rasterCoverage:m=>()=>m.imagery}};
   const document={hidden:false,events:{},addEventListener(name,fn){this.events[name]=fn;},
@@ -492,7 +494,7 @@ async function terrainFixture({initialView='aerial',loadDelay=0,load=true,
     onPresent:s=>presented.push(s),
     onStatus:(state,message)=>statuses.push({state,message}),onManual(){manualCalls++;}});
   now=loadDelay;if(load)map.emit('style.load');
-  return {map,handle,camera,container,statuses,transitions,controller,gl,snapshot,timers,frames,poses,presented,analysis,document,surface,
+  return {map,handle,camera,container,statuses,transitions,controller,gl,snapshot,timers,frames,poses,presented,analysis,document,window,surface,
     manualCalls:()=>manualCalls,
     async replace(){
       const handle=await mount({container,analysis,snapshot,signal:new AbortController().signal,
@@ -806,11 +808,16 @@ test('route replacement resets tile budget and isolates already queued old-map f
   assert.match(f.statuses.at(-1).message,/tile budget/);
 });
 
-test('genuine initialization auth context and budget failures dispose once without resurrection',async()=>{
-  for(const failure of ['error','auth','webglcontextlost','budget','initial']) {
+test('genuine initialization allocation auth context and budget failures dispose once without resurrection',async()=>{
+  for(const failure of ['error','allocation','auth','webglcontextlost','budget','initial']) {
     const f=await terrainFixture({load:failure!=='initial'});
+    assert.equal(f.map.options.maxTileCacheSize,32,'Selected finite policy reaches documented SDK option');
     if(failure==='initial') {
       f.advance(flyoverLimits.loadMs);
+    } else if(failure==='allocation') {
+      f.map.resize=()=>{throw new RangeError('allocation failed');};
+      f.window.events.resize();
+      assert.match(f.statuses.at(-1).message,/allocation failed/);
     } else if(failure==='auth'){
       f.map.emit('error',{sourceId:'satellite',error:{status:401}});
     } else if(failure==='budget') {
@@ -825,6 +832,9 @@ test('genuine initialization auth context and budget failures dispose once witho
     assert.equal(f.statuses.length,count,'Late events cannot resurrect failed terrain');
     assert.equal(f.map.removed,1);
     assert.equal(f.timers.size,0);
+    assert.equal(f.frames.size,0);
+    assert.deepEqual(Object.keys(f.window.events),[]);
+    assert.deepEqual(Object.keys(f.document.events),[]);
     assert.equal(f.gl.maxParallelImageRequests,16);
   }
 });

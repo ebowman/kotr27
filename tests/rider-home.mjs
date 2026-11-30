@@ -3400,8 +3400,29 @@ function cacheSourceSummary(network,attempts,cache) {
 // Installed before SDK initialization; transparent calls/results, no tile
 // requests of our own. Raw public tile keys exist only in process memory;
 // retained evidence uses aggregate counts and SHA256 normalized identities.
-function installCacheJourney(tileOrigin,settlementObserver) {
+function installCacheJourney(tileOrigin,settlementObserver,retentionCap=null) {
   const state=window.cacheJourney={attempts:[],cache:[],maps:[],decode:[],longTasks:[],phase:'setup'};
+  // .5 comparison only: public constructor option, never private cache writes.
+  // Count actual page WebGL texture calls, not guessed GPU bytes. Weak tracking
+  // avoids extending the lifetime of the resources being measured.
+  if(retentionCap!==null) {
+    state.textures={created:0,deleted:0,live:0,peak:0,allocationNulls:0};
+    const live=new WeakSet();
+    for(const T of [window.WebGLRenderingContext,window.WebGL2RenderingContext].filter(Boolean)) {
+      const create=T.prototype.createTexture,remove=T.prototype.deleteTexture;
+      T.prototype.createTexture=function(...args) {
+        const texture=create.apply(this,args),s=state.textures;
+        if(texture){live.add(texture);s.created++;s.live++;s.peak=Math.max(s.peak,s.live);}
+        else s.allocationNulls++;
+        return texture;
+      };
+      T.prototype.deleteTexture=function(texture) {
+        const result=remove.call(this,texture);
+        if(texture&&live.delete(texture)){state.textures.deleted++;state.textures.live--;}
+        return result;
+      };
+    }
+  }
   const tile=window.cacheJourneyTile;
   for(const name of ['match','put','delete']) {
     const original=Cache.prototype[name];
@@ -3439,6 +3460,8 @@ function installCacheJourney(tileOrigin,settlementObserver) {
     state.sdkVersion=gl.version;
     gl.Map=new Proxy(gl.Map,{construct(T,args){
       const options=args[0],transform=options.transformRequest;
+      if(retentionCap!==null)options.maxTileCacheSize=retentionCap;
+      state.retentionCap=options.maxTileCacheSize;
       if(tileOrigin) {
         // Only synthetic sources change. Native detail ceilings, tile sizes,
         // camera and production imagery/DEM proof are NOT relaxed.
@@ -3484,6 +3507,7 @@ function installCacheJourney(tileOrigin,settlementObserver) {
           proof:Object.fromEntries(['ok','current','imagery','elevation','road','depth','aligned','clear']
             .map(key=>[key,s.proof[key]??null])),
           sourceLimits:{satellite:m.getSource('satellite')?.maxzoom??null,dem:m.getSource('rider-dem')?.maxzoom??null},
+          retention:retentionCap===null?null:window.cacheRetentionSnapshot(m),
           sourceTiles:Object.fromEntries(['satellite','rider-dem'].map(id=>{
             const c=m.style?._otherSourceCaches?.[id],tiles=Object.values(c?._tiles??{});
             return [id,{active:c?tiles.length:null,loaded:tiles.filter(t=>t.state==='loaded').length,
@@ -3504,6 +3528,27 @@ function installCacheJourney(tileOrigin,settlementObserver) {
       return m;
     }});
   }});
+}
+
+// Read-only pinned-2.15 observations; unknown shapes stay unknown. Includes
+// active + retained tiles (the constructor cap is only the latter), duplicate
+// cover sources and terrain proxies. No claim of total process/GPU memory.
+function cacheRetentionSnapshot(m) {
+  const terrain=m.painter?.terrain;
+  const sources={...m.style?._otherSourceCaches,...m.style?._symbolSourceCaches,
+    ...(terrain?.proxySourceCache?{terrainProxy:terrain.proxySourceCache}:{})};
+  const tiles=c=>{
+    const active=Object.values(c?._tiles??{});
+    const retained=c?._cache?.data?Object.values(c._cache.data).flat().map(x=>x.value):null;
+    const all=[...new Set([...active,...retained??[]])];
+    return {active:c?active.length:null,retained:retained?.length??null,
+      max:c?._cache?.max??null,rasterTextures:all.filter(t=>t.texture).length,
+      demTextures:all.filter(t=>t.demTexture).length,demBuffers:all.filter(t=>t.dem).length};
+  };
+  return {sources:Object.fromEntries(Object.entries(sources).map(([id,c])=>[id,tiles(c)])),
+    proxyCoords:terrain?.proxyCoords?.length??null,
+    textures:window.cacheJourney.textures?{...window.cacheJourney.textures}:null,
+    gpuBytes:null};
 }
 
 // Deterministic cacheable HTTP tiles, not Fetch.fulfill/no-store cache claims.
@@ -3843,13 +3888,82 @@ test('built public renderer reuse: rapid A-B-A, stale loads, failure, off and li
   evidence.complete=true;
 });
 
+test('bounded tile retention reuses a fitting working set and normally refetches evicted tiles',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'kotr27-nvn5-retention-'));
+  t.diagnostic(`Retention evidence: ${dir}`);
+  const evidence={complete:false,cap:32,checkpoints:[],limitations:
+    'Phone viewport, not hardware qualification; cacheable public-route-derived fixture, not provider savings.'};
+  t.after(()=>writeFile(join(dir,'retention.json'),JSON.stringify(evidence,null,2)));
+  const f=await fixture(t),tiles=await cacheTileServer(t),network=cacheNetwork(),jobs=[];
+  const b=await f.chrome((e,cmd)=>{
+    network.onEvent(e);
+    if(e.method==='Fetch.requestPaused') {
+      const sdk=/\/mapbox-gl\.(js|css)$/.test(new URL(e.params.request.url).pathname);
+      jobs.push(cmd(sdk?'Fetch.continueRequest':'Fetch.failRequest',
+        {requestId:e.params.requestId,...(sdk?{}:{errorReason:'BlockedByClient'})}));
+    }
+  });
+  await b.cmd('Page.enable');await b.cmd('Network.enable');
+  await b.cmd('Fetch.enable',{patterns:[{urlPattern:'*mapbox.com/*',requestStage:'Request'}]});
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width:375,height:812,deviceScaleFactor:1,mobile:false});
+  await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+    window.cacheJourneyTile=${cacheTile.toString()};
+    (${installCacheJourney.toString()})(${JSON.stringify(tiles.origin)},${observeSettledDetail.toString()});`});
+  await b.cmd('Page.navigate',{url:f.base});await ready(b);
+  const step=async(label,action,view='aerial')=>{
+    network.setPhase(label);await b.js(`cacheJourney.phase=${JSON.stringify(label)}`);
+    await action();
+    await until(()=>b.js('!!cacheJourney?.wait'));
+    const r=await b.cmd('Runtime.evaluate',{awaitPromise:true,returnByValue:true,
+      expression:`cacheJourney.wait(${JSON.stringify(view)})`});
+    assert.ok(!r.exceptionDetails);
+    const rendered=r.result.value;evidence.checkpoints.push({label,rendered});
+    assert.ok(rendered.ok,`Strict native proof required at ${label}; no retry`);
+    assert.equal(rendered.sourceLimits.dem,14);assert.ok(rendered.sourceLimits.satellite>=18);
+  };
+  await step('entry',async()=>{
+    await select(b,'player-route','rwgps-57873183');await ready(b);await click(b,'fly');
+  });
+  assert.equal(await b.js('cacheJourney.retentionCap'),32,'Exercise production default without overriding it');
+  await step('forward',()=>seek(b,200));await step('reverse',()=>seek(b,100));
+  const before=await b.js('({attempts:cacheJourney.attempts.length,decode:cacheJourney.decode.length})');
+  const requests=tiles.requests.length;
+  await step('warm-start',()=>seek(b,0));await step('warm-forward',()=>seek(b,200));
+  assert.deepEqual(await b.js('({attempts:cacheJourney.attempts.length,decode:cacheJourney.decode.length})'),before,
+    'Fitting visited working set has no extra tile attempts or page bitmap decode');
+  assert.equal(tiles.requests.length,requests,'No extra HTTP transfers for the retained working set');
+  assert.equal(network.rows.filter(r=>r.phase.startsWith('warm-')).length,0);
+  // Normal camera changes, not direct cache manipulation, force finite eviction.
+  for(const view of ['chase','side','cinematic'])await step(view,()=>click(b,`view-${view}`),view);
+  await step('return-aerial',()=>click(b,'view-aerial'));
+  await step('evicted-start',()=>seek(b,0));
+  await network.settle();
+  const attempts=await b.js('cacheJourney.attempts');
+  const visited=new Set(attempts.filter(r=>['entry','forward','reverse'].includes(r.phase)).map(r=>r.key));
+  const refetched=network.rows.filter(r=>['return-aerial','evicted-start'].includes(r.phase)&&visited.has(r.key));
+  assert.ok(refetched.length>0,'Previously visited tiles really leave the finite SDK cache and are requested again');
+  assert.ok(refetched.every(r=>r.finish!==undefined&&!r.failed),'Evicted resources complete normally');
+  assert.ok(refetched.every(r=>r.disk||r.servedFromCache),'Normal refetch has an observed HTTP cache signal');
+  assert.ok(refetched.every(r=>r.bytes===0),'Cacheable HTTP fixtures satisfy the normal refetch without new transfer');
+  evidence.refetched=refetched.map(({key,...r})=>({...r,identity:cacheDigest(key)}));
+  await click(b,'offline');
+  await until(()=>b.js('cacheJourney.maps[0].removed===true'));
+  assert.equal(await b.js(`document.querySelectorAll('#terrain canvas').length`),0);
+  const stopped=network.rows.length;await sleep(250);
+  assert.equal(network.rows.length,stopped,'Disposal starts no new tile work');
+  await Promise.all(jobs);assert.deepEqual(b.exceptions,[]);
+  evidence.complete=true;
+});
+
 for(const mode of ['synthetic','provider'])for(const [width,height] of [[1440,900],[375,812]]) {
   test(`cache journey baseline ${mode} ${width}`,{
     skip:process.env.KOTR_CACHE_MEASURE===mode?false:'Opt-in bounded cache measurement',
   },async t=>{
     assert.ok(!process.env.KOTR_INTEGRATION_BUILD,'Always build this exact worktree for comparison');
+    const retentionCap=process.env.KOTR_CACHE_CAP===undefined?null:Number(process.env.KOTR_CACHE_CAP);
+    assert.ok(retentionCap===null||[16,32,64].includes(retentionCap),'Explicit finite .5 comparison set only');
     const evidenceDir=await mkdtemp(join(tmpdir(),`kotr27-nvn3-${mode}-${width}-`));
-    const evidence={version:cacheJourneyVersion,mode,width,height,dpr:1,complete:false,
+    const evidence={version:cacheJourneyVersion,mode,width,height,dpr:1,complete:false,retentionCap,
       artifactState:'goal/nvn includes PARKED unaccepted .11 HUD; .9 marker regression unresolved',
       head:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),
       phases:[],documents:[],limitations:[
@@ -3914,12 +4028,14 @@ for(const mode of ['synthetic','provider'])for(const [width,height] of [[1440,90
     await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
     await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
       window.cacheJourneyTile=${cacheTile.toString()};
-      (${installCacheJourney.toString()})(${JSON.stringify(tiles?.origin??null)},${observeSettledDetail.toString()});`});
+      window.cacheRetentionSnapshot=${cacheRetentionSnapshot.toString()};
+      (${installCacheJourney.toString()})(${JSON.stringify(tiles?.origin??null)},${observeSettledDetail.toString()},${retentionCap});`});
     const rawDocuments=[];
     const archive=async()=>{
       const data=await b.js(`(()=>{
         const s=cacheJourney;
-        return {timeOrigin:performance.timeOrigin,sdkVersion:s.sdkVersion,attempts:s.attempts,cache:s.cache,maps:s.maps,decode:s.decode,
+        return {timeOrigin:performance.timeOrigin,sdkVersion:s.sdkVersion,retentionCap:s.retentionCap,
+          textures:s.textures??null,attempts:s.attempts,cache:s.cache,maps:s.maps,decode:s.decode,
           longTasks:s.longTasks,longTasksSupported:s.longTasksSupported,
           resources:performance.getEntriesByType('resource').filter(r=>cacheJourneyTile(r.name))
             .map(r=>({source:cacheJourneyTile(r.name).source,duration:r.duration,
@@ -3971,7 +4087,15 @@ for(const mode of ['synthetic','provider'])for(const [width,height] of [[1440,90
           data.attempts.filter(r=>r.phase===label),data.cache.filter(r=>r.phase===label))};
       evidence.phases.push(phase);
       assert.ok(!proof||rendered.ok,`Cache workload stalled at ${label}; no retry`);
-      if(proof){assert.ok(rendered.sourceLimits.satellite>=18);assert.equal(rendered.sourceLimits.dem,14);}
+      if(proof){
+        assert.ok(rendered.sourceLimits.satellite>=18);assert.equal(rendered.sourceLimits.dem,14);
+        if(retentionCap!==null) {
+          assert.ok(rendered.retention.textures.created>0);
+          for(const c of Object.values(rendered.retention.sources)) {
+            assert.ok(c.retained!==null && c.retained<=retentionCap,'Observed retained tiles respect the finite cap');
+          }
+        }
+      }
     };
     try {
       for(const temperature of ['cold','warm']) {
