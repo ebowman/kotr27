@@ -3,12 +3,23 @@
 Companion PRD: `docs/prd/ride-planner-redesign.md`.
 Scope: one integrated presentation feature, with independent verification.
 
+Revision: the first implementation was functionally reviewed but rejected by
+the user on visual quality. The next pass must satisfy the revised PRD's
+world-class design requirement before it can be called shippable.
+
 ## Specification
 
 The public Plan entry must start with actionable route choices rather than
 provenance and optional-service instructions. Preserve all existing route,
-itinerary, consent, revision and download contracts. The PRD's eight P0
-criteria are mandatory; optional graphics and comparison deltas are not.
+itinerary, consent, revision and download contracts. All nine PRD P0 criteria
+are mandatory, including world-class visual design. Comparison deltas remain
+optional; meaningful route graphics, art direction and polished interactions
+are no longer deferred polish.
+
+Start with a working, visually ambitious desktop/phone candidate on the
+existing functional baseline. Capture initial and selected states and inspect
+the actual motion before the longer regression phase. Do not repeat the
+rejected form layout with only different colors, spacing or borders.
 
 Primary flow: open Plan, choose rides, replace one alternative, preview a
 route, return without losing choices, remove a choice, download selected GPX.
@@ -82,6 +93,11 @@ open supporting details:
   navigation. Scope visibility changes by area.
 - `assets/site.css`: scoped editorial Plan layout, paired/stacked cards,
   metric hierarchy, focus and selected states, target sizes and wrapping.
+- `js/trip-route-graphics.mjs`: local SVG atlas and actual derived-window
+  profiles. Fit atlas bounds to route data, require current public approved
+  route/revision/analysis identities, reject unavailable/nonfinite geometry,
+  and share both profile axes within each group. No provider requests,
+  invented basemap, private geometry or extra persistence.
 - Existing `js/event-guide-view.mjs`, `js/route-weather-view.mjs`,
   `js/offline-view.mjs` or `js/preferences-view.mjs` may receive only narrowly
   necessary presentation/root-exposure changes; do not duplicate their
@@ -164,6 +180,9 @@ source changes. Do not increase deadlines or force-exit to hide failures.
 
 - **Usability:** first-screen direct choice, familiar native selection,
   concise summary and progressive disclosure; explicit phone/keyboard proof.
+- **Visual quality:** distinctive landscape-led composition, expressive
+  typography, meaningful route graphics and polished motion; actual rendered
+  desktop/phone evidence and an explicit independent P0.9 judgment.
 - **Value:** removes the documented 3,800 px barrier and makes route
   comparison, shortlist and downloads one coherent task.
 - **Feasibility:** existing verified data, state, downloads and service
@@ -173,9 +192,12 @@ source changes. Do not increase deadlines or force-exit to hide failures.
 
 ## Completion
 
-One bounded feature bead covers this integrated redesign, focused and broader
-validation, the two planning artifacts and implementation documentation.
-There is no prerequisite requiring a separate code task or dependent feature.
+The original functional bead is closed; its review does not certify the
+rejected visual design. Track the authorized visual revision as a separate
+bounded follow-up, preserving the existing functional contracts. It includes
+an early rendered candidate, visual refinement, relevant validation and
+independent functional AND visual acceptance. Do not weaken existing safety,
+privacy or accessibility requirements to achieve the visual result.
 The parent claims/read-verifies the bead on a dedicated non-default branch,
 then dispatches one native implementer followed by a fresh read-only reviewer.
 Concrete review blockers return to the same implementer; advisory suggestions

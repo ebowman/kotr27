@@ -119,7 +119,15 @@ shell.innerHTML = `
   <div class="site-context"><p class="site-label" id="site-catalog-status">Loading approved provisional routes</p>
     <p id="site-selection"></p>
     <p>Source D1–D4 labels are not verified calendar assignments. Departures and logistics are pending; no itinerary is inferred.</p></div>
-  <h1 id="site-heading" tabindex="-1">Plan your ride</h1>
+  <div class="plan-opening">
+    <div class="plan-editorial">
+      <p class="plan-kicker">Bassano del Grappa / Italy</p>
+      <h1 id="site-heading" tabindex="-1">Plan your ride</h1>
+      <p class="plan-deck">From the first spin to the high places.<br>Make these roads your own.</p>
+    </div>
+    <div id="plan-atlas"></div>
+    <p id="plan-context" hidden><strong>20–24 May 2027</strong> · Listed event dates.<br> Riding schedule & departures to be confirmed.</p>
+  </div>
   <div id="site-notice" role="status" aria-live="polite"></div>
   <div id="site-recovery" class="site-actions"></div>
   <details id="site-route-picker"><summary>Choose a route / view available revisions</summary>
@@ -130,7 +138,6 @@ shell.innerHTML = `
       <label>Revision<select id="site-revision"></select></label>
     </div><p>Selection previews a route only. Build your itinerary explicitly in Plan.</p>
   </details>
-  <p id="plan-context" hidden>20–24 May 2027 · Listed event dates. Riding schedule and departures to be confirmed.</p>
   <div id="site-content"></div>
   <div id="plan-primary"></div>
   <footer class="site-footer">Static companion preview · Not for navigation. No account or FTP needed.
@@ -256,6 +263,10 @@ function render(focus = false, notify = true, {preserveRecording = true} = {}) {
   const activeLink = active?.closest('a')?.href;
   const {state:s, bundle, code, notices} = current;
   shell.dataset.area = s.area;
+  const preferenceSummary = el('site-preferences').querySelector('summary');
+  const preferenceLabel = s.area === 'plan' ? 'Preferences' : 'Preferences & privacy (optional)';
+  if (preferenceSummary.textContent !== preferenceLabel) preferenceSummary.textContent = preferenceLabel;
+  preferenceSummary.setAttribute('aria-label', 'Preferences & privacy (optional)');
   const ordinaryPlan = s.area === 'plan' && (code === 'ready' || code === 'loading' ||
     !s.routeId && !new URL(location.href).searchParams.has('route') && code === 'choose');
   const planFailure = s.area === 'plan' && !catalogLoading && !planner;
@@ -272,7 +283,7 @@ function render(focus = false, notify = true, {preserveRecording = true} = {}) {
     supportArea = s.area;
   }
   document.title = `${labels[s.area] || 'Route link unavailable'} · KOTR 2027 rider companion`;
-  el('site-heading').textContent = {plan:'Choose your rides', explore:'Explore the route', prepare:'Prepare for the ride', 'ride-week':'Ride week briefing'}[s.area] || 'Route link unavailable';
+  el('site-heading').textContent = {plan:'A week worth riding.', explore:'Explore the route', prepare:'Prepare for the ride', 'ride-week':'Ride week briefing'}[s.area] || 'Route link unavailable';
   el('site-selection').textContent = bundle
     ? `${bundle.route.name} · ${bundle.route.kind} · ${s.revisionId} · ${bundle.revision.status}`
     : 'No route opened. Choose explicitly; no replacement has been selected.';
@@ -455,7 +466,7 @@ const catalogReady = (async () => {
       });
     }
     await riderState.ready;
-    planner = installTripPlanner(el('plan-primary'), {...loaded, read, analysisFor, preferences:riderState,
+    planner = installTripPlanner(el('plan-primary'), {...loaded, read, analysisFor, preferences:riderState, atlasParent:el('plan-atlas'),
       openPreferences:() => {
         el('site-preferences').open = true;
         el('site-preferences').querySelector('summary').focus();

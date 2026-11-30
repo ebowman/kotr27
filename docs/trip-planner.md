@@ -23,7 +23,380 @@ Forget. Stable card/control/disclosure nodes retain exact focus through
 analysis, pace and download updates. The polite totals status node is persistent
 and only changes its text when the totals change.
 
-## Rider-first redesign · kotr27-2jw (2026-11-29)
+## Route-atlas visual redesign · kotr27-4d7 (2026-11-29)
+
+The earlier functional planner below was rejected on visual quality. Its
+historical PASS does not approve this design or satisfy the new PRD P0.9.
+The current composition opens in **Bassano del Grappa**, with an editorial
+heading and local SVG route atlas. Four ride groups unfold below it; the
+selected routes light up in the atlas and in a four-part shortlist trace.
+The phone atlas fits the actual track bounds rather than shrinking a mostly
+empty desktop canvas. Plan's short **Preferences** label retains the full
+accessible name and opens the same consent controls; other areas retain
+their existing label.
+
+`js/trip-route-graphics.mjs` is a dependency-free presentation helper on the
+explicit release allowlist. It does not fetch, store, import private files,
+or load a map SDK. It accepts only current organizer routes and revisions
+whose public redistribution rights are approved, with matching verified
+analysis route/revision/geometry identities. Missing, nonfinite, private,
+stale or withdrawn geometry cannot become atlas paths. Numbered markers
+identify track groups, not geographic facilities or departure points.
+The diagram is north-up, simplified from published tracks; checksums are
+not evidence of road conditions or geographic surveying.
+
+Each elevation graphic uses the actual derived 250 m windows. Alternatives
+within a group share **both** distance and elevation axes: a short route is
+not stretched to appear as long as its alternative. Unavailable profiles
+are absent, never flat zero substitutes. The helper clears withdrawn
+graphics while preserving stable native choice/preview/download controls.
+Profile fills, route strokes and selection accents transition without
+moving the first choice target; reduced-motion disables these animations.
+
+All prior itinerary, preview/history, checksum/download, revision/tombstone,
+two-consent persistence and service-request contracts remain authoritative.
+Graphic/data tests supplement rather than replace the native browser checks.
+The requirements remain `prd/ride-planner-redesign.md` and
+`sparc/ride-planner-redesign-implementation.md`; independent visual **and**
+functional acceptance is required before the parent commits or closes.
+
+### Visual milestone and qualification
+
+The parent inspected the early candidate
+`/tmp/kotr27-4d7-candidate-04` and requested a tighter phone atlas, prominent
+Bassano context and less technical primary copy. The refined implementation
+addresses those three gaps without another architecture or schema change.
+The user subsequently approved the visible graphic-first direction. This is
+not a whole-site visual audit, an independent final PASS, or authorization for
+the implementer to publish.
+The milestone's isolated browser tests passed choice, keyboard replacement,
+preview/return and group-local removal; all eight original planner model
+tests passed. This was not final acceptance.
+
+Intermittent text-paint omissions appeared in some automated Chrome captures
+around SVG animation, while full DOM text was retained and other captures
+were legible. Replacing CSS filter glow with an SVG under-stroke did not
+conclusively establish a cause or resolution. Parent inspection found
+legible captures. Treat this as rendering/capture uncertainty, not a proven
+fixed defect or a license to select only successful runs. Nonprogress
+recovery allowance remains **1 of 2 consumed**.
+
+Focused validation on the refined implementation:
+
+```sh
+node --test tests/trip-route-graphics.mjs tests/trip-planner.mjs tests/rider-preferences.mjs tests/route-state.mjs
+# 65 passed.
+KOTR_PLAN_EVIDENCE=/tmp/kotr27-4d7-focused-evidence node --test --test-concurrency=1 tests/trip-planner-browser.mjs tests/site-shell.mjs tests/preferences-browser.mjs tests/event-guide-browser.mjs tests/offline-packs.mjs tests/route-pace-browser.mjs tests/route-comparison-browser.mjs
+# 66 total: 57 passed, 9 failed.
+```
+
+Seven failures were timeouts: offline save's real commit and atomic update
+(`Runtime.evaluate` 15 seconds); preferences superseded-discovery recovery
+and queued preferences grant (pace readiness); comparison desktop readiness;
+unsupported sensitivity readiness; and planner 320 px initial readiness.
+They are not reported as successful or automatically task-independent.
+The two remaining failures were exact accessible-name expectations: the
+new uppercase visual variant treatment is also uppercase in Chrome's
+accessibility tree. An independent native tree read confirmed complete names
+such as `Vicentine Hills SHORT ROUTE Choose this ride`, not lost variant
+labels. Tests now assert those full rendered names, still distinguishing
+Short/Long and selection action.
+
+```sh
+node --test tests/trip-route-graphics.mjs
+# 5 passed, including sparse/nonfinite/missing geometry and profiles.
+KOTR_PLAN_EVIDENCE=/tmp/kotr27-4d7-native-evidence node --test --test-concurrency=1 --test-name-pattern='packaged planner 320|Plan usability' tests/trip-planner-browser.mjs
+# 3 passed after the presentation-only expectation correction.
+```
+
+That final native pass covers desktop/phone choice, keyboard replacement,
+removal/focus, exact GPX bytes and corrupt batch members, saved revisions,
+tab-only preview/history, consent/revocation/Forget,
+withdrawal graphics removal, supporting-disclosure isolation, exact async
+focus/disclosure retention, 320 px/200% text and reduced-motion interaction.
+Initial names/metrics/complete selection targets fit both first viewports:
+selection bottoms **767.5 px at 1440×900** and **788.7 px at 375×812**.
+Actual phone route ribbons span over 120 px rather than the original tiny
+track inside an oversized SVG viewBox. Axis checks enforce the same distance
+and elevation scales within each paired group. No external provider requests
+or runtime exceptions occurred in the completed native journeys.
+The storage-denial/manifest-failure and sparse-storage cases also passed in
+the preceding focused run.
+
+The `/tmp/kotr27-4d7-native-evidence` directory contains `1440`/`375` entry,
+selected, paired-graphics, returned, reduced-motion and 320-text200 captures
+plus journey JSON. These were inspected, including the continuing intermittent
+phone selected-state text-paint artifact. Visible-Chrome diagnostic attempts
+did not qualify that issue: the first timed out at application readiness,
+and one bounded retry closed the DevTools transport during startup before
+finding the unique blank page. Browser settings, transport, timing limits
+and the helper were not modified. A separate established-headless-fixture
+diagnostic completed the desktop native journey and supplied the actual
+accessibility names (`/tmp/kotr27-4d7-ax-evidence`). No diagnosis or resolution
+of the capture uncertainty is inferred from DOM text alone.
+
+### Final artifact and remaining qualification
+
+Pre-axis-correction immutable build: `/tmp/kotr27-4d7-final-public`, release
+`e020670e9587971e8e3591bb414304b268757eb2dcce1bbd150be481afd5162c`.
+It contains 74 manifest resources and seven public routes, and is byte-identical
+to `/tmp/kotr27-4d7-refined-02`, used by the final native journeys above.
+The build uses the repository's `tools/build-release.mjs` builder.
+No catalog identities, saved schemas, riding engines or optional-service
+permissions changed.
+
+The single required broad sweep is:
+
+```sh
+KOTR_PLAN_EVIDENCE=/tmp/kotr27-4d7-broad-evidence node --test --test-concurrency=1 tests/*.mjs
+```
+
+**FAILED / INCOMPLETE, not a completed qualification.** The parent stopped
+`4d7-broad-once` after reporting a ten-hour lifetime, with its remaining
+Node/Chrome workers persisting for 7h47m and last output showing completed
+planner cases. Cleanup stalled; there is no completed aggregate PASS or final
+failure summary. The accumulated output is retained at
+`/var/folders/ms/8skj9_fx6zs08v2ydsjcjjhc0000gp/T/1795991124627-copilot-tool-output-88481-a3beed58-93e1-46bd-8423-0ee0e6fb324b.txt`.
+Offline storage/withdrawal and shared Forget/consent failures were reported;
+their causality is unresolved. They are not covered by the historical
+primary/terrain baseline exemption. No second full sweep, forced-success exit,
+unrelated repair or whole-site visual audit was performed. Parent publication
+is authorized only after fresh independent PASS.
+
+### Narrow axis correction · 2026-11-30
+
+Preliminary independent reviewer `3288dd29` identified a concrete P0.8/P0.9
+blocker: 11-unit SVG labels scaled to about 6.6 CSS px on a phone and did not
+respond to enlarged root text. The labels are now HTML text outside the SVG,
+styled at **.875rem**, with aligned elevation ticks and explicit metre/km
+units. The SVG contains only the actual plot; its accessible description
+retains both comparison scales and units. Shared distance/elevation bounds,
+derived vertices, revision eligibility and withdrawal clearing are unchanged.
+
+The focused regression checks actual HTML namespace, computed font size,
+rendered text-range bounds, unclipped horizontal extents and elevation
+tick/plot alignment. At 375 px, all labels are **14 px**, with **17 px**
+glyph bounds; at 320 px/200% root text they are **28 px**, with **33 px**
+glyph bounds. The narrowest enlarged plot remains **82.2 px** wide.
+First complete selection targets end at **764.5 px desktop** and **789.3 px
+phone**, within the required 900/812 px first viewports.
+
+```sh
+node --test --test-timeout=180000 tests/trip-route-graphics.mjs tests/trip-planner.mjs
+# 13 passed, exit 0. Shell: 4d7-axis-model.
+KOTR_PLAN_EVIDENCE=/tmp/kotr27-4d7-axis-evidence-01 node --test --test-concurrency=1 --test-timeout=180000 --test-name-pattern='Plan usability' tests/trip-planner-browser.mjs
+# 2 passed, exit 0; 91.3 seconds. Shell: 4d7-axis-native-01.
+KOTR_PLAN_EVIDENCE=/tmp/kotr27-4d7-axis-evidence-02 node --test --test-concurrency=1 --test-timeout=180000 --test-name-pattern='Plan usability' tests/trip-planner-browser.mjs
+# 2 passed, exit 0; 101.3 seconds. Shell: 4d7-axis-native-02.
+node tools/build-release.mjs /tmp/kotr27-4d7-axis-final-public
+# Successful immutable build. Shell: 4d7-axis-build.
+```
+
+The second native run adds observation of real `transitionrun` and
+`transitionend` events for native selection's .35-second profile-opacity
+transition, plus zero active profile animations in reduced-motion mode.
+Both journeys retain the existing native choice/history, consent/Forget,
+download, disclosure-isolation, withdrawal and asynchronous-focus checks.
+No existing readiness/DevTools deadlines changed. The 180-second outer test
+timeout reduces the formerly unbounded lifetime; both runs exited normally
+without forced exit or stalled cleanup.
+
+**Current review artifact:** `/tmp/kotr27-4d7-axis-final-public`, release
+`61d736e02c4cd4c8e1178d63df99435cf0b2c13b6a0bcd8d7ca3109a7bb427ea`.
+Current evidence: `/tmp/kotr27-4d7-axis-evidence-02`, including
+`375-paired-graphics.png`, `375-320-text200-profile.png`,
+`375-reduced-motion-profile.png`, both viewport entry/selected captures,
+desktop paired profiles and journey JSON with measured typography/motion.
+The same scrolled states were inspected in the first axis run.
+These captures do not establish that the earlier intermittent text-paint
+uncertainty has been fixed. Fresh independent visual/functional review and
+disposition of shared privacy/offline uncertainty remain required.
+Nonprogress recovery remains **1 of 2 consumed**; this concrete axis
+correction is normal progress, not a reset.
+
+### Final bounded recovery: fixture ownership and original rendered pixels
+
+Fresh reviewer `02bd9aa6` accepted the axis fix and independently matched all
+77 artifact files. Its planner phone run nevertheless failed with
+`hookFailed / ENOTEMPTY`: fixture removal was registered before browser/server
+cleanup. A journey's final diagnostic was not an overall PASS. The reviewer
+stopped the stalled workers; those runs remain failed/incomplete.
+
+`tests/trip-planner-browser.mjs` now has one fixture-owned cleanup hook,
+registered immediately for setup failures. It releases held reads, invokes
+all registered cleanup callbacks from the unchanged browser helper, closes
+the owned server/connections, drains request handlers, and only then removes
+fixture files. Cleanup errors are aggregated and reported; uncertain cleanup
+preserves the fixture instead of retrying removal. Request errors are not
+suppressed. A deterministic regression holds a real GPX HTTP read and performs
+a final simulated browser download write during cleanup, verifying both
+finish before removal. The journey diagnostic now explicitly says teardown
+and the final test result are still pending. No shared process, browser
+helper deadline, force-exit behavior or global setting was changed.
+
+**Nonprogress recovery: 2 of 2 consumed.** The second, materially different
+attempt compared original rendered pixels across capture modes, rather than
+another product CSS/filter change. The selected state was held fixed while
+waiting for fonts and two animation frames, capturing the viewport surface,
+the native view and the full page, then actually scrolling the affected text
+into the native view. All modes and imperfect captures are retained.
+
+Initial scaled-image inspection appeared to show the Warm-up variant absent
+from a full-page image and present in the scrolled native view. **That
+interpretation was contradicted by the original PNG pixels.** Lossless
+nearest-neighbour crops read “WARM-UP RIDE” in both. The variant's dark-glyph
+mask (luminance below 160) is identical across the full-page capture, native
+view and the reviewer's original supposedly deficient screenshot. Each
+contains 239 pixels below that luminance threshold (235 with all three RGB
+channels below 160). This is rendered evidence, not DOM presence
+or a new screenshot substituted for the failed one.
+
+The exact reviewer input was
+`/tmp/kotr27-4d7-review-final-01/375-selected.png`, 375×812, SHA-256
+`32cc6bdd9cd92c4ed566b37d26bfcbd0afd04c5ce0a74b33ea182188a4724ef1`.
+Unretouched crops from that original PNG, enlarged 3× with nearest-neighbour
+sampling, show all four reported missing areas:
+
+| Evidence in `/tmp/kotr27-4d7-recovery-final-evidence` | Original pixel crop (left, top, right, bottom) |
+| --- | --- |
+| `reviewer-original-summary-3x.png` | 16, 340, 359, 398 |
+| `reviewer-original-choices-heading-3x.png` | 16, 484, 270, 514 |
+| `reviewer-original-group-3x.png` | 16, 520, 210, 546 |
+| `reviewer-original-variant-3x.png` | 30, 563, 160, 583 |
+
+The full-page variant crop is `(30,563,160,583)`; the same variant after
+scrolling 485 px into the native view is `(30,78,160,98)`.
+`variant-full-pixels-4x.png` and `variant-native-pixels-4x.png` show those
+original raster glyphs. Python/Pillow `Image.crop`, nearest-neighbour resize
+and `ImageChops.difference` produced the crops/mask comparison, with no
+sharpening, text reconstruction or application modification. The original
+review image was not changed. The affected heading, group, variant and
+selected count are present in its pixel data.
+
+Native `fromSurface:false` captures also have a black lower region outside
+the host view. A bounded owned-window resize experiment did not remove that
+region and was **not adopted**. It does not establish an application defect.
+No claim is made about the exact internal stage at which scaled image
+inspection lost the text. The original-pixel evidence contradicts the claimed
+application text omission; independent review must assess that evidence.
+There is no product rendering “fix” here and no third recovery strategy.
+
+The two bounded diagnostic runs each passed one phone journey and exited
+naturally: `4d7-paint-compare-01` (53.0 s) and `4d7-paint-compare-02` (50.6 s).
+Their complete competing captures remain under the corresponding
+`/tmp/kotr27-4d7-paint-compare-01` and `-02` directories. The permanent test
+retains the same-state capture comparison, but not the ineffective resize
+experiment. It does not label every scaled preview a reliable text proof.
+
+```sh
+KOTR_PLAN_EVIDENCE=/tmp/kotr27-4d7-recovery-final-evidence node --test --test-concurrency=1 --test-timeout=180000 --test-name-pattern='planner fixture teardown|packaged planner 320px|Plan usability|packaged planner: storage denial' tests/trip-planner-browser.mjs
+# 5 passed, 0 failed/cancelled/skipped; natural exit 0, 172.8 seconds.
+# Shell: 4d7-recovery-final-native.
+node --test --test-timeout=180000 tests/trip-route-graphics.mjs tests/trip-planner.mjs
+# 13 passed, natural exit 0. Shell: 4d7-recovery-final-model.
+node tools/build-release.mjs /tmp/kotr27-4d7-recovery-final-public
+diff -rq /tmp/kotr27-4d7-axis-final-public /tmp/kotr27-4d7-recovery-final-public
+# Successful build; no byte differences. Shell: 4d7-recovery-final-build.
+```
+
+The four required native cases ran together with the teardown regression.
+Scrolled 375px profiles, 320px/200% labels, actual profile transition events
+and reduced-motion state were checked again; screenshots were inspected.
+Only tests and this evidence document changed in this pass.
+All 300 other files in the parent's recovery baseline retain their hashes;
+HEAD/branch remain unchanged and the index is empty. Final syntax and
+whitespace checks passed.
+**Current immutable artifact:** `/tmp/kotr27-4d7-recovery-final-public`,
+same accepted-axis release
+`61d736e02c4cd4c8e1178d63df99435cf0b2c13b6a0bcd8d7ca3109a7bb427ea`.
+Fresh independent final PASS is still required; no commit or publication
+has been performed.
+
+### Shared preservation disposition from independent review
+
+Reviewer `02bd9aa6` supplied eight passing sentinels covering atomic
+commit/update/withdrawal, peer revocation/discovery and MET isolation.
+These were not rerun: this correction changes no shipped runtime bytes.
+The global recording Forget case failed at final-reload readiness at
+`tests/local-routes-browser.mjs:840`, through its readiness helper at line 72.
+The same failure reproduced on untouched
+`f5210902c892b68bc1304f47afb35c90199c57c2`, with identical test/helper files.
+This is baseline readiness failure, not a demonstrated privacy regression;
+the final assertion was **not executed and is not reported as passed**.
+No unrelated engine repair or blanket waiver is inferred. The sole broad
+sweep remains explicitly failed/incomplete as recorded above.
+
+### Original focused failure output for independent review
+
+The completed **57-pass/9-fail** run is shell **`4d7-focused-browsers`**, exit 1.
+Its complete result is retained in this native session's `events.jsonl`,
+event **`92585d4a-9e80-4ea4-a5e4-ecfa6c71aeb8`** (tool result content).
+Reading the completed shell again can return only its terminal status;
+use that retained event for the original stacks, without rerunning the suite.
+The original locations below refer to that run's source line numbers:
+
+| Test location | Observed failure |
+| --- | --- |
+| `tests/offline-packs.mjs:285` real atomic commit | `Runtime.evaluate` unanswered in 15 seconds |
+| `tests/offline-packs.mjs:443` atomic update | Same 15-second DevTools timeout |
+| `tests/preferences-browser.mjs:418` superseded discovery, `none` | Timed out waiting for visible `#route-pace` |
+| `tests/preferences-browser.mjs:558` queued preferences grant | Same visible-pace readiness timeout |
+| `tests/route-comparison-browser.mjs:87` 1280px | Shell/shared-analysis readiness timeout |
+| `tests/route-pace-browser.mjs:233` unsupported sensitivity | Shell/shared-analysis readiness timeout |
+| `tests/trip-planner-browser.mjs:53` 320px | Planner/shell readiness timeout |
+| `tests/trip-planner-browser.mjs:195`, both usability viewports | Full radio-name assertion at original line 271; subsequently corrected for actual uppercase AX text and passed |
+
+The seven timeout failures remain failures of that run, not privacy passes or
+proven regressions. This axis-only correction does not resolve their causality.
+
+Owned delivery paths are `assets/site.css`, `js/site-shell.mjs`,
+`js/trip-planner-view.mjs`, new `js/trip-route-graphics.mjs`,
+`tools/build-release.mjs`, `tests/trip-planner-browser.mjs`, new
+`tests/trip-route-graphics.mjs`, this document, and the single added helper
+architecture bullet in `docs/sparc/ride-planner-redesign-implementation.md`.
+The parent's PRD revision remains untouched. Syntax checks on the six changed
+JavaScript files and `git diff --check` passed. The preservation check matched
+all 293 baseline-file fingerprints outside the owned paths, including foreign
+work and the parent PRD. HEAD remains
+`eb82719aa608d34f5fa1738e7afc67dea36c2fff` on `feat/kotr27-4d7`, with the
+unchanged empty index. No staging, commit, Beads mutation, publication or
+shared-preview changes have been performed.
+
+### Final independent release acceptance · 2026-11-30
+
+Fresh reviewer `a616a636` returned **PASS for the exact scoped kotr27-4d7
+delivery**, including P0.9 visual acceptance. Independently inspected desktop,
+phone, selected and scrolled views confirm the editorial design, meaningful
+route/profile comparison, clear selection, readable 14 px / 28 px enlarged
+axes and observed .35-second transitions with reduced-motion alternatives.
+
+The alleged paint omissions were refuted using the original reviewer PNG:
+all four enlarged crops are exact nearest-neighbour reproductions containing
+the reported text. Original/full-page/native-view variant masks each contain
+the same 239 dark pixels. This corrects an image-inspection error; no application
+rendering fix is claimed. Ordered fixture teardown also passed independently.
+
+```sh
+KOTR_PLAN_EVIDENCE=/tmp/kotr27-4d7-final-independent-03 node --test --test-reporter=tap --test-concurrency=1 --test-timeout=180000 --test-name-pattern='planner fixture teardown|packaged planner 320px|Plan usability|packaged planner: storage denial' tests/trip-planner-browser.mjs
+# 5/5 passed, natural exit 0 in 135.4 seconds.
+node --test --test-reporter=tap --test-timeout=180000 tests/trip-route-graphics.mjs tests/trip-planner.mjs
+# 13/13 passed.
+```
+
+Six JavaScript syntax checks and scoped `git diff --check` passed. An independent
+rebuild matched all 77 files of `/tmp/kotr27-4d7-recovery-final-public`, release
+`61d736e02c4cd4c8e1178d63df99435cf0b2c13b6a0bcd8d7ca3109a7bb427ea`.
+The parent verified all 302 file fingerprints, HEAD, branch, index/diffs and
+canonical Beads state unchanged after review.
+
+The eight prior independent shared-sentinel passes remain valid. The original
+broad sweep remains **FAILED/INCOMPLETE**, and the baseline global Forget
+reload-readiness failure leaves its final assertion unexecuted. Neither is
+reported as passed. There is no remaining concrete task acceptance blocker;
+nonprogress recovery remains **2/2 consumed**. This approval covers the Plan
+delivery, not a whole-site visual audit or verification of deployment.
+
+## Historical rider-first redesign · kotr27-2jw (2026-11-29)
 
 Requirements and architecture:
 `prd/ride-planner-redesign.md`, `sparc/ride-planner-redesign-implementation.md`.

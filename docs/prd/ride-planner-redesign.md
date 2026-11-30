@@ -1,10 +1,19 @@
 # PRD: A rider-first trip planner
 
-Status: Approved by all five Feature Forge expert perspectives.
+Status: Visual redesign required. The user rejected the first implementation;
+its functional review is not approval of the revised visual requirements.
 
 ## Origin and evidence
 
 User observation: "Now let's turn our attention and love to https://ebowman.github.io/kotr27/explore.html?area=plan -- it's a total train wreck. Unusable. \"source label; calendar unverified\" in the UI. Needs a thorough /feature-forge pass"
+
+Subsequent requirement: "Beautifully designed as if by a world-class designer
+is one more thing to add to the list of requirements"
+
+The user rejected the initial result as "by agents for agents" and "HTML 2
+walls of text", asking for an amazing, user-friendly website with incredible
+graphic effects and appeal. This feedback supersedes the original internal
+visual approval. A tidier form is not an acceptable design outcome.
 
 Fresh isolated Chrome inspection of the published site found the trip builder
 starting 3,800 CSS pixels below the top on a 1440 x 1000 desktop. The document
@@ -28,6 +37,10 @@ actual expert responses, not simulated votes.
 Help a rider choose the rides they want, compare alternatives, understand the
 size of their trip and take the next useful action. No account, server,
 terrain request or rider measurements are required.
+
+Make that experience beautiful and compelling enough to inspire a rider to
+explore. World-class visual design is a core product requirement, alongside
+usability and correctness, not a finishing touch or a synonym for clean CSS.
 
 This is a personal ride shortlist, not an organizer-published calendar.
 Retain the listed event dates and explain once that the riding schedule is
@@ -100,18 +113,34 @@ silently add routes or conceal a changed saved revision.
    choice remains. Use a persistent polite status region for concise
    totals updates without replacing the focused content or announcing
    the entire planner. Primary targets should be at least 44 x 44 px.
+9. **Experience world-class visual design.** Deliver a distinctive,
+   landscape-led cycling experience with an art-directed composition,
+   expressive typography, rich route/elevation graphics, coherent visual
+   hierarchy and polished interaction states. Graphics must carry useful
+   information or establish a deliberate sense of place; a stack of
+   bordered text cards with decorative icons does not meet this criterion.
+   Selection, comparison and transitions should feel direct and tactile,
+   with purposeful motion, reduced-motion alternatives and no loss of
+   accessibility or responsiveness. Keep first-screen choices discoverable;
+   do not exchange the wall of text for an obstructive splash screen.
+   Judge actual rendered desktop and phone views, including initial and
+   selected states, and observe motion in the browser. Passing functional
+   tests or geometry checks cannot substitute for visual acceptance.
+   Independent review must explicitly assess this criterion and cite the
+   rendered evidence. The rejected initial design is not an acceptable
+   visual reference or a previously approved treatment to preserve.
 
 ## P1 design opportunities
 
-Use concise terrain/route context or existing lightweight elevation graphics
-if they help compare variants without adding a new mapping dependency.
-Avoid turning the redesign into a dashboard of competing widgets.
+Comparison deltas and additional route context remain optional. Meaningful
+route graphics and art direction are now mandatory under P0.9. Avoid turning
+the redesign into a dashboard of competing widgets.
 
-The existing cream, deep-green and warm-accent visual language can support a
-more compact, deliberate composition. Keep typography, spacing, headings,
-buttons and selected cards consistent with the released rider-first site.
+The existing palette is available, not a restriction on creative quality.
+Build a coherent visual system rather than inheriting the rejected form's
+typography, spacing and button treatment.
 
-## Agreed design direction
+## Revised design direction
 
 Use "Choose your rides" and "Your selected rides", not a completed calendar.
 The four groups are Warm-up, Vicentine Hills, Monte Grappa / Asolo and
@@ -120,13 +149,16 @@ listed event range is 20-24 May 2027, with riding dates and departure
 details still to be confirmed. Short/long are source variants, not fitness
 or difficulty recommendations.
 
-Use paired cards on desktop and stacked cards on phones, explicit units
-and tabular metric numerals, restrained selected-card borders/fill and
-visible native checked state. Keep the desktop heading around 48 px and
-phone heading around 36 px, with 16 px phone gutters and body/control text.
-No full-height hero, horizontal carousel or sticky phone overlay. Defer
-optional elevation graphics until the essential layout and native flows
-pass.
+Aim for a premium editorial cycling experience and an interactive route
+atlas, not an administrative dashboard. Establish a strong visual opening,
+make route alternatives visually distinctive, and let the selected trip take
+shape graphically. Use real cleared route data for meaningful diagrams;
+decorative landscape artwork must not pretend to be verified terrain.
+Preserve explicit units, accessible native selection and independent preview/
+download actions. Choose exact composition and typography from rendered
+desktop/phone evidence rather than treating the previous font sizes and
+plain-card layout as binding. No unsolicited external provider requests or
+uncleared imagery; rich local SVG/CSS graphics are viable on a static site.
 
 Use the existing unrounded analysis distance and derived 250 m-window
 ascent consistently for cards and aggregate totals; round only for display.
@@ -161,6 +193,9 @@ persistence opt-in/forget, same-document navigation, accessibility and
 responsive geometry. New usability checks must fail against the old layout.
 Retain privacy/weather/offline and legacy routing regressions. Inspect actual
 desktop and phone screenshots and complete a natural end-to-end walkthrough.
+Evaluate P0.9 as its own acceptance gate: the visual design must be compelling,
+coherent and polished, not merely usable or free of overflow. Show a working
+visual candidate before spending another long cycle certifying its behavior.
 Build the public artifact and use the repository's broader suite to detect
 regressions; report any baseline failure honestly.
 
@@ -170,6 +205,9 @@ commits/closes it. Preserve unrelated installer edits and existing untracked
 documents. Do not publish automatically; hand off the reviewed local result.
 
 ## Consensus
+
+The following is historical approval of the first functional brief, not
+approval of P0.9 or of the user's rejected visual result.
 
 Round one: product, design, engineering and cycling-trip domain approved.
 UX requested direct native card selection, decision-point persistence
