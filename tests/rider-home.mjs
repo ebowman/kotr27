@@ -11,6 +11,11 @@ import { join, extname } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { build } from '../tools/build-release.mjs';
 import { browser, until } from './browser.mjs';
+import { createHash } from 'node:crypto';
+import { crc32, deflateSync, inflateSync } from 'node:zlib';
+import { readRoutePack } from '../tools/route-pack.mjs';
+import { createAnalysisStore } from '../js/trip-planner.mjs';
+import { positionAt } from '../js/route-analysis.mjs';
 
 async function fixture(t,{cameraBaseline}={}) {
   const tmp=await mkdtemp(join(tmpdir(),'kotr-home-'));
@@ -3307,3 +3312,558 @@ test('built root live Chrome: Grappa play, off-rider manual pan/zoom/return, rou
     t.diagnostic(JSON.stringify({width,height,manual:manual.proof,returned:returned.proof}));
   }
 });
+
+// nvn.3: independent, opt-in measurement. No comparison/pin flow, retired
+// viewpoint, production cache policy, cache disabling, or timeout retries.
+// Keep this workload/version fixed for .4/.5, including failed checkpoints.
+const cacheJourneyVersion='nvn3-v1';
+const cacheSyntheticVersion='public-route-surface-v2';
+function cacheTile(url) {
+  let path;
+  try {path=new URL(url).pathname;} catch {return null;}
+  const m=path.match(/\/(mapbox\.satellite|mapbox\.mapbox-terrain-dem-v1|nvn3-satellite|nvn3-dem)\/(\d+)\/(\d+)\/(\d+)([^/]*)$/);
+  if(!m)return null;
+  const source=m[1].includes('satellite')?'satellite':'dem';
+  return {source,z:Number(m[2]),key:`${source}/${m[2]}/${m[3]}/${m[4]}${m[5]}`};
+}
+const cacheDigest=value=>createHash('sha256').update(value).digest('hex');
+function cacheNetwork() {
+  const rows=[],pending=new Map();
+  let phase='setup';
+  return {rows,setPhase(value){phase=value;},
+    async settle() {
+      // One bounded passive drain, not a workload/request retry. Canceled
+      // requests are terminal but their missing loadingFinished bytes unknown.
+      const start=performance.now();
+      while(rows.some(r=>r.finish===undefined&&!r.failed)&&performance.now()-start<1000)await sleep(25);
+      return {waitMs:performance.now()-start,pending:rows.filter(r=>r.finish===undefined&&!r.failed).length};
+    },onEvent(e) {
+    const p=e.params;
+    if(e.method==='Network.requestWillBeSent') {
+      const tile=cacheTile(p.request.url);
+      if(tile){const row={...tile,phase,start:p.timestamp};
+        rows.push(row);pending.set(p.requestId,row);}
+    }
+    const row=pending.get(p?.requestId);if(!row)return;
+    if(e.method==='Network.requestServedFromCache')row.servedFromCache=true;
+    if(e.method==='Network.responseReceived')Object.assign(row,{
+      status:p.response.status,disk:!!p.response.fromDiskCache,worker:!!p.response.fromServiceWorker,
+      response:p.timestamp,
+    });
+    if(e.method==='Network.responseReceivedExtraInfo')row.wireStatus=p.statusCode;
+    if(e.method==='Network.loadingFinished')Object.assign(row,{bytes:p.encodedDataLength,finish:p.timestamp});
+    if(e.method==='Network.dataReceived') {
+      row.encodedChunkBytes=(row.encodedChunkBytes??0)+p.encodedDataLength;
+      row.decodedChunkBytes=(row.decodedChunkBytes??0)+p.dataLength;
+    }
+    if(e.method==='Network.loadingFailed')Object.assign(row,{failed:true,canceled:!!p.canceled,failedAt:p.timestamp});
+  }};
+}
+function cacheSourceSummary(network,attempts,cache) {
+  return Object.fromEntries(['satellite','dem'].map(source=>{
+    const n=network.filter(r=>r.source===source),a=attempts.filter(r=>r.source===source);
+    const c=cache.filter(r=>r.source===source),matches=c.filter(r=>r.name==='match');
+    return [source,{
+      transformAttempts:a.length,uniqueAttemptedTiles:new Set(a.map(r=>r.key)).size,
+      uniqueAttemptedIdentities:[...new Set(a.map(r=>cacheDigest(r.key)))].sort(),
+      cdpRequests:n.length,uniqueCDPTiles:new Set(n.map(r=>r.key)).size,
+      loadingFinished:n.filter(r=>r.finish!==undefined).length,
+      transferredBytesObserved:n.reduce((sum,r)=>sum+(r.bytes??0),0),
+      transferredBytesTotal:n.every(r=>r.bytes!==undefined)?n.reduce((sum,r)=>sum+r.bytes,0):null,
+      transferredBytesComplete:n.every(r=>r.bytes!==undefined),
+      requestsWithPositiveTransferredBytes:n.filter(r=>r.bytes>0).length,
+      incompleteOrFailed:n.filter(r=>r.finish===undefined).length,
+      canceled:n.filter(r=>r.canceled).length,
+      failedNotCanceled:n.filter(r=>r.failed&&!r.canceled).length,
+      pending:n.filter(r=>r.finish===undefined&&!r.failed).length,
+      unfinishedEncodedChunkBytesObserved:n.filter(r=>r.finish===undefined)
+        .reduce((sum,r)=>sum+(r.encodedChunkBytes??0),0),
+      unfinishedChunkObservations:n.filter(r=>r.finish===undefined&&r.encodedChunkBytes!==undefined).length,
+      chunkObservation:'CDP dataReceived payload only, not loadingFinished total/header/TLS bytes',
+      diskHits:n.filter(r=>r.disk).length,serviceWorkerHits:n.filter(r=>r.worker).length,
+      memoryOrOtherCacheSignals:n.filter(r=>r.servedFromCache&&!r.disk&&!r.worker).length,
+      memoryHits:null, // CDP servedFromCache does not uniquely identify memory.
+      revalidated304:n.filter(r=>r.wireStatus===304||r.status===304).length,
+      wireStatusUnknown:n.filter(r=>r.wireStatus===undefined).length,
+      revalidationObservation:'304 only; extra-info may be absent',
+      sdkCacheMatchCalls:matches.length,sdkCacheResponseMatches:matches.filter(r=>r.hit).length,
+      sdkFreshResponseMatches:matches.filter(r=>r.fresh).length,
+      sdkCacheHits:matches.length?matches.filter(r=>r.fresh).length:null,
+      sdkCachePuts:c.filter(r=>r.name==='put'&&r.end!==undefined&&!r.error).length,
+      sdkCacheObservation:'page realm only; fresh matches follow pinned SDK predicate, worker consumption unknown',
+      zooms:[...new Set(a.map(r=>r.z))].sort((a,b)=>a-b),
+    }];
+  }));
+}
+
+// Installed before SDK initialization; transparent calls/results, no tile
+// requests of our own. Raw public tile keys exist only in process memory;
+// retained evidence uses aggregate counts and SHA256 normalized identities.
+function installCacheJourney(tileOrigin,settlementObserver) {
+  const state=window.cacheJourney={attempts:[],cache:[],maps:[],decode:[],longTasks:[],phase:'setup'};
+  const tile=window.cacheJourneyTile;
+  for(const name of ['match','put','delete']) {
+    const original=Cache.prototype[name];
+    Cache.prototype[name]=function(...args) {
+      const identity=tile(typeof args[0]==='string'?args[0]:args[0]?.url);
+      const row=identity?{...identity,name,phase:state.phase,start:performance.now()}:null;
+      if(row)state.cache.push(row);
+      const result=original.apply(this,args);
+      if(row)result.then(value=>{
+        row.end=performance.now();
+        if(name==='match') {
+          row.hit=!!value;
+          row.fresh=!!value&&new Date(value.headers.get('Expires')||0)>Date.now()&&
+            !/(?:^|,)\s*no-cache\b/i.test(value.headers.get('Cache-Control')||'');
+        }
+      },()=>{row.error=true;});
+      return result;
+    };
+  }
+  if(window.createImageBitmap) {
+    const original=window.createImageBitmap;
+    window.createImageBitmap=function(...args) {
+      const row={phase:state.phase,start:performance.now()};state.decode.push(row);
+      const result=original.apply(this,args);
+      result.then(()=>{row.end=performance.now();},()=>{row.error=true;});
+      return result;
+    };
+  }
+  state.longTasksSupported=PerformanceObserver.supportedEntryTypes.includes('longtask');
+  if(state.longTasksSupported)new PerformanceObserver(list=>{
+    for(const entry of list.getEntries())state.longTasks.push({phase:state.phase,duration:entry.duration});
+  }).observe({type:'longtask',buffered:true});
+  Object.defineProperty(window,'mapboxgl',{configurable:true,set(gl){
+    Object.defineProperty(window,'mapboxgl',{value:gl,configurable:true});
+    state.sdkVersion=gl.version;
+    gl.Map=new Proxy(gl.Map,{construct(T,args){
+      const options=args[0],transform=options.transformRequest;
+      if(tileOrigin) {
+        // Only synthetic sources change. Native detail ceilings, tile sizes,
+        // camera and production imagery/DEM proof are NOT relaxed.
+        options.testMode=true;
+        options.style.sources.satellite={type:'raster',
+          tiles:[tileOrigin+'/nvn3-satellite/{z}/{x}/{y}.png'],tileSize:256,maxzoom:22};
+        options.style.sources['rider-dem']={type:'raster-dem',
+          tiles:[tileOrigin+'/nvn3-dem/{z}/{x}/{y}.png'],tileSize:512,maxzoom:14};
+      }
+      options.transformRequest=function(url,type) {
+        const identity=type==='Tile'?tile(url):null;
+        if(identity)state.attempts.push({...identity,phase:state.phase,at:performance.now()});
+        return transform.apply(this,arguments);
+      };
+      const m=window.cacheJourneyMap=new T(...args);
+      const row={created:performance.now(),renders:0,renderCPUms:0,renderMaxMs:0,sourceEvents:{},
+        nativeRenderObservable:typeof m._render==='function'};
+      state.maps.push(row);
+      if(row.nativeRenderObservable) {
+        const render=m._render;
+        m._render=function(...args) {
+          const start=performance.now();
+          try{return render.apply(this,args);}finally{
+            const ms=performance.now()-start;row.renderCPUms+=ms;row.renderMaxMs=Math.max(row.renderMaxMs,ms);
+          }
+        };
+      }
+      const sequence=()=>JSON.parse(document.getElementById('terrain').dataset.pose||'{}').sequence;
+      m.on('idle',()=>{row.idleSequence=sequence();});
+      m.on('render',()=>{row.renders++;});
+      m.on('sourcedata',e=>{if(['satellite','rider-dem'].includes(e.sourceId))
+        row.sourceEvents[e.sourceId]=(row.sourceEvents[e.sourceId]||0)+1;});
+      m.on('remove',()=>{row.removed=true;});
+      state.wait=view=>new Promise(resolve=>{
+        const el=document.getElementById('terrain'),start=performance.now();
+        const read=()=>({online:document.getElementById('player').classList.contains('online'),
+          status:document.getElementById('terrain-status').textContent,
+          transition:el.dataset.transition==='true',moving:m.isMoving(),loaded:m.areTilesLoaded(),
+          sequence:sequence(),view,distanceM:Number(el.dataset.distance),
+          proof:JSON.parse(el.dataset.frame||'{}')});
+        const finish=(ok,s)=>resolve({ok,waitMs:performance.now()-start,view,
+          online:s.online,transition:s.transition,moving:s.moving,loaded:s.loaded,
+          proof:Object.fromEntries(['ok','current','imagery','elevation','road','depth','aligned','clear']
+            .map(key=>[key,s.proof[key]??null])),
+          sourceLimits:{satellite:m.getSource('satellite')?.maxzoom??null,dem:m.getSource('rider-dem')?.maxzoom??null},
+          sourceTiles:Object.fromEntries(['satellite','rider-dem'].map(id=>{
+            const c=m.style?._otherSourceCaches?.[id],tiles=Object.values(c?._tiles??{});
+            return [id,{active:c?tiles.length:null,loaded:tiles.filter(t=>t.state==='loaded').length,
+              zooms:[...new Set(tiles.map(t=>t.tileID.canonical.z))].sort((a,b)=>a-b),
+              retained:c?._cache?.order?.length??null}];
+          }))});
+        let cancel;
+        const timer=setTimeout(()=>{cancel();finish(false,read());},14000);
+        cancel=settlementObserver(read,check=>{
+          const idle=()=>check('idle'),render=()=>check('render'),observer=new MutationObserver(render);
+          observer.observe(el,{attributes:true,attributeFilter:['data-frame']});
+          m.on('idle',idle);m.on('render',render);
+          if(row.idleSequence!==undefined&&row.idleSequence===sequence())queueMicrotask(idle);
+          return ()=>{observer.disconnect();m.off('idle',idle);m.off('render',render);};
+        },result=>{clearTimeout(timer);finish(!result.error,result.state);});
+        m.triggerRepaint();
+      });
+      return m;
+    }});
+  }});
+}
+
+// Deterministic cacheable HTTP tiles, not Fetch.fulfill/no-store cache claims.
+// A static public-route-derived field, NOT provider/geographic qualification.
+// The old flat 100m fixture contradicted A's 465.8m forward-seek elevation:
+// frameEvidence correctly rejects that >300m mismatch. No proof override.
+function cacheFixturePNG(size,heightAtPixel) {
+  const u32=n=>{const b=Buffer.alloc(4);b.writeUInt32BE(n);return b;};
+  const chunk=(type,data)=>{const b=Buffer.concat([Buffer.from(type),data]);
+    return Buffer.concat([u32(data.length),b,u32(crc32(b))]);};
+  const rows=Buffer.alloc(size*(1+size*3));
+  for(let y=0;y<size;y++)for(let x=0;x<size;x++) {
+    const v=heightAtPixel?Math.round((heightAtPixel(x,y)+10000)*10):0;
+    const i=y*(1+size*3)+1+x*3;
+    rows[i]=heightAtPixel?v>>16:40+(x%16)*3;
+    rows[i+1]=heightAtPixel?(v>>8)&255:90+(y%16)*3;
+    rows[i+2]=heightAtPixel?v&255:70;
+  }
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),
+    chunk('IHDR',Buffer.concat([u32(size),u32(size),Buffer.from([8,2,0,0,0])])),
+    chunk('IDAT',deflateSync(rows)),chunk('IEND',Buffer.alloc(0))]);
+}
+const cacheMercator=point=>[(point.lon+180)/360,
+  (1-Math.asinh(Math.tan(point.lat*Math.PI/180))/Math.PI)/2];
+async function cachePublicTerrain() {
+  const {pack}=await readRoutePack('.'),load=createAnalysisStore(pack,p=>readFile(p));
+  const analyses=await Promise.all(['rwgps-57873183','rwgps-57874024'].map(id=>{
+    const route=pack.catalog.routes.find(r=>r.id===id);assert.ok(route);
+    return load(id,route.currentRevisionId);
+  }));
+  const points=[];
+  // Fixed 100m spatial samples of both entire public routes, independent of
+  // view, seek or request ordering. No private routes or provider DEM fetched.
+  for(const a of analyses)for(let distance=0;distance<=a.distanceM;distance+=100) {
+    const p=positionAt(a,distance);
+    points.push({xy:cacheMercator(p),height:p.rawElevationM});
+  }
+  const tree=(points,depth=0)=>{
+    if(!points.length)return null;
+    const axis=depth%2;
+    points.sort((a,b)=>a.xy[axis]-b.xy[axis]);
+    const mid=Math.floor(points.length/2);
+    const point=points[mid],left=tree(points.slice(0,mid),depth+1),right=tree(points.slice(mid+1),depth+1);
+    return {point,axis,left,right,
+      minX:Math.min(point.xy[0],left?.minX??Infinity,right?.minX??Infinity),
+      maxX:Math.max(point.xy[0],left?.maxX??-Infinity,right?.maxX??-Infinity),
+      minY:Math.min(point.xy[1],left?.minY??Infinity,right?.minY??Infinity),
+      maxY:Math.max(point.xy[1],left?.maxY??-Infinity,right?.maxY??-Infinity)};
+  };
+  const root=tree(points),softening=(25/40075016.68557849)**2;
+  const height=(x,y)=>{
+    const nearest=[];
+    const visit=node=>{
+      if(!node)return;
+      // Exact nearest-neighbour pruning, not a coarser DEM. Axis-only search
+      // visits most route anchors for pixels far from a thin winding route;
+      // subtree bounds eliminate that CPU cost without changing any weights.
+      const boxX=Math.max(node.minX-x,0,x-node.maxX),boxY=Math.max(node.minY-y,0,y-node.maxY);
+      if(nearest.length===8&&boxX*boxX+boxY*boxY>nearest[7].d2)return;
+      const dx=x-node.point.xy[0],dy=y-node.point.xy[1],d2=dx*dx+dy*dy;
+      if(nearest.length<8||d2<nearest[7].d2) {
+        let i=nearest.length;
+        while(i>0&&d2<nearest[i-1].d2)i--;
+        nearest.splice(i,0,{d2,height:node.point.height});
+        if(nearest.length>8)nearest.pop();
+      }
+      const delta=node.axis===0?dx:dy,first=delta<0?'left':'right',second=delta<0?'right':'left';
+      visit(node[first]);
+      if(nearest.length<8||delta*delta<nearest[7].d2)visit(node[second]);
+    };
+    visit(root);
+    let total=0,weights=0;
+    for(const p of nearest){const w=1/(p.d2+softening);total+=w*p.height;weights+=w;}
+    return total/weights;
+  };
+  const tile=(z,x,y)=>cacheFixturePNG(512,(px,py)=>
+    height((x+(px+.5)/512)/2**z,(y+(py+.5)/512)/2**z));
+  return {height,tile,analyses,provenance:{
+    version:cacheSyntheticVersion,anchors:points.length,sampleDistanceM:100,neighbors:8,
+    softeningMercatorM:25,formula:'inverse-squared-distance weighted nearest eight public-route samples',
+    identities:analyses.map(a=>a.identity),
+    heightRangeM:[Math.min(...points.map(p=>p.height)),Math.max(...points.map(p=>p.height))],
+  }};
+}
+async function cacheTileServer(t) {
+  const surface=await cachePublicTerrain(),satellite=cacheFixturePNG(256),dem=new Map(),requests=[],tileHashes={},generation=[];
+  const server=createServer((req,res)=>{
+    const identity=cacheTile('http://localhost'+req.url);
+    if(!identity)return res.writeHead(404).end();
+    requests.push(identity.source);
+    if(identity.source==='dem'&&!dem.has(identity.key)) {
+      const [,z,x,y]=identity.key.match(/^dem\/(\d+)\/(\d+)\/(\d+)/);
+      const start=performance.now();
+      const body=surface.tile(Number(z),Number(x),Number(y));
+      generation.push({identity:cacheDigest(identity.key),ms:performance.now()-start});
+      dem.set(identity.key,body);tileHashes[cacheDigest(identity.key)]=cacheDigest(body);
+    }
+    res.writeHead(200,{'Content-Type':'image/png','Cache-Control':'public, max-age=3600',
+      'Access-Control-Allow-Origin':'*','Timing-Allow-Origin':'*'}).end(identity.source==='dem'?dem.get(identity.key):satellite);
+  });
+  t.after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));});
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  return {origin:`http://127.0.0.1:${server.address().port}`,requests,generation,
+    hashes:{satellite:cacheDigest(satellite),dem:tileHashes},surface:surface.provenance};
+}
+
+test('cache journey synthetic DEM agrees with public route elevations without weakening the native proof',async t=>{
+  const surface=await cachePublicTerrain(),a=surface.analyses[0];
+  assert.equal(positionAt(a,a.distanceM*.2).rawElevationM,465.8);
+  assert.ok(Math.abs(465.8-100)>300,'Old constant fixture necessarily fails the production elevation check');
+  const tiles=new Map(),generation=[];
+  const baselineHashes=new Map([[10,'bf183cab13401a18c8807a166c1758ac810c46bc9e9e7a87d07f7574e63a5ef3'],
+    [12,'fae0a9abd57edd455d3cf4d13b289853679873a03d3077c5ce2170248f229bf8']]);
+  const forward=cacheMercator(positionAt(a,a.distanceM*.2));
+  const pixel=(z,tx,ty,px,py)=>{
+    const key=[z,tx,ty].join('/');
+    if(!tiles.has(key)) {
+      const start=performance.now();
+      const png=surface.tile(z,tx,ty),idat=[];
+      generation.push(performance.now()-start);
+      if(baselineHashes.has(z)&&tx===Math.floor(forward[0]*2**z)&&ty===Math.floor(forward[1]*2**z))
+        assert.equal(cacheDigest(png),baselineHashes.get(z),'Optimization preserves already measured DEM bytes exactly');
+      for(let offset=8;offset<png.length;) {
+        const length=png.readUInt32BE(offset),type=png.toString('ascii',offset+4,offset+8);
+        if(type==='IDAT')idat.push(png.subarray(offset+8,offset+8+length));
+        offset+=length+12;
+      }
+      tiles.set(key,inflateSync(Buffer.concat(idat)));
+    }
+    const bytes=tiles.get(key),i=py*(1+512*3)+1+px*3;
+    return -10000+(bytes[i]*65536+bytes[i+1]*256+bytes[i+2])*.1;
+  };
+  for(const a of surface.analyses)for(const fraction of [0,.1,.2]) {
+    const p=positionAt(a,a.distanceM*fraction),[x,y]=cacheMercator(p);
+    assert.ok(Math.abs(surface.height(x,y)-p.rawElevationM)<100,'Static public-route surface agrees with the fixture route');
+    for(const z of [10,12,14]) {
+      const tx=Math.floor(x*2**z),ty=Math.floor(y*2**z),px=(x*2**z-tx)*512-.5,py=(y*2**z-ty)*512-.5;
+      const x0=Math.floor(px),y0=Math.floor(py),fx=px-x0,fy=py-y0;
+      const at=(sx,sy)=>pixel(z,tx+Math.floor(sx/512),ty+Math.floor(sy/512),(sx+512)%512,(sy+512)%512);
+      const low=at(x0,y0)*(1-fx)+at(x0+1,y0)*fx,high=at(x0,y0+1)*(1-fx)+at(x0+1,y0+1)*fx;
+      const decoded=low*(1-fy)+high*fy;
+      assert.ok(Math.abs(decoded-p.rawElevationM)<100,'Native 512px PNG sampling stays within the unchanged 300m proof tolerance');
+    }
+  }
+  assert.ok(surface.provenance.heightRangeM[1]-surface.provenance.heightRangeM[0]>500,'Not flat terrain');
+  t.diagnostic(JSON.stringify({nativeDEMTiles:tiles.size,generationMs:generation.reduce((a,b)=>a+b,0),
+    maxTileGenerationMs:Math.max(...generation)}));
+});
+
+test('cache journey accounting distinguishes attempts, freshness, incomplete transfers and cache signals',()=>{
+  assert.equal(cacheTile('https://api.mapbox.com/v4/mapbox.satellite/14/1/2.jpg?access_token=secret').key,
+    cacheTile('https://api.mapbox.com/v4/mapbox.satellite/14/1/2.jpg?sku=other').key);
+  assert.equal(cacheTile('https://api.mapbox.com/v4/mapbox.satellite.json'),null);
+  const a={source:'satellite',key:'satellite/14/1/2.jpg',z:14};
+  const result=cacheSourceSummary([{...a,finish:1,bytes:0,disk:true},
+    {...a,failed:true},{...a,finish:2,bytes:30,wireStatus:304,servedFromCache:true}],
+  [a,a],[{...a,name:'match',hit:true,fresh:false},{...a,name:'match',hit:true,fresh:true}]);
+  assert.equal(result.satellite.transformAttempts,2);assert.equal(result.satellite.uniqueAttemptedTiles,1);
+  assert.equal(result.satellite.transferredBytesObserved,30);assert.equal(result.satellite.transferredBytesComplete,false);
+  assert.equal(result.satellite.transferredBytesTotal,null);
+  assert.equal(result.satellite.pending,0);assert.equal(result.satellite.failedNotCanceled,1);
+  assert.equal(result.satellite.sdkFreshResponseMatches,1);assert.equal(result.satellite.revalidated304,1);
+  assert.equal(result.satellite.memoryHits,null);assert.equal(result.dem.sdkCacheHits,null);
+  assert.ok(!JSON.stringify(result).includes('secret'));
+  const trace=cacheNetwork(),requestId='synthetic';
+  trace.onEvent({method:'Network.requestWillBeSent',params:{requestId,timestamp:1,
+    request:{url:'https://example.test/nvn3-satellite/14/1/2.png'}}});
+  trace.onEvent({method:'Network.dataReceived',params:{requestId,encodedDataLength:100,dataLength:120}});
+  trace.onEvent({method:'Network.loadingFailed',params:{requestId,timestamp:2,canceled:true}});
+  const canceled=cacheSourceSummary(trace.rows,[],[]).satellite;
+  assert.equal(canceled.canceled,1);assert.equal(canceled.pending,0);
+  assert.equal(canceled.unfinishedEncodedChunkBytesObserved,100);
+  assert.equal(canceled.transferredBytesObserved,0,'Chunk bytes never impersonate a completed transfer');
+  assert.equal(canceled.transferredBytesTotal,null);
+});
+
+for(const mode of ['synthetic','provider'])for(const [width,height] of [[1440,900],[375,812]]) {
+  test(`cache journey baseline ${mode} ${width}`,{
+    skip:process.env.KOTR_CACHE_MEASURE===mode?false:'Opt-in bounded cache measurement',
+  },async t=>{
+    assert.ok(!process.env.KOTR_INTEGRATION_BUILD,'Always build this exact worktree for comparison');
+    const evidenceDir=await mkdtemp(join(tmpdir(),`kotr27-nvn3-${mode}-${width}-`));
+    const evidence={version:cacheJourneyVersion,mode,width,height,dpr:1,complete:false,
+      artifactState:'goal/nvn includes PARKED unaccepted .11 HUD; .9 marker regression unresolved',
+      head:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),
+      phases:[],documents:[],limitations:[
+        'One run per viewport; not statistical timing evidence. No retry after workload stall.',
+        'Cold means fresh isolated browser profile; provider/CDN/OS caches are not cold.',
+        'Warm repeats the identical workload in the same profile/origin; cache is never disabled.',
+        'SDK Cache API hooks cover page realm only; worker cache/decode consumption is unknown.',
+        'CDP bytes are encoded loadingFinished bytes, not IP/TLS billing bytes; unfinished bytes unknown.',
+        'Page createImageBitmap time is async wall time, not pure decode CPU. Unobserved decode is unknown.',
+        'Render method wall time excludes asynchronous GPU/compositor/worker cost and includes instrumentation.',
+        'TaskDuration includes all page work (including pending HUD); heap is JS only, not GPU/process memory.',
+        'Source counters and normalized identities are attempts, never download counts.',
+        'Zero Resource Timing sizes are ambiguous (cache, cancellation or TAO); retained as unknown, not zero.',
+      ]};
+    t.diagnostic(`Cache evidence: ${evidenceDir}`);
+    t.after(()=>writeFile(join(evidenceDir,'baseline.json'),JSON.stringify(evidence,null,2)));
+    const f=await fixture(t),tiles=mode==='synthetic'?await cacheTileServer(t):null;
+    evidence.fixtureHashes=tiles?.hashes??null;
+    evidence.syntheticSurface=tiles?.surface??null;
+    evidence.sources={};
+    for(const path of ['tests/rider-home.mjs','prototypes/rider-first/app.mjs','prototypes/rider-first/style.css',
+      'prototypes/rider-first/index.html','index.html','js/route-terrain-view.mjs','js/route-flyover.mjs'])
+      evidence.sources[path]=cacheDigest(await readFile(path));
+    evidence.artifacts=Object.fromEntries([...f.files].filter(([p])=>
+      /^(index\.html|js\/(rider-home|route-terrain-view|route-flyover)\.|.*\.css$)/.test(p))
+      .map(([p,v])=>[p,cacheDigest(v)]));
+    // Hash entire built graph, including packs/config, without retaining its bytes.
+    evidence.artifactGraph=cacheDigest(JSON.stringify([...f.files].map(([p,v])=>[p,cacheDigest(v)]).sort()));
+    const network=cacheNetwork(),blocked=[],sdkRequests=new Map(),sdkJobs=[],interceptionJobs=[],interceptionErrors=[];
+    evidence.sdkArtifacts={};
+    const b=await f.chrome((e,cmd)=>{
+      network.onEvent(e);
+      if(e.method==='Network.requestWillBeSent'&&/\/mapbox-gl\.(js|css)(?:\?|$)/.test(e.params.request.url))
+        sdkRequests.set(e.params.requestId,new URL(e.params.request.url).pathname.split('/').at(-1));
+      if(e.method==='Network.loadingFinished'&&sdkRequests.has(e.params.requestId)) {
+        const name=sdkRequests.get(e.params.requestId);
+        sdkJobs.push(cmd('Network.getResponseBody',{requestId:e.params.requestId}).then(r=>{
+          evidence.sdkArtifacts[name]=cacheDigest(Buffer.from(r.body,r.base64Encoded?'base64':'utf8'));
+        },()=>{evidence.sdkArtifacts[name]='unknown-response-body-unavailable';}));
+      }
+      if(e.method==='Fetch.requestPaused') {
+        const p=e.params,u=new URL(p.request.url);
+        if(/\/mapbox-gl\.(js|css)$/.test(u.pathname)) {
+          interceptionJobs.push(cmd('Fetch.continueRequest',{requestId:p.requestId}).catch(()=>{
+            interceptionErrors.push('SDK-interception-command-failed');
+          }));
+        } else {
+          // A blocked SDK telemetry attempt is not provider traffic. Prove the
+          // Request-stage block completed; never silently permit/fulfill it.
+          const row={category:u.hostname.startsWith('events.')?'telemetry':
+            u.pathname.includes('map-sessions')?'map-session':cacheTile(p.request.url)?'tile':'other',
+            blocked:false};
+          blocked.push(row);
+          interceptionJobs.push(cmd('Fetch.failRequest',{requestId:p.requestId,errorReason:'BlockedByClient'})
+            .then(()=>{row.blocked=true;},()=>{interceptionErrors.push('provider-block-command-failed');}));
+        }
+      }
+    });
+    evidence.browser=await b.cmd('Browser.getVersion');
+    await b.cmd('Page.enable');await b.cmd('Network.enable');await b.cmd('Performance.enable');
+    if(tiles)await b.cmd('Fetch.enable',{patterns:[{urlPattern:'*mapbox.com/*',requestStage:'Request'}]});
+    await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+    await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+      window.cacheJourneyTile=${cacheTile.toString()};
+      (${installCacheJourney.toString()})(${JSON.stringify(tiles?.origin??null)},${observeSettledDetail.toString()});`});
+    const rawDocuments=[];
+    const archive=async()=>{
+      const data=await b.js(`(()=>{
+        const s=cacheJourney;
+        return {timeOrigin:performance.timeOrigin,sdkVersion:s.sdkVersion,attempts:s.attempts,cache:s.cache,maps:s.maps,decode:s.decode,
+          longTasks:s.longTasks,longTasksSupported:s.longTasksSupported,
+          resources:performance.getEntriesByType('resource').filter(r=>cacheJourneyTile(r.name))
+            .map(r=>({source:cacheJourneyTile(r.name).source,duration:r.duration,
+              transferSize:r.transferSize||null,encodedBodySize:r.encodedBodySize||null,decodedBodySize:r.decodedBodySize||null})),
+          appCounters:{attempts:Number(document.getElementById('terrain').dataset.requests)||null,
+            unique:Number(document.getElementById('terrain').dataset.uniqueRequests)||null}};
+      })()`);
+      const previous=rawDocuments.findIndex(d=>d.timeOrigin===data.timeOrigin);
+      if(previous<0)rawDocuments.push(data);else rawDocuments[previous]=data;
+      // Hash identities before the document leaves process memory or is persisted.
+      const sanitized={...data,
+        attempts:data.attempts.map(({key,...r})=>({...r,identity:cacheDigest(key)})),
+        cache:data.cache.map(({key,...r})=>({...r,identity:cacheDigest(key)}))};
+      if(previous<0)evidence.documents.push(sanitized);else evidence.documents[previous]=sanitized;
+    };
+    const metrics=async()=>Object.fromEntries((await b.cmd('Performance.getMetrics')).metrics
+      .filter(r=>['TaskDuration','ScriptDuration','LayoutDuration','RecalcStyleDuration','JSHeapUsedSize','JSHeapTotalSize','Nodes','Documents'].includes(r.name))
+      .map(r=>[r.name,r.value]));
+    const cost=()=>b.js(`(()=>{
+      const s=cacheJourney,finished=s.decode.filter(r=>r.end!==undefined);
+      return {mapCreations:s.maps.length,mapRemovals:s.maps.filter(r=>r.removed).length,
+        renderEvents:s.maps.reduce((n,r)=>n+r.renders,0),
+        renderMethodWallMs:s.maps.every(r=>r.nativeRenderObservable)?s.maps.reduce((n,r)=>n+r.renderCPUms,0):null,
+        bitmapCalls:s.decode.length,bitmapCompleted:finished.length,
+        bitmapWallMs:finished.length?finished.reduce((n,r)=>n+r.end-r.start,0):null,
+        bitmapSourceAttribution:null,workerDecodeCPUms:null,gpuTimeMs:null,
+        longTasks:s.longTasksSupported?s.longTasks.length:null,
+        longTaskMs:s.longTasksSupported?s.longTasks.reduce((n,r)=>n+r.duration,0):null};
+    })()`);
+    let activePhase;
+    const step=async(label,action,view='aerial',proof=true)=>{
+      activePhase=label;network.setPhase(label);
+      await b.js(`cacheJourney.phase=${JSON.stringify(label)}`);
+      const before=await metrics(),costBefore=await cost(),start=performance.now();
+      await action();
+      let rendered=null;
+      if(proof) {
+        await until(()=>b.js('!!window.cacheJourney?.wait && !window.cacheJourneyMap?._removed'));
+        const r=await b.cmd('Runtime.evaluate',{awaitPromise:true,returnByValue:true,
+          expression:`cacheJourney.wait(${JSON.stringify(view)})`});
+        assert.ok(!r.exceptionDetails,'Measurement readiness observer failed');
+        rendered=r.result.value;
+      }
+      const readinessWaitWallMs=proof?performance.now()-start:null;
+      const usableImageryWallMs=rendered?.ok?readinessWaitWallMs:null;
+      const after=await metrics(),costAfter=await cost(),data=await b.js('({attempts:cacheJourney.attempts,cache:cacheJourney.cache})');
+      const phase={label,elapsedMs:performance.now()-start,readinessWaitWallMs,usableImageryWallMs,rendered,before,after,costBefore,costAfter,
+        source:cacheSourceSummary(network.rows.filter(r=>r.phase===label),
+          data.attempts.filter(r=>r.phase===label),data.cache.filter(r=>r.phase===label))};
+      evidence.phases.push(phase);
+      assert.ok(!proof||rendered.ok,`Cache workload stalled at ${label}; no retry`);
+      if(proof){assert.ok(rendered.sourceLimits.satellite>=18);assert.equal(rendered.sourceLimits.dem,14);}
+    };
+    try {
+      for(const temperature of ['cold','warm']) {
+        await b.cmd('Page.navigate',{url:f.base});await ready(b);
+        await step(`${temperature}/entry-A`,async()=>{
+          await select(b,'player-route','rwgps-57873183');await ready(b);await click(b,'fly');
+        });
+        // Paused normalized-distance journeys make repeated positions identical,
+        // unlike a time-based autoplay loop whose distance varies by CPU/network.
+        for(const [label,value] of [['forward',200],['reverse',100],['replay-start',0],['replay-forward',200]])
+          await step(`${temperature}/${label}`,()=>seek(b,value));
+        for(const view of ['aerial','chase','side','cinematic'])
+          await step(`${temperature}/view-${view}`,()=>click(b,`view-${view}`),view);
+        await step(`${temperature}/switch-B`,async()=>{await select(b,'player-route','rwgps-57874024');await ready(b);});
+        await step(`${temperature}/switch-A`,async()=>{await select(b,'player-route','rwgps-57873183');await ready(b);});
+        await step(`${temperature}/exit`,()=>click(b,'back'),'aerial',false);
+        assert.equal(await b.js(`document.querySelectorAll('#terrain canvas').length`),0);
+        await step(`${temperature}/reentry`,()=>click(b,'fly'));
+        await archive();
+        network.setPhase(`${temperature}/reload-document`);
+        await b.cmd('Page.reload');await ready(b);
+        await step(`${temperature}/reload-entry-A`,async()=>{
+          await select(b,'player-route','rwgps-57873183');await ready(b);await click(b,'fly');
+        });
+        await step(`${temperature}/final-exit`,()=>click(b,'back'),'aerial',false);
+        await archive();
+      }
+      await Promise.all(interceptionJobs);
+      assert.deepEqual(interceptionErrors,[]);
+      assert.ok(blocked.every(r=>r.blocked),'Every non-SDK provider attempt must be blocked before network');
+      assert.deepEqual(b.exceptions,[]);
+      evidence.complete=true;
+    } catch(error) {
+      // Never retain Runtime exception text/URLs/coordinates. The checkpoint and
+      // sanitized proof above identify a reproducible blocker.
+      evidence.complete=false;evidence.blocker={phase:activePhase??'setup',name:error.name,
+        kind:/Cache workload stalled/.test(error.message)?'native-detail-readiness-stall':'command-or-assertion-failure',
+        command:error.message.match(/Chrome did not answer ([A-Za-z.]+) in/)?.[1]??null};
+      try {await archive();}catch {evidence.archiveUnavailable=true;}
+      throw Error(`Cache measurement incomplete at ${evidence.blocker.phase}; see ${evidenceDir}`);
+    } finally {
+      evidence.networkDrain=await network.settle();
+      await Promise.all(sdkJobs);
+      await Promise.all(interceptionJobs);
+      // Reconcile late completion with the request's start phase, rather than
+      // presenting a mid-flight checkpoint sum as a final network total.
+      const attempts=rawDocuments.flatMap(d=>d.attempts),cache=rawDocuments.flatMap(d=>d.cache);
+      evidence.totals=cacheSourceSummary(network.rows,attempts,cache);
+      for(const phase of evidence.phases)phase.finalSource=cacheSourceSummary(
+        network.rows.filter(r=>r.phase===phase.label),attempts.filter(r=>r.phase===phase.label),
+        cache.filter(r=>r.phase===phase.label));
+      evidence.network=network.rows.map(({key,...r})=>({...r,identity:cacheDigest(key)}));
+      evidence.syntheticHTTPRequests=tiles?Object.fromEntries(['satellite','dem'].map(s=>[s,tiles.requests.filter(x=>x===s).length])):null;
+      evidence.syntheticGeneration=tiles?.generation??null;
+      evidence.blocked=blocked;
+      evidence.interceptionErrors=interceptionErrors;
+    }
+  });
+}

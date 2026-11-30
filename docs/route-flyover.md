@@ -205,6 +205,345 @@ Only these paths changed in this corrective pass:
 branch `epic/kotr27-800` and the empty index were reverified unchanged.
 No Beads writes, staging, commit, closure or discovered task.
 
+## Cache measurement baseline — kotr27-nvn.3, 2026-11-30
+
+**Measurement awaiting fresh independent review, not an accepted release or a
+closure PASS.** Real-provider desktop/phone cold/warm journeys completed in the
+initial pass. Following explicit authorization to correct the synthetic
+fixture, both synthetic matrices now also pass. Initial stalls and a subsequent
+desktop command failure remain recorded below; each new evaluation followed a
+specific fixture correction, not an unchanged retry until green. No terrain
+proof was weakened and no production app/renderer/cache/style file was changed.
+
+This measures `goal/nvn`, HEAD
+`22994d6ce5eb1b16b030df747827a016ac8520b5`, **including the parked, unaccepted
+.11 HUD implementation**. The parked .9 rendered-marker failure and .11
+comparison timeout remain unresolved. Neither was edited, repaired, waived,
+or reclassified by these cache results. The accepted .8 removal is retained;
+there is no retired-view workload. The measurement avoids comparison/pinning.
+
+### Fixed comparison conditions (`nvn3-v1`)
+
+Use the opt-in tests at the end of `tests/rider-home.mjs`. Each test builds the
+current worktree, starts an isolated native Chrome profile and local release
+server, and tears both down. Existing build overrides are rejected. Desktop is
+1440×900, phone-sized is 375×812, DPR 1, headless Chrome **158.0.8127.88**, Node
+**26.10.0**, macOS. Phone means viewport emulation, **not iOS/Safari/hardware**.
+No browser settings, user profiles, service workers, or production defaults
+are modified; warm cases never disable/clear cache.
+
+Each viewport/mode has exactly this cold sequence, then the **same sequence**
+warm in the same profile and origin:
+
+1. Navigate; select public A, D1 Vicentine Hills short (`rwgps-57873183`),
+   then explicitly enter terrain.
+2. Paused seeks at slider 200/1000, reverse to 100, replay from 0 to 200.
+   This is a fixed-distance replay, **not a timed autoplay/full-route ride**.
+3. Birds-eye, Chase, Side, Cinematic, at their normal native presets.
+4. Public B, D1 Vicentine Hills long (`rwgps-57874024`), then A. These overlap
+   at the start; returned-source identity sets expose that reuse.
+5. Exit (assert canvas removal), reenter, page reload, select A and reenter,
+   then exit. A new warm navigation begins the identical next sequence.
+
+Every rendering checkpoint requires the existing strict settlement observer:
+actual final-pose SDK idle, no transition/movement, all tiles loaded, and fresh
+matching production `proof.ok`, view, pose sequence and distance. No synthetic
+readiness result replaces that proof. Satellite native source maximum remains
+at least 18 (observed provider maximum 22), DEM maximum 14. Visible requested
+zooms depend on the unchanged camera; they are not artificially raised/lowered
+or used for prefetch. The independent existing native-detail selector also
+passed all four views at its stronger close-detail conditions.
+
+Cold means fresh **browser** storage, not a flushed provider/CDN/OS. Only
+normal visible-tile SDK requests occur. Synthetic mode serves deterministic
+textured 256px RGB imagery and a **512px spatially varying public-route-derived
+DEM (`public-route-surface-v2`)** via actual local HTTP with
+`public, max-age=3600`, CORS and Timing-Allow-Origin; it does not use no-store
+or intercepted tile bodies as cache evidence. Its source ceilings are 22/14.
+The pinned SDK/CSS are still real. Non-SDK provider requests in synthetic mode
+are blocked at CDP's Request stage, not silently fulfilled or sent. The final
+matrix records 20 telemetry and 10 map-session attempts per viewport, all
+successfully blocked. The guard verifies block-command completion rather than
+mistaking an SDK attempt for actual outbound traffic. Local synthetic URLs
+are not eligible for the SDK's Mapbox-only persistent cache.
+
+### Observations: real provider (one sample, not a performance guarantee)
+
+Counts are per complete cold/warm sequence, **satellite and DEM separated**.
+“Fresh SDK” means observed page-realm `Cache.match` responses satisfying the
+pinned SDK freshness predicate, not proof every matched request survived
+cancellation or rendered. “CDP/finished” counts request events/completions;
+neither attempts nor unique identities are download counts.
+
+| Viewport / run | Source | SDK transform attempts | Unique identities | CDP / finished | Observed encoded bytes | Fresh SDK matches | Unfinished/failed |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Desktop cold | Satellite | 559 | 242 | 244 / 223 | 3,849,659 | 262 | 21 |
+| Desktop warm | Satellite | 543 | 241 | 18 / 6 | 96,571 | 509 | 12 |
+| Desktop cold | DEM | 15 | 11 | 11 / 11 | 2,059,993 | 4 | 0 |
+| Desktop warm | DEM | 15 | 11 | 0 / 0 | 0 observed | 15 | 0 |
+| Phone cold | Satellite | 199 | 113 | 113 / 106 | 1,811,676 | 81 | 7 |
+| Phone warm | Satellite | 194 | 111 | 5 / 1 | 17,597 | 189 | 4 |
+| Phone cold | DEM | 13 | 9 | 9 / 9 | 1,518,825 | 4 | 0 |
+| Phone warm | DEM | 13 | 9 | 0 / 0 | 0 observed | 13 | 0 |
+
+Satellite byte **totals are unknown** because canceled/unfinished requests
+lack `Network.loadingFinished`; the numbers above are observed lower bounds.
+Warm DEM had no observed network request, alongside fresh SDK matches for all
+13/15 attempts; this does not assert zero decoding or zero provider metadata.
+Transient transition attempts/unique sets differ despite identical input
+positions; retain those differences, do not manufacture equal sample counts.
+
+Both A→B→A switches, exit/reentry, and reload/reentry produced fresh satellite
+and DEM SDK matches with no observed tile-network request in those phases.
+Desktop had 53 satellite/1 DEM attempts per such entry; phone 19/1. This is
+observed SDK persistence across renderer replacement and page reload, **not a
+new cache implementation**. The main journey created four maps before reload,
+and one after reload, in each cold/warm sequence.
+
+No disk/service-worker or `requestServedFromCache` signal was observed in the
+provider samples. Dedicated memory-hit counts remain **unknown**; CDP does
+not uniquely identify that tier. One satellite wire **304** was observed in
+phone cold Cinematic. Wire status was absent for 32 desktop / 6 phone
+satellite events; “no additional observed 304” is not proof no revalidation.
+Warm SDK reuse bypasses HTTP request events entirely. Cache API `put` counts
+also include the SDK's LRU refresh, not just newly downloaded tiles.
+
+The inspected **actual pinned 2.15 SDK** uses the origin's `mapbox-tiles`
+Cache Storage, strips auth/SKU query material from keys (retaining
+language/worldview), checks expiry/no-cache, and performs delete/put LRU
+refreshes. Its fetch path is Mapbox/SKU gated, honors no-store, and only stores
+sufficiently long-lived responses (seven-minute threshold in this version).
+These mechanics plus fresh-match observations establish existing caching;
+they are **not provider licensing/permission conclusions**. That decision
+belongs to .6. No redundant persistent cache is recommended here.
+
+### Readiness and work that remains despite reuse
+
+Action-to-strict-usable-imagery latency includes input/CDP overhead and the
+production proof cadence. Successful entry observations in ms:
+
+| Viewport | Cold initial / warm initial | Cold reentry / warm reentry | Cold reload / warm reload |
+|---|---:|---:|---:|
+| Desktop | 1561 / 537 | 444 / 630 | 646 / 507 |
+| Phone | 803 / 527 | 217 / 223 | 606 / 303 |
+
+Desktop cold Chase took 7075 ms; warm Chase 1434 ms. This single sample is not
+a cache-only causal speedup. Other transitions still took roughly 1.4–1.7 s,
+including warm transitions, and include the normal camera animation.
+
+Summed **action windows**, excluding page navigation/bootstrap, rounded ms:
+
+| Viewport / run | Main-thread TaskDuration | Synchronous map render method wall time | Page createImageBitmap async wall time / calls | Maximum sampled JS heap |
+|---|---:|---:|---:|---:|
+| Desktop cold | 1641 | 795 | 905 / 498 | 40,303,912 B |
+| Desktop warm | 1359 | 685 | 1077 / 524 | 33,485,624 B |
+| Phone cold | 1128 | 476 | 421 / 200 | 49,543,056 B |
+| Phone warm | 972 | 436 | 515 / 202 | 36,919,560 B |
+
+Reduced observed transfers did **not** eliminate image decoding, renderer
+creation or rendering. Bitmap time is asynchronous wall time, not CPU, and
+has **unknown satellite/DEM attribution**. Page-only hooks miss worker
+decoding. Render timing wraps the unchanged SDK method; asynchronous
+GPU/compositor time, texture memory, whole-process/native memory and pure
+decode CPU are **unknown**, not zero. TaskDuration includes HUD, instrumentation
+and all other page work. Heap/node samples are not a leak or steady-state
+memory budget; no forced GC or memory-limit conclusion is made. Long-task
+observations and source/map counters are in JSON, not inferred from transfers.
+
+Resource Timing includes 19 desktop / 8 phone zero-size entries whose cause
+(cache, cancellation, missing TAO) cannot be resolved. The normalized report
+represents these sizes as **null/unknown**. It also distinguishes unfinished
+transfer totals and failed-readiness waits from successful readiness latency.
+Main-thread/bitmap/render costs cannot honestly be source-separated with the
+available passive hooks; only request/cache/byte/source counters are separated.
+
+### Synthetic correction, retained failures and unchanged acceptance boundaries
+
+**Initial flat-fixture run:** both entries reached fresh usable imagery (desktop 789 ms, phone
+725 ms). At the first forward seek, both exhausted the existing **14-second**
+measurement deadline: SDK tiles were loaded, imagery/road/alignment checks
+were true, but **elevation and current/ok proof were false**.
+The concrete mismatch is now established: public A at slider 200 has raw
+elevation **465.8m**, versus the constant synthetic DEM's **100m**.
+`frameEvidence` correctly requires the sampled DEM to be within **300m** of
+that raw elevation; **365.8m** cannot pass. This was an invalid fixture scene,
+not evidence of a production elevation defect.
+
+Observed through that stall: desktop satellite 86 attempts / 86 completed
+requests / 170,366 bytes, DEM 2 / 2 / 4,280 bytes; phone satellite
+36 / 36 / 71,316 bytes, DEM 1 / 1 / 2,140 bytes. The local server independently
+saw those same request counts. Each synthetic browser also attempted three
+non-SDK provider requests, all blocked by the test gate; their category was
+not retained in that initial evidence. That run supplies **no** reverse/
+replay/four-view/switch/reentry/reload/warm result and establishes no savings.
+
+**Correction 1 — valid supported scene:** replace only fixture DEM bytes with
+a static field built from **1,536 samples**, spaced every 100m across both
+complete public routes. Eight-nearest-sample inverse-distance weighting with
+25 Mercator-metre softening yields a spatially varying surface (anchor range
+75.09–1271.98m). It is independent of request ordering, current seek, selected
+view and route switching. Every requested native 512px tile evaluates the same
+world-coordinate function. No public route elevation/geometry, camera, source
+maximum, proof threshold, readiness result or production scene was changed.
+This is a deterministic supported test surface, **not real provider geography**.
+
+New fixture tests decode actual PNG pixels and interpolate them at the public
+checkpoints for z10/12/14. Errors must stay **under 100m**, stricter than the
+unchanged 300m production threshold; the old 365.8m discrepancy is a negative
+control. The first corrected matrix passed the **entire phone** cold/warm
+workload and desktop forward/reverse/replay, but desktop failed at cold Chase
+with a command failure. The original sanitized error did not preserve the
+command name, so it is **unknown**, not retrospectively asserted to be a
+particular CDP timeout. Evidence:
+
+- `.../T/kotr27-nvn3-synthetic-1440-UtOYzy/baseline.json`: incomplete desktop.
+- `.../T/kotr27-nvn3-synthetic-375-Tv49Z0/baseline.json`: complete phone.
+- Here `...` is `/var/folders/ms/8skj9_fx6zs08v2ydsjcjjhc0000gp`.
+
+**Correction 2 — avoid fixture-generation CPU starvation:** the synchronous
+generator's axis-only nearest-neighbour search scans too many route anchors
+for far-off-route pixels. Nine native tile unit fixtures took **12.83s**.
+The materially different action was exact subtree bounding-box pruning plus
+bounded sorted-neighbour insertion/direct pixel writes, **not lower detail,
+longer deadlines, prefetch, different terrain or different camera actions**.
+The unit run then took **3.21s**, with 2.99s generation and maximum 459ms/tile.
+Two pinned DEM hashes are regression assertions. All **11 desktop / 9 phone**
+tiles common to the before/after browser runs were also independently compared
+and were **byte-identical**. This supports fixture CPU starvation as the
+remaining command-failure explanation, without inventing the lost command name.
+
+One new full matrix with that optimized generator passed **2/2**. Every cold/
+warm native imagery/elevation/current-frame checkpoint passed at both widths.
+Final generation was bounded to the requested 11/9 DEM tiles, 4.43/3.70s total,
+maximum **499ms** per tile. No region/bulk fetch or browser-cache priming occurs.
+Both corrective passes made measurable progress; **nonprogress recovery remains
+0/2** (not a count of total corrective passes). No failed test was skipped.
+
+Final synthetic observations, same `nvn3-v1` input sequence, surface-v2:
+
+| Viewport / run | Source | Attempts / unique | CDP / finished | Observed encoded bytes | Disk-cache response flags | Canceled |
+|---|---|---:|---:|---:|---:|---:|
+| Desktop cold | Satellite | 541 / 236 | 505 / 498 | 467,516 | 262 | 7 |
+| Desktop warm | Satellite | 522 / 237 | 520 / 515 | 1,981 | 515 | 5 |
+| Desktop cold | DEM | 15 / 11 | 15 / 15 | 713,564 | 4 | 0 |
+| Desktop warm | DEM | 15 / 11 | 15 / 15 | 0 observed | 15 | 0 |
+| Phone cold | Satellite | 194 / 108 | 192 / 182 | 204,043 | 79 | 10 |
+| Phone warm | Satellite | 187 / 107 | 187 / 186 | 7,924 | 182 | 1 |
+| Phone cold | DEM | 13 / 9 | 13 / 13 | 677,472 | 4 | 0 |
+| Phone warm | DEM | 13 / 9 | 13 / 13 | 0 observed | 13 | 0 |
+
+These are real HTTP-cache response flags with cacheable fixture bytes, not
+Mapbox persistent-cache hits (no page-realm SDK Cache.match calls occurred for
+these local URLs). Flags and completions are different events; they need not
+form an exclusive partition. The server independently saw 241 satellite/11 DEM
+desktop and 114/9 phone requests over both sequences. Warm action windows still
+spent **1226/942ms** main-thread TaskDuration and **611/414ms** synchronous
+render-method time (desktop/phone), with **530/199** page bitmap calls.
+Warm cache reuse does not eliminate decoding/rendering. Synthetic entry
+readiness was 1085→325ms desktop and 1033→327ms phone, but cold timing includes
+local DEM generation and is **not a real-provider optimization prediction**.
+
+**Transfer accounting:** a new one-second-maximum passive drain observes
+terminal request events without reissuing any requests. Final synthetic runs
+had **zero pending** requests; satellite incompletes were terminal cancellations,
+not unfinished work that a longer wait would complete. New `dataReceived`
+chunk counts are separate partial payload observations, never substituted for
+`loadingFinished` total bytes. No chunk observation exists for the canceled
+requests in these runs, so actual canceled transfer bytes remain **unknown**.
+Inspection of the *preserved original provider events* likewise classifies all
+33 desktop / 11 phone satellite incompletes as terminal cancellations, with
+zero observed pending requests. Provider bytes/timings were not rerun or
+changed, and historical chunk observations remain unknown. All satellite
+transfer totals remain unknown; only the completed-event lower bounds are
+reported. No cache-hit/request count is converted into bytes.
+
+### Artifact provenance, evidence and actual validation
+
+All initial and corrected measurements used the same built-graph SHA256:
+`25fa1acea30fa33feda93dcae4a46dee25f761dabe169c888375da9289043706`.
+The hash covers sorted built path/content-hash pairs, including route packs;
+it retains no config/token contents. Relevant full SHA256 values:
+
+| Component | SHA256 |
+|---|---|
+| HUD app source (parked .11) | `2a25d22b1c5f62179a625a7ae7e2bfe3636d9bf29d73c6dd548102cfbfad2aec` |
+| HUD style source (parked .11) | `c4f0b7f9d2462ebb5d1718c9490d89b70be4143822f22a59f6bec9143b89757f` |
+| Terrain adapter source | `ad460ef9265ed3f3ab207c1b1cb8da5021dfa1544d77a068f5412835e3118258` |
+| Flyover source | `b22b7cea25909d2b2f338d01c5874986f47ea62bd0070b807194ffc8ca1049fc` |
+| Built home module | `1d5f2f763f8e87d9420607ba94fbde5773f7057f0b185c73067d03421b2c1b9c` |
+| Built terrain module | `5444640c6101fb5d5e3a4fedf8ed4c6b187048c253fc182aa26a826a5a53e365` |
+| Built flyover module | `02b5f6f9bc98b5608558510b8308b2f97b6669df5223569821cde1772f760e21` |
+| Actual downloaded SDK JS | `302ee91531bc123693caa52eb74f71a2fb9ff61311f54d59ec3c04325dc5b2f7` |
+| Measurement harness at execution | `1f80d82525c203c9d0eb1e2638f3982195fa0f900d904bbca61ff8566c8e913f` |
+| Initial reporting-only corrected harness | `23173b379e95be856bbe124c039d51b2f5b1c3555116748f80bd1429ba8b222d` |
+| Final surface-v2/optimized/accounting harness | `7e13afb628686ed27285067469bf6857255c119ca0663d8edf654d636b8c078b` |
+
+After the initial measurements, reporting-only corrections explicitly mapped opaque resource
+sizes/unfinished byte totals/failed readiness to unknown, and deduplicate
+document archives on error. **No workload, input, timeout, proof, fixture,
+production artifact or result changed in that reporting-only pass.** The
+separately authorized surface corrections and their new measurements are
+described above; the real-provider matrix has not been rerun.
+
+Final review bundle: **`/tmp/kotr27-nvn3-final-4ao5x70o/`**, containing the two
+unchanged provider runs (with terminal-cancellation classification derived
+from their original events) and the two final synthetic passes:
+`provider-1440.json`, `provider-375.json`, `synthetic-1440.json`,
+`synthetic-375.json`. Bundle provenance pins each input path/SHA256 and the
+current harness. Final raw synthetic evidence is in
+`.../T/kotr27-nvn3-synthetic-1440-qMSJAr/baseline.json` and
+`.../T/kotr27-nvn3-synthetic-375-20wPlm/baseline.json` (same prefix as above).
+
+Initial normalized evidence remains **`/tmp/kotr27-nvn3-report-lpcolz/`**, containing
+`provider-1440.json`, `provider-375.json`, `synthetic-1440.json`,
+`synthetic-375.json`. Each records its immutable original path/SHA256, measured
+harness hash, final reporting hash, source/build hashes, per-phase source
+metrics, map/source counters, costs and limitations. Original raw files remain
+under the unique `kotr27-nvn3-{mode}-{width}-*` directories named there.
+Tile keys are hashed after source/z/x/y/format normalization; no auth/query
+strings, raw tile coordinates, request headers, private-route geometry or
+provider response bodies are retained. The final normalized JSON was checked
+for URLs, token query fields and raw coordinate/key fields.
+
+Actual commands/results:
+
+```sh
+KOTR_CACHE_MEASURE=synthetic node --test --test-name-pattern='cache journey baseline synthetic' tests/rider-home.mjs
+# 0 passed, 2 failed: first forward seek, no retry.
+KOTR_CACHE_MEASURE=provider node --test --test-name-pattern='cache journey baseline provider' tests/rider-home.mjs
+# 2 passed: complete desktop/phone cold/warm matrices.
+node --test --test-name-pattern='cache journey synthetic DEM|cache journey accounting|detail settlement observer' tests/rider-home.mjs
+# Corrective fixture/accounting/settlement: 3 passed.
+KOTR_CACHE_MEASURE=synthetic node --test --test-name-pattern='cache journey baseline synthetic' tests/rider-home.mjs
+# Surface-v2 first evaluation: 1 passed, 1 desktop command failure.
+# After byte-identical generator optimization: one new evaluation, 2 passed.
+RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-nvn3-existing-rf6cBH \
+node --test --test-name-pattern='built everyday native detail|built camera layout' tests/rider-home.mjs
+# 2 passed; existing four-view native detail and camera-layout tests.
+node --check tests/rider-home.mjs
+git --no-pager diff --check -- tests/rider-home.mjs docs/route-flyover.md
+```
+
+Syntax/whitespace checks passed. Earlier existing native-detail/layout passes
+are retained, not represented as a new run after fixture correction.
+There is no configured lint script. Reproduce
+with the same selectors; each measurement automatically allocates new evidence,
+profiles and builds. For other screenshot selectors allocate a **new**
+`RIDE_EXPLORER_EVIDENCE_DIR`, never overwrite the path above.
+
+**Downstream .4/.5:** retain this workload, source-separated metrics, native
+detail/proof and the full history of failed checkpoints. Pin surface-v2 and its
+generated tile hashes for synthetic comparisons; do not compare flat-fixture
+timings as if they were the same supported scene. Compare source/artifact hashes before
+interpreting changes. If HUD/marker or other code changes, first establish a
+new same-artifact control; do not attribute unrelated .11 HUD work to caching.
+No cache-size/default, renderer-reuse, licensing, or performance guarantee is
+established by these samples. The new synthetic test failures are resolved;
+.3 remains uncommitted for fresh independent review, with transfer-byte,
+worker/GPU/memory and real-geography limitations explicit. The parked .9/.11
+acceptance blockers remain untouched. No Beads/branch/config writes,
+commits, discovered beads, or model-selection errors occurred.
+
 ## Current Chrome DevTools MCP evidence — parent, approximately 12:00 UTC
 
 **Provenance:** the native parent performed these operations through the actual
