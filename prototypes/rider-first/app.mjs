@@ -58,7 +58,6 @@ function cameraControls(available = terrainReady) {
   $('zoom-nearer').disabled = !available || rideCamera.zoom >= flyoverLimits.maxZoom;
   $('zoom-farther').disabled = !available || rideCamera.zoom <= flyoverLimits.minZoom;
   text('zoom-help', available ? manual ? 'Manual exploration · Return to follow' :
-    camera==='follow' && rideCamera.view==='rider' ? 'Approximate terrain · Rider 2–9 m' :
     `Approximate terrain · ${rideViews.find(([id])=>id===rideCamera.view)[1]}` :
     privateView ? 'Private route · 2D only' : 'Camera requires online terrain');
 }

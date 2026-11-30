@@ -1,4 +1,115 @@
-# Official-route flyover — kotr27-800.12
+# Route flyover
+
+## Current everyday views — kotr27-nvn.8, 2026-11-30
+
+Exactly four exposed perspectives remain: **Chase, Birds-eye, Side and
+Cinematic**. New routes default to Birds-eye (`aerial`, zoom preference 12.6).
+The retired `rider` value, including any unsupported value passed to
+`createRideCamera().setView`, explicitly selects Birds-eye instead of retaining
+the preceding perspective. Direct preset geometry uses the same fallback.
+Changing the view does not change the ride clock, physics or rider inputs.
+Manual inspection and Return retain the selected supported perspective and zoom.
+
+The near-ground orbit, clearance/yaw damping, elevated-loading branch and
+lift/traverse/dive transition have been removed. All four views retain the
+position marker and optional comparison/simulation. This is **not** the marker
+alignment correction: the known visible offset remains assigned to nvn.9.
+
+Native source detail is unchanged: provider TileJSON supplies satellite maxzoom,
+DEM remains maxzoom 14 / tile size 512, and the Mapbox 2.15 drape proxy still
+initializes at maxzoom 24 before the input limit returns to 16. That constructor
+quirk serves every view, not just the retired camera. The unchanged finite
+60,000 total / 16,000 unique request budget and 32-tile SDK cache now have
+native-detail names; the old near-ground measurements do not qualify a new
+cache benchmark. DEM safety ceilings, strict current rendered proof, native
+device pixels, no-provider/private gates and disposal remain in force.
+
+### Fresh interactive evidence
+
+Built-root `/kotr27/` tests used isolated native Chrome 158 profiles, real
+Mapbox WebGL/tiles and trusted pointer, touch, wheel and keyboard input. No
+image generation, historical screenshot overwrite, or private-route intake.
+These are automated interactive observations plus inspection of the resulting
+screenshots, not a claim that a human watched a continuous video.
+
+New session artifacts (outside the checkout):
+
+- Build: `/tmp/kotr27-nvn8-20261130-review/public-final/`.
+- Evidence: `/tmp/kotr27-nvn8-20261130-review/browser-final/` (69 PNG/JSON files).
+  `presets-{1440,375}-{chase,aerial,side,cinematic}.png` and `*-playing.png`
+  show all four views paused/playing, visible white-ring position markers and
+  optional diamond comparison markers. Route/reset screenshots show Asolo
+  returning to Birds-eye. The known route/marker offset is still visible;
+  passing the existing `aligned` proof is not evidence that nvn.9 is fixed.
+- `presets-{1440,375}-frames.json`: 862 / 890 actual rendered samples;
+  zero hidden/offline samples, zoom 12.6–14.55, pitch 20–55 degrees.
+  Minimum known DEM clearance was 1,678 / 1,272 m in these specific journeys,
+  not a universal altitude promise. No retired near-ground lift/dive appeared.
+- Native drag moved the marker off-screen deliberately; Return restored strict
+  follow proof and visible framing without pausing the moving ride. Seek,
+  route replacement, pause/play, rapid preset replacement, reduced motion,
+  native zoom and resize checks passed. Visible route context and reachable
+  controls remained at 375px and with 200% text.
+- `everyday-detail.json`: source maxzoom satellite 22 / DEM 14; all four
+  final poses settled with loaded imagery at zooms 16/17 (plus context tiles).
+  Native device buffers reached 14,745,600 pixels at 2560×1440 / DPR 2.
+- `four-view-delayed-imagery*.{png,json}`: real imagery responses held for
+  14 seconds; controls/playback stayed usable, quality honestly unverified,
+  then current imagery/road/marker proof recovered without a retry action.
+- `/tmp/kotr27-nvn8-20261130-review/cache-delay-final/`: separate six-second
+  SDK Cache.match completion hold also passed final-pose native-detail checks.
+
+### Commands and results
+
+```sh
+node --test tests/route-flyover.mjs tests/route-playback.mjs tests/ride-simulation.mjs tests/ride-comparison.mjs
+```
+
+**83/83 passed** after removal of the retired geometry-only tests. Active tests
+cover four-view enumeration, fallback, direct transitions, DEM safety,
+rendered marker/road proof, unchanged physics and provider disposal. Historical
+near-ground browser protocols are explicitly nonregistered in
+`historicalNearGroundQualification`; their retired clearance/yaw/sky assertions
+are replaced by active four-view/native-detail/delayed-quality checks, not
+relaxed aerial proof.
+
+```sh
+KOTR_INTEGRATION_BUILD=/tmp/kotr27-nvn8-20261130-review/public-final \
+RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-nvn8-20261130-review/browser-final \
+node --test --test-name-pattern='four viewpoints|four-view delayed|native detail is available|high-DPI|compact cockpit|everyday short windows|camera layout|unavailable UX|built root live Chrome|built root: desktop|moving camera:|detail settlement observer' tests/rider-home.mjs
+
+KOTR_INTEGRATION_BUILD=/tmp/kotr27-nvn8-20261130-review/public-final \
+RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-nvn8-20261130-review/cache-delay-final \
+KOTR_DETAIL_CACHE_DELAY_MS=6000 \
+node --test --test-name-pattern='native detail is available' tests/rider-home.mjs
+
+node --test --test-name-pattern='native Chrome packaged controls|native same-preset|native Chrome real WebGL|native manual and follow missing DEM' tests/route-flyover-browser.mjs
+
+node --test tests/release.mjs tests/site-shell.mjs
+```
+
+**16/16**, **1/1**, **8/8**, and **8/8 passed**, respectively; no selected tests skipped.
+The final release checks preserve all seven route identities and 15 pack files
+byte-for-byte and verify offline graph, privacy/history and entry behavior.
+The first browser pass had three test assertion failures: two still expected
+retired Rider `clearance` proof; one compared paused overview distance against
+an earlier moving manual sample. They now require the full aerial proof and
+the actual paused distance, respectively. No production marker/clock change
+was made to satisfy them. Earlier unavailable-state UX checks still pass.
+
+The existing dependency-free `build('.', destination)` tooling produced both
+isolated builds successfully. `node --check` and scoped `git diff --check` pass;
+there is no configured package/lint script. No dependencies were installed.
+Independent review remains required; no commit, closure, branch switch or push.
+Nonprogress recovery allowance consumed: **0/2**.
+
+---
+
+## Historical evidence — official-route flyover, kotr27-800.12
+
+**Everything below is historical evidence and former scope, not current
+four-view acceptance or a fresh usability claim.** Existing dated artifacts and
+failures are retained unchanged.
 
 Implementation evidence, 2026-11-25. **Ready for fresh independent review under
 the current operator scope; not an independent PASS. No commit or bead closure.**

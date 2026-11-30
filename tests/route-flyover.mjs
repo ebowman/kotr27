@@ -8,7 +8,7 @@ import { createRoutePlayback } from '../js/route-playback.mjs';
 import { estimateRouteTime } from '../js/route-time.mjs';
 import { positionAt } from '../js/route-analysis.mjs';
 import { riderTerrainElevation, riderTerrainCeiling, riderRasterEvidence, createTerrainBudget, cameraTransition, rideViews } from '../js/route-flyover.mjs';
-import { cameraJobs, cameraPose, createRideCamera, createRoutePresentation, followBearing, shortestAngle, followMotion, officialFlyover, routeLine, routeBounds, frameEvidence, terrainDepthEvidence, renderedRoadEvidence, riderGeometry, riderOrbit, riderFrameEvidence, riderLimits, flyoverLimits } from '../js/route-flyover.mjs';
+import { cameraJobs, cameraPose, createRideCamera, createRoutePresentation, followBearing, shortestAngle, followMotion, officialFlyover, routeLine, routeBounds, frameEvidence, terrainDepthEvidence, renderedRoadEvidence, terrainDetailLimits, flyoverLimits } from '../js/route-flyover.mjs';
 
 test('camera distance is finite bounded state, independent of model and explicit route reset',()=>{
   const c=createRideCamera();
@@ -23,9 +23,9 @@ test('camera distance is finite bounded state, independent of model and explicit
   assert.equal(flyoverLimits.tileCache,32);
 });
 
-test('five shared viewpoints: distinct geometry, monotonic zoom, restrained orbit and no model writes',async()=>{
+test('four shared viewpoints: distinct geometry, monotonic zoom, restrained orbit and no model writes',async()=>{
   const {pack}=await readRoutePack('.'),load=createAnalysisStore(pack,p=>readFile(p));
-  assert.deepEqual(rideViews.map(([id])=>id),['rider','chase','aerial','side','cinematic']);
+  assert.deepEqual(rideViews.map(([id])=>id),['chase','aerial','side','cinematic']);
   const camera=createRideCamera();
   for(const r of pack.catalog.routes) {
     const a=await load(r.id,r.currentRevisionId),distanceM=a.distanceM*.4;
@@ -33,7 +33,6 @@ test('five shared viewpoints: distinct geometry, monotonic zoom, restrained orbi
     const original=structuredClone(s),poses=[];
     for(const [view] of rideViews) {
       camera.setView(view);assert.equal(camera.view,view);
-      if(view==='rider')continue;
       const pose=cameraPose(a,s,{view,zoom:12.6});poses.push(pose);
       assert.ok([...pose.center,pose.zoom,pose.pitch,pose.bearing].every(Number.isFinite));
       let prior=0;
@@ -61,17 +60,17 @@ test('five shared viewpoints: distinct geometry, monotonic zoom, restrained orbi
   }
 });
 
-test('camera transition lifts before traversing near-road, takes shortest yaw and starts at actual pose',()=>{
-  const from={center:[11,45],zoom:21,pitch:83,bearing:170};
+test('camera transition moves directly without lift/dive, takes shortest yaw and starts at actual pose',()=>{
+  const from={center:[11,45],zoom:16,pitch:20,bearing:170};
   const to={center:[11.001,45.001],zoom:14,pitch:55,bearing:-170};
   assert.deepEqual(cameraTransition(from,to,0),from);
-  assert.deepEqual(cameraTransition(from,to,.2).center,from.center,'Lift before translating');
-  assert.equal(cameraTransition(from,to,.5).zoom,14);
+  assert.notDeepEqual(cameraTransition(from,to,.2).center,from.center,'No near-ground lift phase');
+  assert.equal(cameraTransition(from,to,.5).zoom,15);
   for(let t=0;t<=1;t+=.01) {
     const p=cameraTransition(from,to,t);
     const yaw=shortestAngle(from.bearing,p.bearing);
     assert.ok(yaw>=-1e-8 && yaw<=20+1e-8,'No full-circle spin');
-    assert.ok(p.pitch>=45 && p.pitch<=83);
+    assert.ok(p.pitch>=20 && p.pitch<=55);
   }
   const applied=cameraTransition(from,to,.4),replacement={...to,zoom:15,bearing:90};
   assert.deepEqual(cameraTransition(applied,replacement,0),applied,'Rapid switch starts at applied intermediate pose');
@@ -79,7 +78,20 @@ test('camera transition lifts before traversing near-road, takes shortest yaw an
   assert.deepEqual(end.center,to.center);assert.equal(end.zoom,to.zoom);
   assert.equal(shortestAngle(end.bearing,to.bearing),0);
   const reverse=cameraTransition(to,from,.8);
-  assert.deepEqual(reverse.center,from.center,'Arrive before descending near road');
+  assert.notDeepEqual(reverse.center,from.center,'No near-ground dive phase');
+});
+
+test('stale Rider and unsupported camera values explicitly fall back to Birds-eye',async()=>{
+  const {pack}=await readRoutePack('.'),load=createAnalysisStore(pack,p=>readFile(p));
+  const r=pack.catalog.routes[0],a=await load(r.id,r.currentRevisionId);
+  const s={identity:a.identity,distanceM:0,position:positionAt(a,0),cameraMode:'follow'};
+  const c=createRideCamera();
+  assert.equal(c.view,'aerial');
+  for(const value of ['rider','Rider','unknown','',null,undefined]) {
+    c.setView('side');c.setZoom(15);c.setView(value);
+    assert.equal(c.view,'aerial');assert.equal(c.zoom,15);
+    assert.deepEqual(cameraPose(a,s,{view:value}),cameraPose(a,s,{view:'aerial'}));
+  }
 });
 
 test('native rendering has no app pixel ceiling or global DPR override',async()=>{
@@ -95,13 +107,13 @@ test('terrain budget bounds unique coverage and reloads for one map lifetime, wi
   assert.equal(aerial.requests,0);
   for(let i=0;i<240;i++)assert.equal(aerial.consume('same','Tile'),true);
   assert.equal(aerial.consume('same','Tile'),false);
-  aerial.enableRider();
+  aerial.enableNativeDetail();
   assert.equal(aerial.consume('new','Tile'),false,'Exhaustion cannot be undone by changing view');
   for(const unique of [false,true]) {
-    const b=createTerrainBudget();b.enableRider();
-    const limit=unique?riderLimits.tileRequests:riderLimits.totalTileRequests;
+    const b=createTerrainBudget();b.enableNativeDetail();
+    const limit=unique?terrainDetailLimits.tileRequests:terrainDetailLimits.totalTileRequests;
     for(let i=0;i<limit;i++) {
-      b.enableRider();
+      b.enableNativeDetail();
       assert.equal(b.consume(unique?String(i):'same','Tile'),true);
     }
     assert.equal(b.requests,limit);
@@ -114,54 +126,6 @@ test('terrain budget bounds unique coverage and reloads for one map lifetime, wi
   assert.equal(createTerrainBudget().consume('fresh-map','Tile'),true);
 });
 
-test('forward geometry: finite local bends, legal uphill axis, DEM clearance, endpoints and resets',async()=>{
-  const {pack}=await readRoutePack('.');
-  const load=createAnalysisStore(pack,p=>readFile(p));
-  for(const id of ['rwgps-57873019','rwgps-57873112']) {
-    const r=pack.catalog.routes.find(r=>r.id===id),a=await load(id,r.currentRevisionId);
-    const terrain=([lon,lat])=>200+(lat-45.8)*10000+(lon-11.7)*10000;
-    let prior;
-    for(let d=0;d<a.distanceM;d+=7) {
-      const s={distanceM:d,identity:a.identity},g=riderGeometry(a,s,12.6,terrain,prior,16);
-      assert.ok(g);
-      assert.ok([g.altitude,g.pitch,g.bearing,...g.position].every(Number.isFinite));
-      assert.ok(g.pitch>=45 && g.pitch<=85);
-      assert.ok(Math.abs(g.altitude-terrain(g.position)-5/2.5**(2.6/6))<1e-8,'DEM, not raw GPX elevation');
-      assert.ok(g.aim.distanceM-d<=55 && g.aim.distanceM>d);
-      assert.ok(g.samples.every(p=>p.distanceM>=Math.min(d,a.distanceM-12) && p.distanceM<=Math.min(a.distanceM,d+60)));
-      const reset=riderGeometry(a,s,12.6,terrain,prior,10000,true);
-      const fresh=riderGeometry(a,s,12.6,terrain);
-      assert.equal(reset.bearing,fresh.bearing);
-      if(prior) {
-        assert.ok(Math.abs(shortestAngle(prior.bearing,g.bearing))<=riderLimits.yawRate*riderLimits.yawSpeedScale*.016+.00001);
-        assert.ok(Math.abs(g.yawRate-prior.yawRate)<=riderLimits.yawAcceleration*riderLimits.yawSpeedScale**2*.016+.00001);
-      }
-      prior=g;
-    }
-    const s={distanceM:a.distanceM*.31,identity:a.identity},g=riderGeometry(a,s,12.6,terrain);
-    for(const direction of [-1,1]) {
-      const fast={...g,bearing:g.bearing-direction*15,
-        yawRate:direction*riderLimits.yawRate*riderLimits.yawSpeedScale};
-      const slow=riderGeometry(a,{...s,distanceM:s.distanceM+.08},12.6,terrain,fast,16);
-      assert.ok(Math.abs(slow.yawRate-fast.yawRate)<=riderLimits.yawAcceleration*.016+.00001,
-        'A drop in displayed speed must brake within the acceleration bound, not snap to the lower rate cap');
-    }
-    for(const d of [0,a.distanceM-1,a.distanceM]) {
-      const s={distanceM:d,identity:a.identity};
-      const g=riderGeometry(a,s,NaN,terrain,prior,NaN);
-      assert.ok(g && Number.isFinite(g.bearing+g.pitch+g.altitude));
-      assert.ok(g.samples.length>=2,'Finish still has distinct actual road samples');
-      assert.equal(riderGeometry(a,s,12.6,()=>null),null);
-      assert.equal(riderGeometry(a,s,12.6,()=>NaN),null);
-      const reversed=riderGeometry(a,{...s,distanceM:0},12.6,terrain,prior,16);
-      assert.equal(reversed.bearing,riderGeometry(a,{...s,distanceM:0},12.6,terrain).bearing);
-    }
-  }
-  const c=createRideCamera();c.setView('rider');c.setZoom(15);
-  assert.equal(c.view,'rider');c.setView('invalid');assert.equal(c.view,'rider');
-  c.reset();assert.equal(c.view,'aerial');assert.equal(c.zoom,12.6);
-});
-
 test('pinned current DEM read fails closed for absent, obsolete, wrong-source and ambiguous tiles',()=>{
   const source={id:'rider-dem',type:'raster-dem',url:'mapbox://mapbox.mapbox-terrain-dem-v1',maxzoom:14};
   const dem={uid:57,dim:512,get:(x,y)=>100+x+2*y};
@@ -172,17 +136,6 @@ test('pinned current DEM read fails closed for absent, obsolete, wrong-source an
     getSource:()=>source,painter:{terrain:{enabled:true,sourceCache:cache}}};
   const p=[.001,-.001],read=()=>riderTerrainElevation(map,p,'2.15.0');
   assert.ok(Number.isFinite(read().height));assert.equal(read().via,'current-source-tile');
-  const analysis={identity:{geometrySha256:'dem-handoff'},status:'supported',distanceM:100,
-    points:[{lon:.001,lat:-.001,distanceM:0},{lon:.002,lat:-.001,distanceM:100}],
-    windows:[{startM:0,endM:100,startElevationM:0,endElevationM:0}],
-    chapters:[{id:'one',startM:0,endM:100}]};
-  const snapshot={identity:analysis.identity,distanceM:10};
-  const geometry=()=>riderGeometry(analysis,snapshot,12.6,
-    p=>riderTerrainElevation(map,p,'2.15.0')?.height);
-  assert.equal(riderGeometry(analysis,snapshot,12.6,p=>map.queryTerrainElevation(p)),null,
-    'Public-only camera geometry loses its pose during the cached-tile handoff');
-  assert.ok(geometry(),'The same current uploaded texels keep geometry and proof coherent');
-  assert.equal(geometry().ground,riderTerrainElevation(map,geometry().position,'2.15.0').height);
   const before=JSON.stringify(cache._cache);read();assert.equal(JSON.stringify(cache._cache),before,'Read does not mutate cache');
   assert.equal(riderTerrainElevation(map,p,'3.0.0'),null);
   for(const [object,key,value] of [
@@ -194,7 +147,6 @@ test('pinned current DEM read fails closed for absent, obsolete, wrong-source an
   ]) {
     const old=object[key];object[key]=value;
     assert.equal(read(),null,key);
-    assert.equal(geometry(),null,`Camera geometry must also fail closed: ${key}`);
     object[key]=old;
   }
   map.getSource=()=>({...source});assert.equal(read(),null,'Source instance replaced');
@@ -209,46 +161,6 @@ test('pinned current DEM read fails closed for absent, obsolete, wrong-source an
   cache._cache.data={};assert.equal(read(),null,'Absent tile');
   map.queryTerrainElevation=()=>321;
   assert.deepEqual(read(),{height:321,via:'public'},'Public numeric query remains authoritative');
-});
-
-test('DEM orbit solver is finite, pitch-compatible, bounded and never fills missing terrain',()=>{
-  for(const pitch of [60,75,85])for(const slope of [-.04,0,.1,.4]) {
-    let queries=0;
-    const g={pitch,altitude:214.8},terrain=r=>{queries++;return 200+slope*r;};
-    const range=riderOrbit(g,terrain);
-    assert.ok(range>0 && range<=512);
-    assert.ok(Math.abs(terrain(range)+range/Math.tan(pitch*Math.PI/180)-g.altitude)<.0001);
-    assert.ok(queries<=145);
-  }
-  assert.equal(riderOrbit({pitch:85,altitude:214.8},()=>null),null);
-  assert.equal(riderOrbit({pitch:85,altitude:214.8},r=>200-r),null,'No invented intersection');
-});
-
-test('forward rendered proof rejects missing/below-ground/occluded/local road and UI cover; distant holes do not relax aerial',()=>{
-  const p={lon:11,lat:45,distanceM:10},geometry={position:[11,45],samples:[p,{...p,distanceM:14}]};
-  const map=depthFixture({project:()=>({x:100,y:100}),queryTerrainElevation:()=>100,
-    queryRenderedFeatures:()=>[{}],getPitch:()=>75,getBearing:()=>0,
-    getFreeCameraOptions:()=>({position:{toLngLat:()=>({lng:11,lat:45}),toAltitude:()=>105.6}})});
-  map.painter.terrain.proxyCoords[0].canonical={z:0,x:0,y:0};
-  const check=()=>riderFrameEvidence(map,geometry,()=>true);
-  assert.equal(check().ok,true);
-  assert.equal(riderFrameEvidence(map,geometry,()=>true,()=>true,'2.15.0',20).ok,false,
-    'Old geometry cannot certify a new shared presented distance');
-  map.queryRenderedFeatures=()=>[];
-  assert.equal(check().ok,true,'Forward exact-road depth plus actual ink does not depend on SDK terrain query bounds');
-  assert.equal(renderedRoadEvidence(map,{x:100,y:100}),false,'Aerial feature gate is unchanged');
-  map.painter.terrain.proxyCoords.push({key:'distant',canonical:{z:2,x:3,y:3}});
-  assert.equal(check().ok,true,'Only the current local sampled region is required in forward mode');
-  assert.equal(terrainDepthEvidence(map,p,{x:100,y:100},100).covered,false,'Aerial still requires all proxies');
-  map.queryTerrainElevation=()=>null;assert.equal(check().ok,false);
-  map.queryTerrainElevation=()=>120;assert.equal(check().ok,false,'Actual camera below DEM fails');
-  map.queryTerrainElevation=()=>100;
-  assert.equal(riderFrameEvidence(map,geometry,()=>false).ok,false);
-  assert.equal(riderFrameEvidence(map,geometry,()=>true,()=>false).ok,false,'Cockpit-obscured road is not visible');
-  map.clear=false;assert.equal(check().ok,false,'Local ridge occlusion fails');
-  map.clear=true;map.road=false;assert.equal(check().ok,false,'Terrain plus feature, without ink, fails');
-  map.road=true;delete map.painter.terrain.terrainTileForTile.current.dem;
-  assert.equal(check().ok,false,'Numeric elevation alone is not current bound DEM');
 });
 
 test('forward imagery requires currently bound textures at depth-verified terrain, never empty sky pixels',()=>{
@@ -495,7 +407,7 @@ test('follow yaw uses broad actual Grappa context and bounded shortest-angle tur
 // Execute the actual adapter with a deterministic SDK/clock, retaining the real
 // camera and frame-proof functions. This is lifecycle evidence, not map imagery.
 async function terrainFixture({initialView='aerial',loadDelay=0,load=true,
-  geometry=()=>null,ceiling=()=>null,reducedMotion=false,presets=true}={}) {
+  ceiling=()=>null,reducedMotion=false,presets=true}={}) {
   const source=(await readFile(new URL('../js/route-terrain-view.mjs',import.meta.url),'utf8'))
     .replace(/^import .*;\n/,'')
     .replace(/await import\('[^']+'\);/g,'')
@@ -517,8 +429,7 @@ async function terrainFixture({initialView='aerial',loadDelay=0,load=true,
     once(name,fn){this.on(name,fn);}
     emit(name,e={}){this.events[name]?.({type:name,...e});}
     addControl(){} addSource(){} addLayer(){} setTerrain(){} triggerRepaint(){} resize(){}
-    // Rider lifecycle tests deliberately keep geometry/DEM absent. These SDK
-    // stubs enable the real adapter's entry/seek/timer path, not a render proof.
+    // SDK lifecycle stubs exercise the real adapter, not a GPU render proof.
     scrollZoom={enabled:true,enable(){this.enabled=true;},disable(){this.enabled=false;}};touchZoomRotate=this.scrollZoom;
     doubleClickZoom=this.scrollZoom;keyboard=this.scrollZoom;
     setMaxZoom(){} setMaxPitch(){} getLayer(){return false;}
@@ -555,13 +466,13 @@ async function terrainFixture({initialView='aerial',loadDelay=0,load=true,
   let nextTimer=0;
   const mount=new Function('window','document','devicePixelRatio','performance','setTimeout','clearTimeout',
     'cameraPose','createRideCamera','followBearing','routeBounds','routeLine','frameEvidence','limits',
-    'createRoutePresentation','requestAnimationFrame','cancelAnimationFrame','riderLimits','createTerrainBudget',
-    'riderGeometry','riderTerrainCeiling','riderFrameEvidence','cameraTransition',
+    'createRoutePresentation','requestAnimationFrame','cancelAnimationFrame','terrainDetailLimits','createTerrainBudget',
+    'riderTerrainCeiling','cameraTransition',
     source+'\nreturn mountRouteTerrain;')(window,document,1,{now:()=>now},
     (fn,ms)=>{const id=++nextTimer;timers.set(id,{fn,at:now+ms});return id;},
     id=>timers.delete(id),cameraPose,createRideCamera,followBearing,routeBounds,routeLine,proof,flyoverLimits,
-    createRoutePresentation,fn=>{const id=++nextTimer;frames.set(id,fn);return id;},id=>frames.delete(id),riderLimits,createTerrainBudget,
-    geometry,ceiling,()=>({ok:false,mode:'rider',elevation:false}),cameraTransition);
+    createRoutePresentation,fn=>{const id=++nextTimer;frames.set(id,fn);return id;},id=>frames.delete(id),terrainDetailLimits,createTerrainBudget,
+    ceiling,cameraTransition);
   const identity={revisionId:'test',geometrySha256:'test'};
   const position={lon:11,lat:45,rawElevationM:100,elevationM:100,distanceM:0};
   const analysis={identity,status:'supported',distanceM:100,
@@ -781,7 +692,7 @@ test('manual missing viewport data is recoverable; provider GPU and budgets rema
         f.map.emit('dragstart',{originalEvent:{}});f.map.emit('render');
       }
     } else if(failure==='budget'){
-      for(let i=0;i<=riderLimits.totalTileRequests;i++)f.map.options.transformRequest('https://fixture/tile','Tile');
+      for(let i=0;i<=terrainDetailLimits.totalTileRequests;i++)f.map.options.transformRequest('https://fixture/tile','Tile');
       await Promise.resolve();
     } else f.map.emit(failure);
     if(['imagery','dem','depth'].includes(failure)){
@@ -802,7 +713,7 @@ test('manual missing viewport data is recoverable; provider GPU and budgets rema
 
 test('route replacement resets tile budget and isolates already queued old-map failures',async()=>{
   const f=await terrainFixture();f.map.emit('render');
-  for(let i=0;i<riderLimits.totalTileRequests;i++)f.map.options.transformRequest('https://fixture/old','Tile');
+  for(let i=0;i<terrainDetailLimits.totalTileRequests;i++)f.map.options.transformRequest('https://fixture/old','Tile');
   // Queue the old failure, then replace before its microtask executes.
   f.map.options.transformRequest('https://fixture/old-over-budget','Tile');
   const next=await f.replace();next.map.emit('render');
@@ -810,10 +721,10 @@ test('route replacement resets tile budget and isolates already queued old-map f
   assert.equal(next.map.removed,0);
   assert.equal(f.container.style.visibility,'visible');
   next.map.emit('dragstart',{originalEvent:{}});
-  for(let i=0;i<riderLimits.totalTileRequests;i++)next.map.options.transformRequest('https://fixture/new','Tile');
+  for(let i=0;i<terrainDetailLimits.totalTileRequests;i++)next.map.options.transformRequest('https://fixture/new','Tile');
   await Promise.resolve();f.advance(200);next.map.emit('render');
   assert.equal(next.map.removed,0,'New route gets its own full-detail request budget');
-  assert.equal(Number(f.container.dataset.requests),riderLimits.totalTileRequests);
+  assert.equal(Number(f.container.dataset.requests),terrainDetailLimits.totalTileRequests);
   next.map.options.transformRequest('https://fixture/new-over-budget','Tile');
   await Promise.resolve();
   assert.equal(next.map.removed,1);
@@ -828,7 +739,7 @@ test('genuine initialization auth context and budget failures dispose once witho
     } else if(failure==='auth'){
       f.map.emit('error',{sourceId:'satellite',error:{status:401}});
     } else if(failure==='budget') {
-      for(let i=0;i<=riderLimits.totalTileRequests;i++)f.map.options.transformRequest('https://fixture/tile','Tile');
+      for(let i=0;i<=terrainDetailLimits.totalTileRequests;i++)f.map.options.transformRequest('https://fixture/tile','Tile');
       await Promise.resolve();
     } else f.map.emit(failure);
     assert.equal(f.statuses.at(-1).state,'unavailable',failure);
@@ -843,9 +754,10 @@ test('genuine initialization auth context and budget failures dispose once witho
   }
 });
 
-test('Rider missing DEM remains interactive beyond 13 seconds with honest elevated framing',async()=>{
+test('stale Rider remains aerial and interactive beyond 13 seconds of missing DEM',async()=>{
   const f=await terrainFixture();f.map.emit('render');f.advance(1000);
   f.camera.setView('rider');f.handle.update({...f.snapshot,phase:'paused'},true);
+  f.map.elevation=null;
   f.handle.setZoom(14);
   for(let i=0;i<28;i++){
     f.advance(500);f.map.emit('sourcedata',{sourceId:'rider-dem'});f.map.emit('render');
@@ -853,35 +765,32 @@ test('Rider missing DEM remains interactive beyond 13 seconds with honest elevat
     assert.equal(f.container.style.visibility,'visible');
     assert.equal(JSON.parse(f.container.dataset.frame).ok,false);
     assert.equal(JSON.parse(f.container.dataset.frame).current,false);
-    assert.equal(JSON.parse(f.container.dataset.camera).quality,'elevated');
+    assert.equal(JSON.parse(f.container.dataset.camera).view,'aerial');
     assert.ok(f.poses.at(-1).pitch>=20 && f.poses.at(-1).pitch<=45,'No nadir loading flash during the oblique transition');
-    assert.equal(f.camera.view,'rider');assert.equal(f.camera.zoom,14);
+    assert.equal(f.camera.view,'aerial');assert.equal(f.camera.zoom,14);
     assert.equal(f.manualCalls(),0);
   }
-  assert.match(f.statuses.at(-1).message,/elevated/);
+  assert.match(f.statuses.at(-1).message,/unverified/);
   assert.deepEqual(f.transitions,['visible']);
   f.handle.dispose();assert.equal(f.timers.size,0);
 });
 
-test('a pending higher DEM rejects unsafe near-road geometry even during continuous playback',async()=>{
-  const f=await terrainFixture({geometry:()=>({position:[11,45],ground:100,altitude:103}),
-    ceiling:()=>({height:200})});
+test('a pending higher DEM is still a safety ceiling for the remaining views',async()=>{
+  const f=await terrainFixture({ceiling:()=>({height:999})});
   f.camera.setView('rider');
   for(const [distanceM,force] of [[0,true],[1,false],[90,true],[91,false]]) {
     f.advance(16);
     f.handle.update({...f.snapshot,distanceM,position:positionAt(f.analysis,distanceM)},force);
     f.map.emit('render');
-    assert.equal(f.map.removed,0);
-    assert.equal(JSON.parse(f.container.dataset.camera).quality,'elevated');
-    assert.equal(JSON.parse(f.container.dataset.camera).requestedDistanceM,distanceM);
-    assert.equal(JSON.parse(f.container.dataset.frame).current,false);
-    assert.ok(f.poses.at(-1).pitch>=20 && f.poses.at(-1).pitch<=45);
+    assert.equal(f.map.removed,1,'Cannot silently accept an unsafe actual SDK camera');
+    assert.match(f.statuses.at(-1).message,/safe terrain camera/);
   }
   f.handle.dispose();
 });
 
 test('successful initialization clears the load deadline even without any tile proof',async()=>{
   const f=await terrainFixture({initialView:'rider',loadDelay:3000});
+  f.map.imagery=false;
   const initial=[...f.timers.values()].find(t=>t.at===12000);
   assert.equal(initial,undefined);
   f.map.emit('render');assert.equal(JSON.parse(f.container.dataset.frame).ok,false);
@@ -895,9 +804,10 @@ test('successful initialization clears the load deadline even without any tile p
   assert.equal(f.timers.size,0);
 });
 
-test('rapid Rider seeks and view changes never hide the map; disposal isolates queued callbacks',async()=>{
+test('rapid fallback seeks and view changes never hide the map; disposal isolates queued callbacks',async()=>{
   const f=await terrainFixture();f.map.emit('render');f.advance(1000);
   f.camera.setView('rider');f.handle.update({...f.snapshot,phase:'paused'},true);
+  f.map.imagery=false;
   f.map.emit('render');
   const first=[...f.timers.values()][0];
   assert.ok(first);f.advance(3000);
@@ -906,10 +816,12 @@ test('rapid Rider seeks and view changes never hide the map; disposal isolates q
   first.fn();assert.equal(f.map.removed,0);
   for(const distanceM of [90,10,75,0,50]){
     f.advance(500);f.handle.update({...seek,distanceM,position:positionAt(f.analysis,distanceM)},true);f.map.emit('render');
-    assert.equal(JSON.parse(f.container.dataset.camera).requestedDistanceM,distanceM);
+    assert.equal(JSON.parse(f.container.dataset.pose).distanceM,distanceM);
+    assert.equal(JSON.parse(f.container.dataset.camera).view,'aerial');
     assert.equal(JSON.parse(f.container.dataset.frame).current,false);
     assert.equal(f.container.style.visibility,'visible');
   }
+  f.map.imagery=true;
   f.camera.setView('aerial');f.handle.update(seek,true);f.map.emit('render');f.advance(1500);f.map.emit('render');
   assert.equal(JSON.parse(f.container.dataset.frame).ok,true);
   assert.equal(f.container.style.visibility,'visible');

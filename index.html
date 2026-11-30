@@ -88,7 +88,6 @@
           <button id="zoom-farther" type="button" disabled aria-label="Zoom farther">−</button>
         </span>
       </div>
-      <button id="view-rider" type="button" disabled aria-pressed="false">Rider</button>
       <button id="view-chase" type="button" disabled aria-pressed="false">Chase</button>
       <button id="view-aerial" type="button" disabled aria-pressed="true">Birds-eye</button>
       <button id="view-side" type="button" disabled aria-pressed="false">Side</button>
@@ -165,7 +164,7 @@
       </div>
       <section id="tools-panel" class="glass" aria-label="Player options" hidden>
         <div class="sheet-heading"><h2>Ride setup</h2><button id="tools-close" aria-label="Close ride setup">Close ×</button></div>
-        <details><summary>About the camera approximation</summary><p>Satellite imagery and approximate terrain, not Street View or literal rider eyesight. Rider follows 2–9 m above the terrain and lifts on steep slopes. Road surfaces and road cuts are not modeled. Zoom changes viewing distance, not terrain detail or riding speed. A new route resets viewing distance.</p></details>
+        <details><summary>About the camera approximation</summary><p>Chase, Birds-eye, Side and Cinematic show satellite imagery and approximate terrain, not Street View. Birds-eye is the default; unsupported or retired camera selections fall back to Birds-eye. Road surfaces and road cuts are not modeled. Zoom changes viewing distance, not terrain detail or riding speed. A new route resets the view and viewing distance.</p></details>
         <label>Mode <select id="ride-mode"><option value="experiment">Live ride · your choices</option><option value="explore">Steady ride · 75%</option></select></label>
         <p>Live ride: seeking starts here with elapsed time and work reset. Restart returns here. Steady ride: seeking shows estimated arrival time. Changes pause.</p>
         <label>Camera <select id="camera" disabled><option value="follow">Follow rider</option><option value="overview">Whole route</option><option value="section">Selected section</option></select></label>

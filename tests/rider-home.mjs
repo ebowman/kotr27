@@ -222,6 +222,11 @@ async function observeRasterCoverage(b) {
     });return true;
   })()`);
 }
+// Historical near-ground qualification only (superseded by kotr27-nvn.8).
+// Not registered in the active suite: the removed view's clearance/yaw/sky
+// criteria are not criteria for aerial cameras. Current four-view, native-detail,
+// controls, delayed-quality and lifecycle coverage follows below.
+function historicalNearGroundQualification() {
 test('Rider resource qualification: explicit paused full-route seeks, not a playback-duration claim',async t=>{
   const f=await fixture(t),b=await f.chrome();
   await b.cmd('Page.enable');
@@ -851,6 +856,78 @@ test(`built forward rider ${playbackRate}x ${width}: current DEM, actual camera 
   }
 });
 
+}
+
+test('built four-view delayed imagery remains interactive beyond the old quality deadline and recovers',async t=>{
+  const f=await fixture(t),jobs=new Set(),errors=[],cancelled=new Set(),holds=[];
+  let releaseAt;
+  const b=await f.chrome((event,cmd)=>{
+    if(event.method==='Network.loadingFailed'&&event.params.canceled)cancelled.add(event.params.requestId);
+    if(event.method!=='Fetch.requestPaused')return;
+    const p=event.params;
+    releaseAt??=Date.now()+14000;
+    const row={path:new URL(p.request.url).pathname,at:Date.now()};
+    holds.push(row);
+    const job=(async()=>{
+      await sleep(Math.max(0,releaseAt-Date.now()));
+      try {await cmd('Fetch.continueRequest',{requestId:p.requestId});row.released=Date.now();}
+      catch(e) {
+        if(e.message==='Invalid InterceptionId.'&&cancelled.has(p.networkId))row.cancelled=true;
+        else errors.push(e.message);
+      }
+    })().finally(()=>jobs.delete(job));
+    jobs.add(job);
+  });
+  await b.cmd('Page.enable');await b.cmd('Network.enable');
+  await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`(${observeTerrainDeadlines.toString()})();`});
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  await b.cmd('Page.navigate',{url:f.base});await ready(b);
+  await b.cmd('Fetch.enable',{patterns:[{urlPattern:'*mapbox.satellite/*',requestStage:'Response'}]});
+  const pointer=async id=>{
+    const p=await b.js(`(()=>{const e=document.getElementById('${id}'),r=e.getBoundingClientRect();
+      return {x:r.x+r.width/2,y:r.y+r.height/2,enabled:!e.disabled,
+        hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};})()`);
+    assert.ok(p.enabled&&p.hit,id);
+    await b.cmd('Input.dispatchMouseEvent',{type:'mousePressed',x:p.x,y:p.y,button:'left',clickCount:1});
+    await b.cmd('Input.dispatchMouseEvent',{type:'mouseReleased',x:p.x,y:p.y,button:'left',clickCount:1});
+  };
+  try {
+    await pointer('fly');
+    await until(()=>b.js(`document.getElementById('player').classList.contains('online')`));
+    await until(()=>holds.length);
+    await pointer('play');
+    const start=await b.js(`Number(document.getElementById('cockpit').dataset.distance)`);
+    for(const view of ['chase','side','cinematic','aerial'])await pointer('view-'+view);
+    await pointer('zoom-nearer');
+    await sleep(Math.max(0,releaseAt-Date.now()-700));
+    const state=await b.js(`({
+      online:document.getElementById('player').classList.contains('online'),
+      distance:Number(document.getElementById('cockpit').dataset.distance),
+      playing:document.getElementById('play').getAttribute('aria-label'),
+      status:document.getElementById('terrain-status').textContent,
+      proof:JSON.parse(document.getElementById('terrain').dataset.frame||'{}'),
+      camera:JSON.parse(document.getElementById('terrain').dataset.camera||'{}')
+    })`);
+    assert.equal(state.online,true);assert.match(state.playing,/Pause/);
+    assert.ok(state.distance>start);assert.equal(state.camera.view,'aerial');
+    assert.equal(state.camera.desiredZoom,13.1);
+    assert.equal(state.proof.current,false);assert.match(state.status,/unverified/i);
+    await screenshot(b,'four-view-delayed-imagery-unverified');
+    await pointer('play');
+    await Promise.all([...jobs]);
+    const proof=await currentTerrain(b);
+    assert.ok(proof.current&&proof.ok&&proof.imagery&&proof.road&&proof.framed);
+    await screenshot(b,'four-view-delayed-imagery-recovered');
+    assert.deepEqual(await b.js(`terrainDeadlines.filter(d=>d.type==='fire')`),[]);
+    const dir=process.env.RIDE_EXPLORER_EVIDENCE_DIR;
+    if(dir)await writeFile(join(dir,'four-view-delayed-imagery.json'),JSON.stringify({holds,state,proof},null,2));
+    assert.deepEqual(errors,[]);assert.deepEqual(b.exceptions,[]);
+  } finally {
+    await Promise.all([...jobs]);
+    await b.cmd('Fetch.disable');
+  }
+});
+
 test('built D1 Long high-DPI uses native pixels through resize, retaining CSS input and markers',async t=>{
   const f=await fixture(t),b=await f.chrome();
   await b.cmd('Page.enable');
@@ -964,7 +1041,7 @@ function observeSettledDetail(read,subscribe,emit) {
 
 test('detail settlement observer requires final-pose idle, all tiles and fresh matching proof',()=>{
   let state={online:true,status:'Approximate terrain',transition:true,moving:false,loaded:true,
-    sequence:1,view:'rider',distanceM:0,proof:{ok:true,current:true,sequence:1,view:'rider',distanceM:0}};
+    sequence:1,view:'side',distanceM:0,proof:{ok:true,current:true,sequence:1,view:'side',distanceM:0}};
   const listeners=new Set(),results=[];
   const subscribe=fn=>{listeners.add(fn);return ()=>listeners.delete(fn);};
   const send=(event,patch={})=>{state={...state,...patch};for(const fn of [...listeners])fn(event);};
@@ -980,7 +1057,7 @@ test('detail settlement observer requires final-pose idle, all tiles and fresh m
   send('idle',{proof:{...state.proof,current:false}});
   send('render',{proof:{...state.proof,current:true,view:'aerial'}});
   assert.equal(results.length,0,'Wrong preset is never accepted');
-  send('render',{proof:{...state.proof,view:'rider'}});
+  send('render',{proof:{...state.proof,view:'side'}});
   assert.equal(results.length,0,'A stale pose sequence is never accepted even if labelled current');
   send('render',{proof:{...state.proof,sequence:3}});
   assert.equal(results.length,1);assert.equal(results[0].error,false);
@@ -992,7 +1069,7 @@ test('detail settlement observer requires final-pose idle, all tiles and fresh m
   assert.equal(results.at(-1).error,true);assert.equal(listeners.size,0);
 });
 
-test('built everyday native detail is available before Rider in all five presets',async t=>{
+test('built everyday native detail is available in all four presets',async t=>{
   const cacheDelay=Number(process.env.KOTR_DETAIL_CACHE_DELAY_MS||0);
   assert.ok([0,6000].includes(cacheDelay),'Only the bounded six-second cache-completion regression is supported');
   const requests=[],responses=[],network=new Map();
@@ -1029,7 +1106,7 @@ test('built everyday native detail is available before Rider in all five presets
         let result=original.apply(this,args);
         // Optional negative timing control: hold ONE actual Cache.match result,
         // never substitute a tile/body/proof or alter the application deadline.
-        if(${cacheDelay}&&!heldDetailCache&&name==='match'&&row?.path.includes('mapbox.satellite/22/')&&
+        if(${cacheDelay}&&!heldDetailCache&&name==='match'&&row?.path.includes('mapbox.satellite/')&&
             document.getElementById('terrain')?.dataset.transition==='false') {
           heldDetailCache=true;row.holdMs=${cacheDelay};
           result=result.then(async value=>{row.nativeEnd=performance.now();
@@ -1077,7 +1154,7 @@ test('built everyday native detail is available before Rider in all five presets
   await click(b,'fly');
   try {
     await currentTerrain(b);
-    for(const view of ['aerial','chase','side','cinematic','rider']) {
+    for(const view of ['aerial','chase','side','cinematic']) {
       await click(b,`view-${view}`);
       if(view==='aerial')for(let i=0;i<7;i++)await click(b,'zoom-nearer');
       // One normal bounded CDP promise replaces coverage→5s polling→coverage.
@@ -1126,7 +1203,7 @@ test('built everyday native detail is available before Rider in all five presets
     if(cacheDelay) {
       const held=await b.js('detailCache.filter(c=>c.holdMs)');
       assert.equal(held.length,1);assert.ok(held[0].end-held[0].nativeEnd>=cacheDelay-1);
-      assert.ok(evidence.views.at(-1).settled.loaded&&evidence.views.at(-1).loadedSatellite.includes(22));
+      assert.ok(evidence.views.every(v=>v.settled.loaded&&v.loadedSatellite.some(z=>z>12)));
     }
     assert.deepEqual(b.exceptions,[]);
   } catch(error) {
@@ -1157,7 +1234,7 @@ test('built everyday short windows: default controls fit and remain recoverable 
     await b.js(`document.getElementById('player').scrollTop=0`);
     const layout=await b.js(`(()=>{
       const player=document.getElementById('player');
-      const ids=['back','view-rider','view-chase','view-aerial','view-side','view-cinematic','play','player-profile','gear-easier','coast'];
+      const ids=['back','view-chase','view-aerial','view-side','view-cinematic','play','player-profile','gear-easier','coast'];
       return {width:innerWidth,height:innerHeight,scrollHeight:player.scrollHeight,
         controls:ids.map(id=>{const e=document.getElementById(id),r=e.getBoundingClientRect();
           return {id,top:r.top,bottom:r.bottom,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};})};
@@ -1168,12 +1245,12 @@ test('built everyday short windows: default controls fit and remain recoverable 
     // Focus can scroll the fixed player. Returning to the top must expose every
     // viewpoint rather than leaving controls at a negative/unreachable origin.
     await b.js(`document.getElementById('play').focus();document.getElementById('player').scrollTop=0`);
-    assert.ok(await b.js(`document.getElementById('view-rider').getBoundingClientRect().top>=0`));
+    assert.ok(await b.js(`document.getElementById('view-chase').getBoundingClientRect().top>=0`));
     await b.js(`document.documentElement.style.fontSize='200%';
       document.getElementById('play').focus();document.getElementById('play').scrollIntoView({block:'center'});
-      document.getElementById('view-rider').scrollIntoView({block:'center'})`);
+      document.getElementById('view-chase').scrollIntoView({block:'center'})`);
     const accessible=await b.js(`(()=>{
-      const e=document.getElementById('view-rider'),r=e.getBoundingClientRect();
+      const e=document.getElementById('view-chase'),r=e.getBoundingClientRect();
       return r.top>=0&&r.bottom<=innerHeight&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
     })()`);
     assert.ok(accessible,'200% text: returning from scrolled mechanics never traps the camera');
@@ -1237,7 +1314,7 @@ test('built everyday visible browser fullscreen and return use native resize',{
   await b.js(`document.exitFullscreen()`);await until(()=>b.js(`!document.fullscreenElement`));
   await currentTerrain(b);await screenshot(b,'everyday-fullscreen-return');
   const returned=await b.js(`({width:innerWidth,height:innerHeight,dpr:devicePixelRatio,
-    top:document.getElementById('view-rider').getBoundingClientRect().top,
+    top:document.getElementById('view-chase').getBoundingClientRect().top,
     status:document.getElementById('terrain-status').textContent})`);
   assert.ok(returned.top>=0);assert.doesNotMatch(returned.status,/unavailable/);
   assert.deepEqual(b.exceptions,[]);t.diagnostic(JSON.stringify({full,returned}));
@@ -1474,7 +1551,7 @@ test('built camera layout: changing terrain notices never moves viewpoint or zoo
         document.getElementById('return-rider').hidden=true;
         status.textContent='Approximate terrain';notice.textContent='Paused';
         const before=targets();
-        status.textContent='Rider · elevated framing while terrain loads; near-road view unverified.';
+        status.textContent='Terrain detail unverified · exploration remains available.';
         notice.textContent='Preview · release for new segment; Esc cancels';
         document.getElementById('return-rider').hidden=false;
         return {before,after:targets(),overflow:document.getElementById('player').scrollWidth>innerWidth};
@@ -1487,7 +1564,7 @@ test('built camera layout: changing terrain notices never moves viewpoint or zoo
 });
 
 for(const [width,height] of [[1440,900],[375,812]])
-test(`built five viewpoints ${width}: native presets, moving zoom, transition replacement and state isolation`,async t=>{
+test(`built four viewpoints ${width}: native presets, moving zoom, transition replacement and state isolation`,async t=>{
   const f=await fixture(t),b=await f.chrome();
   await b.cmd('Page.enable');
   await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
@@ -1536,7 +1613,22 @@ test(`built five viewpoints ${width}: native presets, moving zoom, transition re
     visible:getComputedStyle(document.getElementById('terrain')).visibility,
     available:document.getElementById('player').classList.contains('online')
   })`);
+  const helper=[...f.files.keys()].find(p=>/^js\/route-flyover\.[a-f0-9]+\.mjs$/.test(p));
+  const fallback=await b.cmd('Runtime.evaluate',{awaitPromise:true,returnByValue:true,expression:`
+    import(${JSON.stringify(f.base+helper)}).then(({createRideCamera,rideViews})=>{
+      const c=createRideCamera();c.setView('side');c.setView('rider');
+      return {view:c.view,views:rideViews.map(([id])=>id)};
+    })`});
+  assert.ok(!fallback.exceptionDetails);
+  assert.deepEqual(fallback.result.value,{view:'aerial',views:['chase','aerial','side','cinematic']});
+  assert.equal(await b.js(`document.getElementById('view-rider')`),null);
+  assert.doesNotMatch(await b.js(`document.querySelector('.camera-distance').textContent`),/\bRider\b/);
+  const help=await b.js(`[...document.querySelectorAll('details')].find(e=>
+    e.querySelector('summary')?.textContent==='About the camera approximation').textContent`);
+  assert.doesNotMatch(help,/2–9|lifts on steep|Rider follows/);
+  assert.match(help,/fall back to Birds-eye/);
   await pointer('fly');await currentTerrain(b);
+  assert.equal((await camera()).view,'aerial');
   await pointer('profile-details-toggle');
   await pointer('main-climb');await pointer('pin-baseline');await pointer('profile-close');
   await pointer('return-rider');await currentTerrain(b);
@@ -1561,13 +1653,14 @@ test(`built five viewpoints ${width}: native presets, moving zoom, transition re
     },true);
   })()`);
   const poses=[];
-  for(const view of ['chase','aerial','side','cinematic','rider']) {
+  for(const view of ['chase','aerial','side','cinematic']) {
     const before=await state(),old=await camera();
     await pointer('view-'+view);
     await until(async()=>!(await camera()).transition || (await camera()).transition==='false');
     await sleep(350);
     assert.deepEqual(await state(),before,'Paused viewpoint changes cannot change the trial or controls');
-    if(view==='rider')await currentTerrain(b);
+    const proof=await currentTerrain(b);
+    for(const key of ['framed','aligned','clear','road','elevation','imagery'])assert.equal(proof[key],true,key);
     const c=await camera();
     assert.equal(c.view,view);assert.equal(c.desiredZoom,old.desiredZoom);
     assert.ok(c.available && c.visible==='visible',JSON.stringify(c));
@@ -1584,11 +1677,13 @@ test(`built five viewpoints ${width}: native presets, moving zoom, transition re
     assert.ok(Number(after.distance)>Number(moving.distance));
     assert.equal(after.rate,moving.rate);assert.equal(after.gear,moving.gear);
     assert.equal(after.effort,moving.effort);assert.equal(after.comparison,moving.comparison);
+    await currentTerrain(b);
+    await screenshot(b,`presets-${width}-${view}-playing`);
     await pointer('zoom-farther');await pointer('play');
   }
   t.diagnostic(JSON.stringify({width,poses:poses.map(({view,actualZoom,actualPitch,actualBearing,clearance})=>
     ({view,actualZoom,actualPitch,actualBearing,clearance}))}));
-  assert.equal(new Set(poses.map(p=>`${Math.round(p.actualPitch)}:${Math.round(p.actualBearing)}:${p.actualZoom.toFixed(1)}`)).size,5);
+  assert.equal(new Set(poses.map(p=>`${Math.round(p.actualPitch)}:${Math.round(p.actualBearing)}:${p.actualZoom.toFixed(1)}`)).size,4);
   assert.ok(await b.js(`document.getElementById('player').scrollWidth<=innerWidth`));
   // Rapid replacement must start from the last applied pose and finish only
   // the latest selection. Observe, but never modify, the actual SDK camera.
@@ -1609,9 +1704,11 @@ test(`built five viewpoints ${width}: native presets, moving zoom, transition re
   await pointer('return-rider');
   assert.equal((await camera()).view,'cinematic');
   await b.cmd('Emulation.setEmulatedMedia',{features:[]});
-  await pointer('view-rider');
+  await pointer('view-side');
   const oldRoute=await b.js(`document.getElementById('player-route').value`);
   const frames=await b.js(`presetFrames`);
+  const dir=process.env.RIDE_EXPLORER_EVIDENCE_DIR;
+  if(dir)await writeFile(join(dir,`presets-${width}-frames.json`),JSON.stringify({width,poses,frames},null,2));
   assert.ok(frames.some(p=>p.transition));
   assert.ok(frames.every(p=>p.visible==='visible' && p.online),'No loading/2D flashes');
   assert.ok(frames.every(p=>!p.transition || !p.current),'Transition never masquerades as current target proof');
@@ -1625,6 +1722,7 @@ test(`built five viewpoints ${width}: native presets, moving zoom, transition re
   await currentTerrain(b);await sleep(1500);
   assert.equal((await camera()).view,'aerial');
   assert.equal((await camera()).desiredZoom,12.6);
+  await screenshot(b,`presets-${width}-route-reset`);
   assert.deepEqual(b.exceptions,[]);
 });
 
@@ -1663,7 +1761,7 @@ test(`built compact cockpit ${width}: native paused controls, road/profile, disc
   })()`);
   const frozen=(a,b)=>assert.deepEqual([a.seconds,a.distance,a.work],[b.seconds,b.distance,b.work]);
   await pointer('#fly');await currentTerrain(b);
-  await pointer('#view-rider');await currentTerrain(b);
+  await pointer('#view-aerial');await currentTerrain(b);
   let layout=await space();
   await screenshot(b,`compact-${width}-closed`);
   t.diagnostic(JSON.stringify(await b.js(`[...document.querySelectorAll('.telemetry,#road-card,.ride-actions,.gears,.efforts,.playbar,.player-status')]
@@ -1675,7 +1773,8 @@ test(`built compact cockpit ${width}: native paused controls, road/profile, disc
   assert.equal(await b.js(`document.getElementById('profile-details').hidden`),true);
   await pointer('#player-profile',{fraction:.2});
   const proof=await currentTerrain(b);
-  assert.ok(proof.current && proof.ok && proof.road && proof.clearance,'Actual rendered terrain, not just camera inputs');
+  for(const key of ['current','ok','framed','aligned','clear','road','elevation','imagery'])
+    assert.equal(proof[key],true,`Actual rendered aerial terrain: ${key}`);
   layout=await space();
   assert.ok(layout.profile.bottom<=layout.cockpit.top,'Profile never overlays the cockpit');
   assert.ok(layout.profile.height<=100,JSON.stringify(layout));
@@ -3081,10 +3180,11 @@ test('built root live Chrome: Grappa play, off-rider manual pan/zoom/return, rou
     for (const key of ['framed','aligned','clear','road','elevation','imagery']) assert.equal(returned.proof[key],true,key);
     await select(b,'camera','overview');await terrainReady();
     assert.equal((await state()).playing,false);
+    const overviewDistance=(await state()).distance;
     assert.equal(await b.js(`observedTerrain.getPitch()`),0);
     assert.ok(await b.js(`observedTerrain.getSource('route')._data.geometry.coordinates.every(p=>observedTerrain.getBounds().contains(p))`));
     await select(b,'camera','follow');await terrainReady();
-    assert.equal((await state()).distance,manual.distance);
+    assert.equal((await state()).distance,overviewDistance,'Paused framing changes retain the current distance, not an earlier moving sample');
     assert.equal(await b.js(`observedTerrain.getPitch()`),20,
       'Return preserves the shared Birds-eye preset, not the retired 45-degree follow');
     await select(b,'player-route','rwgps-57873112');await ready(b);await terrainReady();

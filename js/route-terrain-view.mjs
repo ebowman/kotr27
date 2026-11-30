@@ -1,4 +1,4 @@
-import { cameraPose, cameraTransition, createRideCamera, createTerrainBudget, createRoutePresentation, followBearing, shortestAngle, routeBounds, routeLine, routeSection, frameEvidence, riderGeometry, riderOrbit, riderFrameEvidence, riderRasterEvidence, riderTerrainElevation, riderTerrainCeiling, riderLimits, flyoverLimits as limits } from './route-flyover.mjs';
+import { cameraPose, cameraTransition, createRideCamera, createTerrainBudget, createRoutePresentation, followBearing, routeBounds, routeLine, routeSection, frameEvidence, riderTerrainCeiling, terrainDetailLimits, flyoverLimits as limits } from './route-flyover.mjs';
 
 // One lazy map, no preloading/retries or independent playback clock.
 // Only approved, already verified geometry may reach this adapter.
@@ -25,16 +25,15 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   let map, rider, ghost, ready=false, stopped=false, manual=false, current=snapshot;
   let refinements={}, lastPaint=-Infinity, lastProof=-Infinity, timer, updating=false;
   let bearing, frame, proofTimer, sequence=0, renderSequence=0, proofSequence=0, proof, status, outageAt;
-  let deadlineVersion=0, elevated=false;
+  let deadlineVersion=0;
   let highlighted, routeDetail;
-  let forward, riderView=false, riderRelocation=false, imageryReady, zoomStart, zoomPreference;
+  let imageryReady;
   let selectedView, transition;
   const reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)');
   const orbit=()=>({center:map.getCenter().toArray(),zoom:map.getZoom(),pitch:map.getPitch(),bearing:map.getBearing()});
   const budget=createTerrainBudget();
   // Every preset uses the same native-detail sources from first entry.
-  budget.enableRider();
-  const wantsRider=s=>camera.view==='rider' && s.cameraMode==='follow';
+  budget.enableNativeDetail();
   const detailAt=s=>Math.floor((s.position?.pointIndexes?.[0] ?? 0)/limits.detailStep)*limits.detailStep;
   const zoomIntent=e=> {
     const input=e.originalEvent;
@@ -49,7 +48,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     pinch=undefined;
     if (restoreDrag) {map.dragPan.enable();restoreDrag=false;}
   }
-  function configureRiderInput(active) {
+  function configureCameraInput(active) {
     if(inputActive===active)return;
     inputActive=active;
     cancelPinch();
@@ -58,13 +57,13 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     }
     touching=false;nativeZoom=false;wheelUntil=0;
   }
-  function installRiderInput() {
+  function installCameraInput() {
     const surface=map.getCanvasContainer();
     const listen=(name,fn)=> {
       surface.addEventListener(name,fn,{capture:true,passive:false});
       inputCleanup.push(()=>surface.removeEventListener(name,fn,true));
     };
-    const owned=e=>(riderView || presets && current.cameraMode==='follow') && !manual && !stopped && !e.defaultPrevented;
+    const owned=e=>presets && current.cameraMode==='follow' && !manual && !stopped && !e.defaultPrevented;
     const consume=e=>{e.preventDefault();e.stopImmediatePropagation();};
     const distance=value=>{
       camera.setZoom(value);onCamera?.(camera.zoom);
@@ -80,12 +79,10 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     listen('keydown',e=>{
       if (!owned(e) || e.target!==map.getCanvas() || e.ctrlKey || e.metaKey || e.altKey) return;
       if (['+','=','-','_'].includes(e.key)) {
-        // Keep the SDK's full-step elevated-view keyboard intent; Rider's
-        // near-ground distance control retains its existing half-step.
-        const step=riderView?.5:1;
+        const step=1;
         consume(e);distance(camera.zoom+(['+','='].includes(e.key)?step:-step));
       } else if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)) {
-        consume(e);manual=true;transition=undefined;configureRiderInput(false);onManual();invalidate();waiting();
+        consume(e);manual=true;transition=undefined;configureCameraInput(false);onManual();invalidate();waiting();
         const offset={ArrowLeft:[-100,0],ArrowRight:[100,0],ArrowUp:[0,-100],ArrowDown:[0,100]}[e.key];
         map.panBy(offset,{duration:0});
       }
@@ -169,8 +166,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     // an outage deadline, hide the map, or take ownership of playback/input.
     outageAt ??= performance.now();
     if (performance.now()-outageAt>=400)
-      announce('verifying',elevated && !manual ? 'Rider · elevated framing while terrain loads; near-road view unverified.' :
-        'Terrain detail unverified · exploration remains available.');
+      announce('verifying','Terrain detail unverified · exploration remains available.');
   }
   function knownClearance() {
     const position=map.getFreeCameraOptions().position, point=position.toLngLat();
@@ -226,10 +222,10 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
           'sky-gradient':['interpolate',['linear'],['sky-radial-progress'],0,'#a8c4d6',1,'#d7e2e8']}}]},
       ...cameraPose(analysis,current,{zoom:camera.zoom,...(presets?{view:camera.view}:{})}),
       // v2.15 snapshots map.maxZoom when constructing its drape proxy source.
-      // Initialize that render resolution for Rider; restore the aerial input
+      // Preserve native drape resolution for ALL views; restore the aerial input
       // bound after its first terrain draw. Later setMaxZoom alone cannot refine
       // an already-created proxy and makes close route ink blurred/discontinuous.
-      minZoom:limits.minZoom,maxZoom:riderLimits.maxZoom,maxPitch:limits.maxPitch,
+      minZoom:limits.minZoom,maxZoom:terrainDetailLimits.proxyMaxZoom,maxPitch:limits.maxPitch,
       scrollZoom:{around:'center'},touchZoomRotate:{around:'center'},
       maxTileCacheSize:limits.tileCache,fadeDuration:0,renderWorldCopies:false,
       antialias:false,refreshExpiredTiles:false,preserveDrawingBuffer:false,
@@ -246,7 +242,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       resizeObserver.observe(container);
     }
     map.addControl(new gl.NavigationControl({showZoom:false,visualizePitch:true}),'top-right');
-    installRiderInput();
+    installCameraInput();
     // Requests remain SDK-managed, visible-region only. No route-wide prefetch.
     map.on('error',e=>{
       if (stopped) return;
@@ -256,20 +252,13 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       else { invalidate();waiting(); } // Ordinary tile/network failures can recover.
     });
     map.on('webglcontextlost',()=>fail('WebGL context lost.'));
-    map.on('sourcedata',e=>{
-      // The SDK updates its elevation lookup and constrains the camera before
-      // its next draw. Account for newly loaded DEM data before that boundary,
-      // not on the render event after an already-displaced frame.
-      if(e.sourceId==='rider-dem' && ready && riderView && !manual && !updating && !stopped)
-        update(current);
-    });
     // Gestures need samples before the SDK calls them zooming/dragging.
     // A follow jumpTo/stop during recognition resets the native handler.
     // Hold only camera following, not the ride clock; actual pan/rotation
     // below explicitly transfers camera ownership, not the ride clock.
     map.on('mousedown',()=>{pointing=true;});
-    // Aerial/manual retain SDK wheel recognition. FOLLOW Rider captures wheel
-    // before SDK handlers and applies its own distance intent instead.
+    // Manual/legacy retain SDK wheel recognition. Presets capture distance
+    // intent before SDK handlers without taking ownership of the ride clock.
     map.on('wheel',()=>{wheelUntil=performance.now()+120;});
     map.on('touchstart',e=>{touching=e.originalEvent.touches.length>0;});
     map.on('touchend',e=>{touching=e.originalEvent.touches.length>0;});
@@ -278,7 +267,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       if (stopped || !e.originalEvent || updating) return;
       // Two-finger translation is part of a pinch, not deliberate inspection.
       if (e.type==='dragstart' && e.originalEvent.touches?.length>1) return;
-      manual=true; transition=undefined;configureRiderInput(false);onManual();
+      manual=true; transition=undefined;configureCameraInput(false);onManual();
       status=undefined;
       invalidate();
       waiting();
@@ -290,14 +279,13 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     map.on('zoomstart',e=>{
       if (!updating) {
         nativeZoom=!!zoomIntent(e);
-        if (nativeZoom) {zoomStart=map.getZoom();zoomPreference=camera.zoom;}
       }
     });
     map.on('zoom',e=>{
       if (stopped || updating || !nativeZoom && !zoomIntent(e)) return;
       const zoom=map.getZoom();
       // SDK terrain anchoring can round an endpoint by a fraction of a pixel.
-      camera.setZoom(riderView ? zoomPreference+zoom-zoomStart :
+      camera.setZoom(
         Math.abs(zoom-limits.maxZoom)<.001 ? limits.maxZoom :
         Math.abs(zoom-limits.minZoom)<.001 ? limits.minZoom : zoom);
       onCamera?.(camera.zoom);
@@ -342,7 +330,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
           paint:{'circle-opacity':0}});
         map.setTerrain({source:'rider-dem',exaggeration:1});
         map.once('render',()=>{
-          if (!stopped && !riderView) {
+          if (!stopped) {
             updating=true;
             try {map.setMaxZoom(limits.maxZoom);} finally {updating=false;}
           }
@@ -370,14 +358,6 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
             // freeze a lagging heading with the road outside a phone frustum.
             if (transition && !manual && !frame)
               frame=requestAnimationFrame(()=>{frame=undefined;update(current);});
-            if (riderView && !manual && !frame && now>=wheelUntil && !map.isZooming() && !touching && !pointing &&
-                (!forward && now-lastPaint>=limits.frameMs || forward && (
-                  Math.abs(map.queryTerrainElevation(forward.position)-forward.ground)>.25 ||
-                  Math.abs(map.getFreeCameraOptions().position.toAltitude()-forward.altitude)>.5 ||
-                  current.phase!=='playing' && (Math.abs(shortestAngle(forward.bearing,forward.target))>.1 ||
-                    Math.abs(forward.yawRate)>.1 || Math.abs(forward.pitch-forward.targetPitch)>.1 ||
-                    Math.abs(forward.support-forward.neededSupport)>.01))))
-              frame=requestAnimationFrame(()=>{frame=undefined;update(current);});
             container.dataset.renderSequence=String(++renderSequence);
             invalidate();
             if (now-lastProof<limits.frameMs) {
@@ -389,11 +369,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
             }
             clearTimeout(proofTimer);proofTimer=undefined;
             lastProof=now;
-            proof={...(riderView && !manual ? riderFrameEvidence(map,forward,points=>riderRasterEvidence(map,points),xy=>{
-              const box=container.getBoundingClientRect();
-              return document.elementFromPoint(box.left+xy.x,box.top+xy.y)===map.getCanvas();
-            },gl.version,current.distanceM) :
-              frameEvidence(map,current.position,beacon,container,imageryReady,manual?'manual':'follow')),
+            proof={...frameEvidence(map,current.position,beacon,container,imageryReady,manual?'manual':'follow'),
               current:false,at:now,sequence,renderSequence,proofSequence:++proofSequence,distanceM:current.distanceM,
               geometrySha256:analysis.identity.geometrySha256};
             if(transition)proof={...proof,ok:false,transition:true};
@@ -412,8 +388,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
               return;
             }
             outageAt=undefined;
-            announce('ready',manual ? 'Manual exploration · Return to rider to follow.' : riderView ?
-              'Rider · 2–9 m above approximate terrain; lifts on steep DEM. Not Street View.' :
+            announce('ready',manual ? 'Manual exploration · Return to rider to follow.' :
               'Satellite terrain · orange route, white-ring rider. Compass: north; route direction shown below.');
           } catch { fail('Rendered terrain could not be verified.'); }
         });
@@ -449,29 +424,13 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     lastPaint=now;
     try {
       updating=true;
-      const applied=presets?orbit():undefined;
       const changed=selectedView!==undefined && selectedView!==camera.view;
       if(changed && !relocated && s.cameraMode==='follow' && !reduced?.matches) {
         transition={from:orbit(),at:now};
         map.stop();
       } else if(relocated || reset && !changed || reduced?.matches || s.cameraMode!=='follow') transition=undefined;
       selectedView=camera.view;
-      if(presets && (!manual || force))configureRiderInput(s.cameraMode==='follow');
-      // Deliberate inspection uses the existing aerial/manual proof
-      // (no sky exemption). Return restores the requested Rider view/distance.
-      const nextRider=wantsRider(s) && (!manual || force);
-      if (nextRider!==riderView) {
-        riderView=nextRider;forward=undefined;reset=true;
-        riderRelocation=riderView;
-        configureRiderInput(riderView || presets && s.cameraMode==='follow' && (!manual || force));
-        // A camera change never swaps or creates imagery/terrain sources.
-        map.setMaxZoom(riderView?riderLimits.maxZoom:limits.maxZoom);
-        map.setMaxPitch(riderView?riderLimits.maxPitch:limits.maxPitch);
-        imageryReady=tools.rasterCoverage(map,map.getStyle().layers.filter(l=>l.type==='raster' &&
-          l.layout?.visibility!=='none'));
-      }
-      if(!riderView)elevated=false;
-      beacon.hidden=riderView;
+      if(presets && (!manual || force))configureCameraInput(s.cameraMode==='follow');
       const pose=cameraPose(analysis,s,{...refinements,zoom:camera.zoom,...(presets?{view:camera.view}:{})});
       rider.setLngLat([s.position.lon,s.position.lat]);
       const detail=detailAt(s);
@@ -480,7 +439,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
         map.getSource('route').setData({type:'Feature',properties:{},
           geometry:{type:'LineString',coordinates:routeLine(analysis,routeDetail)}});
       }
-      ghostBeacon.hidden=riderView || !s.baseline?.position;
+      ghostBeacon.hidden=!s.baseline?.position;
       if (s.baseline?.position) {
         ghost.setLngLat([s.baseline.position.lon,s.baseline.position.lat]);
         ghostBeacon.dataset.distance=String(s.baseline.distanceM);
@@ -495,102 +454,10 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       if ((!manual || force) && ((now>=wheelUntil && !map.isZooming() && !touching && !pointing) || force)) {
         manual=false;
         if (reset || changed) bearing=undefined;
-        if (s.cameraMode==='follow' && !riderView) pose.bearing=followBearing(pose.bearing,bearing,elapsed);
+        if (s.cameraMode==='follow') pose.bearing=followBearing(pose.bearing,bearing,elapsed);
         bearing=pose.bearing;
         container.dataset.camera=JSON.stringify({view:camera.view,desiredZoom:camera.zoom,bearing:pose.bearing,pitch:pose.pitch});
-        if (riderView) {
-          // Continuous geometry needs the same current-source DEM lookup as frame proof.
-          // The public lookup can omit an uploaded tile just outside the active
-          // frustum. Dropping the pose there freezes the camera while the one
-          // ride clock continues. This reads guarded current texels, not a held
-          // height, route elevation or an invented surface.
-          // Entry/seeks still require the local active viewport: a cached tile
-          // at a distant destination cannot establish its SDK camera orbit.
-          const continuousDEM=s.phase==='playing' && !reset && !riderRelocation;
-          let next=riderGeometry(analysis,s,camera.zoom,p=>continuousDEM ?
-            riderTerrainElevation(map,p,gl.version)?.height : map.queryTerrainElevation(p),forward,elapsed,reset);
-          const ceiling=riderTerrainCeiling(map,next?.position ?? pose.center,gl.version);
-          const missingDetail=!next || !ceiling || Math.abs(ceiling.height-next.ground)>.01;
-          // A mismatching pending DEM is unsafe in motion too, not just on
-          // entry. Never apply the old scalar to a new coordinate.
-          if(missingDetail) next=null;
-          riderRelocation=missingDetail;
-          if(next && elevated && !transition && presets && !reduced?.matches && !relocated)
-            transition={from:applied,at:now};
-          elevated=false;
-          forward=next ?? undefined;
-          if (next) {
-            if(ceiling && ceiling.height>next.ground) {
-              next.clearance=Math.max(next.clearance,Math.min(riderLimits.maxClearance,
-                ceiling.height-next.ground+riderLimits.minClearance));
-              next.altitude=next.ground+next.clearance;
-              next.terrainCeiling=ceiling;
-            }
-            if (reset) map.setPadding({top:0,bottom:0,left:0,right:0});
-            const origin=gl.MercatorCoordinate.fromLngLat(next.position),unit=origin.meterInMercatorCoordinateUnits();
-            const yaw=next.bearing*Math.PI/180;
-            const point=r=>new gl.MercatorCoordinate(origin.x+Math.sin(yaw)*r*unit,
-              origin.y-Math.cos(yaw)*r*unit).toLngLat();
-            // A kilometre-away valley intersection changes center DEM/LOD and
-            // can recenter the actual camera hundreds of metres off the road.
-            // On a descending DEM aim down its real slope instead. Never
-            // accept that far orbit or raise the camera to hide the failure.
-            const opticalPitch=next.pitch;
-            let range=riderOrbit(next,r=>map.queryTerrainElevation(point(r)),128);
-            while(!range && next.pitch>45) {
-              next.pitch=Math.max(45,next.pitch-1);
-              range=riderOrbit(next,r=>map.queryTerrainElevation(point(r)),128);
-            }
-            if(next.pitch<opticalPitch)next.targetPitch=Math.min(next.targetPitch,next.pitch);
-            if (range) {
-              const orbit=range/Math.sin(next.pitch*Math.PI/180)*unit;
-              // v2.15's fixed vertical FOV is 2 atan(1/3), tileSize 512.
-              const zoom=Math.log2(container.clientHeight*1.5/(orbit*512));
-              const centerGround=map.queryTerrainElevation(point(range));
-              map.jumpTo({center:point(range),zoom,pitch:next.pitch,bearing:next.bearing});
-              let actual=map.getFreeCameraOptions().position;
-              const firstAltitude=actual.toAltitude();
-              // jumpTo applies zoom, center, bearing, pitch sequentially in
-              // 2.15. A constraint against the intermediate old orientation
-              // can displace an otherwise legal final pose. Reconcile once at
-              // the now-current orientation, before any render; no flag patch.
-              if(Math.abs(actual.toAltitude()-next.altitude)>.1) {
-                map.jumpTo({center:point(range),zoom,pitch:next.pitch,bearing:next.bearing});
-                actual=map.getFreeCameraOptions().position;
-              }
-              next.orbit={range,zoom,centerGround,centerAfter:map.queryTerrainElevation(point(range)),
-                groundAfter:map.queryTerrainElevation(next.position),firstAltitude,altitude:actual.toAltitude(),
-                position:actual.toLngLat()};
-              const clearance=knownClearance();
-              if (clearance!==null && clearance<riderLimits.minClearance) forward=undefined;
-            } else forward=undefined;
-            container.dataset.camera=JSON.stringify({...next,view:'rider',desiredZoom:camera.zoom});
-          }
-          if (!forward) {
-            // Oblique, local elevated framing requests the destination detail
-            // without a nadir/2D flash or an indefinitely frozen old location.
-            // Public SDK terrain constraints remain enabled. This is NOT a
-            // near-road geometry/proof claim; preference and playback survive.
-            elevated=true;
-            let zoom=Math.max(16.5,Math.min(18,camera.zoom+4));
-            map.jumpTo({...pose,zoom,pitch:45,padding:0});
-            // A newly loaded DEM may precede the SDK lookup-cache reset.
-            // Expand framing if its known ceiling makes this pose unsafe.
-            let clearance=knownClearance();
-            while (clearance!==null && clearance<50 && zoom>10) {
-              zoom-=1;
-              map.jumpTo({...pose,zoom,pitch:45,padding:0});
-              clearance=knownClearance();
-            }
-            if (clearance!==null && clearance<riderLimits.minClearance) {
-              fail('A safe terrain camera position could not be established.');return;
-            }
-            container.dataset.camera=JSON.stringify({view:'rider',quality:'elevated',desiredZoom:camera.zoom,
-              requestedDistanceM:s.distanceM,position:pose.center,knownClearance:clearance});
-            invalidate();waiting();
-          }
-        }
-        else if (['overview','section'].includes(s.cameraMode) && (reset || sequence===0)) map.fitBounds(routeBounds(analysis,
+        if (['overview','section'].includes(s.cameraMode) && (reset || sequence===0)) map.fitBounds(routeBounds(analysis,
           s.cameraMode==='section' ? s.selectedChapterId : undefined),{
           padding:s.cameraMode==='section' ? refinements.sectionPadding ?? 40 : 40,
           duration:0,bearing:0,pitch:0,maxZoom:limits.maxZoom});
@@ -608,13 +475,13 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
         // Check the actual SDK result, including interpolated positions. Unknown
         // terrain cannot justify a near-ground transition; widen locally rather
         // than carry a height from a different coordinate or tunnel through DEM.
-        if(transition || !riderView && presets && s.cameraMode==='follow') {
+        if(transition || presets && s.cameraMode==='follow') {
           let clearance=knownClearance(),zoom=map.getZoom();
-          while((clearance!==null && clearance<riderLimits.minClearance ||
+          while((clearance!==null && clearance<terrainDetailLimits.minClearance ||
               clearance===null && zoom>16) && zoom>10) {
             zoom-=.5;map.jumpTo({zoom});clearance=knownClearance();
           }
-          if(clearance!==null && clearance<riderLimits.minClearance) {
+          if(clearance!==null && clearance<terrainDetailLimits.minClearance) {
             fail('A safe terrain camera position could not be established.');return;
           }
         }
@@ -635,7 +502,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     // Button/slider zoom is immediate: no competing native animation and no
     // second clock. Leave inspection ownership and the ride snapshot untouched.
     updating=true;
-    try { map.stop();if (manual || !presets && !riderView) map.jumpTo({zoom:camera.zoom}); }
+    try { map.stop();if (manual || !presets) map.jumpTo({zoom:camera.zoom}); }
     finally { updating=false; }
     onCamera?.(camera.zoom);
     update(current);
