@@ -1,5 +1,265 @@
 # Route flyover
 
+## Resumed marker correction — kotr27-nvn.9, 2026-12-01
+
+Implemented, **awaiting independent review; uncommitted**. The historical
+unfinished investigation below describes the earlier checkpoint, not today's
+production state. Its evidence is retained unchanged. Exact location of the
+user's original screenshot is still unknown.
+
+The user approved bounded visibility-aware pitch recovery, then the parent
+authorized the existing visible 2D fallback for asynchronous ink gaps. Neither
+approval changes the **1.5 CSS px** acceptance, source coordinates, physics,
+owner clock, native imagery/DEM detail or renderer lifetime budget. Historical
+nonprogress recovery **2/2 remains consumed**, not reset. No Beads, index,
+commit, closure, branch, push, settings or installation writes were performed.
+The ENOSPC stop and unsuccessful earlier runs remain historical evidence;
+space was subsequently recovered externally, without implementer deletion.
+
+### Causes and correction
+
+1. The settled Grappa displacement was terrain occlusion of the draped road,
+   while its DOM marker remained visible. Current DEM skyline sampling across
+   a native-cell corridor bounds pitch; current actual road ink supplies
+   feedback. Pitch recovery is limited to 16 degrees/s down, 4 degrees/s up,
+   with 24 degrees/s² acceleration, a 50 ms integration cap and sustained-safe
+   restoration hysteresis. Camera-only RAFs do not advance position. A final
+   less-than-two-degree deadband was corrected: a known safe normal ceiling
+   restores 53.4 to 55 degrees. Moving recovery never claims current DEM proof.
+2. Sliding `setData` route windows invalidated worker tiles on seeks. The main
+   source now binds **all original coordinates once per route generation**
+   (approved routes: 1,205–8,365 points). Round caps fix endpoint raster
+   coverage. This does not change source data, provider detail or cache sizing.
+3. First seek/replacement draws can still precede GeoJSON worker readiness.
+   The existing first-party SVG now uses the full player polyline too, with
+   its real marker fitted between existing overlays. It receives the same
+   owner distance before the terrain update, not a delayed private position.
+   The synchronous ink gate runs on every native render, before the 200 ms
+   quality-proof throttle. An owner that explicitly confirms a current visible
+   fallback may expose SVG until actual native ink/marker alignment passes.
+   Ordinary imagery/elevation quality warnings alone do not swap surfaces.
+4. An owner RAF can move the DOM marker after the SDK RAF. A small pixel sample
+   from the last actual draw is retained **only to reject** exposure after
+   such a move. It cannot grant current proof or re-expose terrain. This fixes
+   the observed 1.581 px composition gap after a previously valid draw.
+
+Recovery is finite: 12 seconds for initial ink, 2.5 seconds after verified ink;
+expiry uses existing disposal/unavailable handling with the current SVG, not
+an indefinitely hidden renderer. Clear/bind cancels timers and pixel state.
+Selected native view/zoom identity is retained. Before new analysis exists,
+route selection explicitly clears the old route and presents loading, never
+an old marker under a new identity. No style file was edited.
+
+### Actual rendering and measurement
+
+Final desktop evidence:
+`/tmp/kotr27-nvn9-20261201-handoff-final/`
+
+Isolated installed Chrome 158, Mapbox GL JS 2.15, actual provider terrain,
+1440×900/DPR 1. Trusted pointer interaction covers four views, playback at
+1/16/60×, pause, forward/reverse seeks, restoration and Asolo replacement.
+Seek/rate changes use input/change events as in the historical regression.
+
+**2,446 labeled native draws retained**, including **three missing-ink worker
+draws**; none was omitted or relabeled as successful WebGL. Across native
+render callbacks and subsequent RAF callbacks:
+
+| Actual presented surface/state | Samples | Maximum ink distance |
+|---|---:|---:|
+| Visible native terrain | 7,277 | 0.707107 CSS px |
+| Visible current-route SVG | 7 | 0.560307 CSS px |
+| Explicit unbound route loading, no stale terrain | 4 | Not a supported route frame |
+
+Zero displayed-surface alignment/visibility/distance failures. All supported
+samples use the same profile/HUD distance. Side restores to 55 degrees, zero
+angular velocity, without advancing the paused 55,680.731253 m position.
+Fallback samples occur at the first 740 seek and replacement, not throughout
+ordinary playback. These callback counts are **not a claim to have captured
+every physical display scanout**.
+
+Native ink is read from the actual WebGL color buffer under the DOM marker.
+For SVG, the test rasterizes the **bound DOM path**, its actual screen CTM,
+computed non-scaling stroke, cap and join through Chrome Canvas2D, separately
+from the opaque SVG marker. It also checks actual composed marker hit-testing,
+distance and route metadata. This is a screen-space raster measurement, not a
+lon/lat assertion; it is not misrepresented as a direct read of an SVG backing
+buffer. Real screenshots/screencast frames substantiate the visible surfaces.
+
+Visually inspected:
+`bob-first-party-loading.png` (real route and marker above HUD),
+`bob-motion-000.png` (740 seek, visible SVG and 46.7 km HUD),
+`bob-motion-001.png` (preceding native frame),
+`bob-motion-002.png` (native ink restored while imagery refines), and
+`bob-safe-restoration.png`. The 24 actual PNG screencast frames have timestamps
+in `bob-motion.json`; delivery order can differ from timestamp order. No image
+generation or live marker hiding was used to produce passing evidence.
+An immediate surface-status correction subsequently prevents the SVG label
+lingering on native re-exposure; the focused phone run below validates it.
+
+Narrow-phone ink evidence:
+`/tmp/kotr27-nvn9-20261201-handoff-phone-ink/`:
+375×812/DPR 1, **291 samples, seven visible SVG samples**, maximum SVG ink
+distance **0.498393 px**, one raw missing-ink native draw retained, zero
+displayed-surface failures; terrain restores. Includes actual PNG motion frames
+and initial/restored screenshots. Separate trusted-touch four-view controls
+pass in `/tmp/kotr27-nvn9-20261201-handoff-phone/` (2,542 native samples).
+Visually inspected phone motion frames `bob-phone-motion-0.png` and `-1.png`
+show the actual fallback marker above the HUD at the same 46.7 km position.
+Final desktop four-view controls also pass in
+`/tmp/kotr27-nvn9-20261201-handoff-desktop/`.
+
+### Validation and preserved failures
+
+Commands actually run (evidence prefixes shown above):
+
+```sh
+node --test --test-name-pattern='visibility controller|owned current SVG handoff|ink handoff' tests/route-flyover.mjs
+node --test tests/route-flyover.mjs tests/route-playback.mjs tests/ride-simulation.mjs tests/ride-comparison.mjs
+RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-nvn9-20261201-handoff-final node --test --test-name-pattern='built rendered bob:' tests/rider-home.mjs
+RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-nvn9-20261201-handoff-phone node --test --test-name-pattern='built four viewpoints 375:' tests/rider-home.mjs
+RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-nvn9-20261201-handoff-desktop node --test --test-name-pattern='built four viewpoints 1440:' tests/rider-home.mjs
+RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-nvn9-20261201-handoff-phone-ink node --test --test-name-pattern='built bob fallback 375:' tests/rider-home.mjs
+RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-nvn9-20261201-handoff-controls node --test --test-name-pattern='built four viewpoints|built public renderer reuse:' tests/rider-home.mjs
+```
+
+- Focused deterministic selector: **3/3 PASS**; combined core: **91/91 PASS**.
+- Final rendered journey, desktop/phone controls and phone ink case:
+  **1/1 PASS each**. Scoped syntax checks and `git diff --check` pass.
+- Combined controls run: desktop and renderer-reuse/privacy lifecycle passed;
+  phone initially failed because it attempted to focus the temporarily covered
+  native canvas. The corrected test waits for actual native proof before
+  native keyboard inspection. It accepts a transient SVG sample only with
+  actual ink loss and a visible aligned current fallback. No tolerance changed.
+  Lifecycle evidence:
+  `/var/folders/ms/8skj9_fx6zs08v2ydsjcjjhc0000gp/T/kotr27-nvn4-lifecycle-jMI3Fk`.
+- `/tmp/kotr27-nvn9-20261201-handoff-first/`: implementation helper-scope
+  error, corrected before subsequent validation.
+- `.../kotr27-nvn9-20261201-handoff-scoped/`: remaining late-owner-RAF
+  1.581 px failure, corrected by rejection-only displayed-ink sampling.
+- `.../kotr27-nvn9-20261201-handoff-order/`: first successful expanded
+  journey (7,408 native / seven SVG / five loading callback samples).
+- Earlier pitch-only journey remained **2/2,474 failing frames**, and the
+  original investigation **133/1,764**; these are not retroactively passes.
+- No broad release suite rerun. Parent-supplied landscape-height/offline
+  baseline failures and parked HUD comparison work are not fixed or relabeled.
+
+Review the app delta against the explicit parent snapshot
+`nvn9-before-fallback-app.mjs` in session
+`49ab9ab2-e5fc-48ac-b138-f097400e00ef/files/`, not the complete parked HUD diff.
+Owned shared-test changes are the bob observer/regressions and narrowly
+dependent four-view handoff checks. Historical/accepted documentation below
+is preserved. No discovered beads or model-selection errors.
+
+## Unfinished marker investigation — kotr27-nvn.9, 2026-11-30
+
+**BLOCKED, not implemented or accepted.** Production JS remains byte-for-byte
+at `e7b528410b18a22bbf45ee5294eea00835d9be39`. Only the new failing rendered
+regression and this evidence record are retained. No commit or Beads write.
+The supplied screenshot's exact route/distance is unknown; the following is a
+fresh reproduction of the off-stroke failure class, not that exact location.
+
+### Reproduction and findings
+
+Isolated native Chrome, real Mapbox 2.15 WebGL/provider terrain, built `/kotr27/`,
+1440×900/DPR 1. Trusted pointer clicks select Side, zoom, Play and Pause;
+DOM input/change events exercise seek and playback-rate controls.
+
+- Monte Grappa Long (`rwgps-57873019`), slider **740/1000** =
+  **46,736.766358 m**, position **11.74266411364, 45.82297605547**.
+  Side, actual zoom **15.183333**, pitch **55°**; select the main climb first
+  so the current chapter is highlighted, then Return and four zoom-nearer clicks.
+- After a two-second pause/DEM refinement, the visible bob center is **13.73
+  CSS px from opaque route ink**. The final journey also fails at **1×**
+  (about 10 px); the earlier 60× journey reached **44.97 px**. Distance equality
+  alone passes: profile/cockpit and map use exactly the same presented distance.
+- Source route and selected-section segments project within **0.092 px** of
+  the SDK marker position; actual tiled/query-rendered geometry within
+  **0.076 px**. Both retain the same local segment. Thus local simplification
+  and a stale route window do not explain the settled failure at this point.
+- DEM refinement changes the marker projection, but it does not remove the
+  settled gap. A point-DEM versus draped-triangle/morph projection experiment
+  likewise did **not** resolve the visible-stroke failure and was removed.
+  That hypothesis must not be reported as the established complete cause.
+- A diagnostic-only pitch sweep retained route, position, zoom and terrain.
+  At **45°, 35°, 20° and 0°**, opaque ink returns beneath the center
+  (**0.707 px**, the diagonal pixel-center sampling distance).
+  At 55° the route surface is occluded in this perspective while the DOM bob
+  remains visible. Existing `aligned` checks only SDK projection; `clear`
+  can remain true with a small positive depth gap even when the stroke is absent.
+  This establishes a visibility/occlusion component, not a CSS-anchor fix.
+
+### Evidence and regression
+
+New external artifacts; no historical evidence overwritten:
+
+- `/tmp/kotr27-nvn9-20261130-before-motion/`: paused and 60× screenshots and
+  frame measurements; `bob-focus-740.png` is the settled failing example.
+- `/tmp/kotr27-nvn9-20261130-before-tilegeometry2/`: same failure with original
+  adapter and local/tiled geometry diagnostics (diagnostic output was also
+  returned to the caller).
+- `/tmp/kotr27-nvn9-20261130-before-pitches2/`: controlled pitch screenshots and
+  JSON samples. These are **diagnostic camera changes, not an implemented fix
+  or after-fix qualification**.
+- `/tmp/kotr27-nvn9-20261130-final-blocker/`: first durable regression run,
+  1,763 labeled frames, 154 off-stroke/missing-ink frames. Its replacement
+  checkpoint initially reused the last old-map sample; the test now requests
+  and waits for a new render with the current route identity before capture.
+- `/tmp/kotr27-nvn9-20261130-final-blocker2/`: final test version, **1,764**
+  labeled frames, **133** off-stroke/missing-ink frames; paused gap **5.52 px**,
+  1× gap **4.74 px** in this run. Tile/camera settlement affects the exact gap,
+  not the failure against 1.5px. Asolo replacement is now a fresh frame at
+  distance zero. Profile/map distance equality passes across measured frames.
+
+`tests/rider-home.mjs` now reads the actual WebGL color buffer under the DOM
+bob on render. It measures distance to opaque 5px orange / 7px selected-section
+stroke ink, allowing **1.5 CSS px** raster sampling. It does not infer alignment
+from geographic equality, select only passing proof frames, or treat absent ink
+as success. It records paused, 1×/16×/60× playback, forward/reverse seek,
+four-view and Asolo replacement checkpoints with browser/viewport provenance.
+This is an intentionally **failing acceptance regression**, not a completed fix.
+
+Actual final commands:
+
+```sh
+RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-nvn9-20261130-final-blocker2 \
+node --test --test-name-pattern='built rendered bob:' tests/rider-home.mjs
+
+node --test tests/route-flyover.mjs tests/route-playback.mjs tests/ride-simulation.mjs tests/ride-comparison.mjs
+
+RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-nvn9-20261130-unaffected \
+node --test --test-name-pattern='four viewpoints|unavailable UX|camera layout' tests/rider-home.mjs
+
+node --test tests/release.mjs tests/site-shell.mjs
+node --check tests/rider-home.mjs
+git --no-pager diff --check -- tests/rider-home.mjs docs/route-flyover.md
+```
+
+Results respectively: **1 failed**, **83/83 passed**, **6/6 passed**,
+**8/8 passed**, syntax/whitespace passed. Release validation preserves all seven
+route identities and all 15 pack files. No configured lint script. Prior UX
+and four-view tests passing does not qualify marker alignment. No after-fix
+evidence exists. Final physical root/branch/HEAD, empty index, unrelated tracked
+diff fingerprint and passive JSONL fingerprint all match the assignment baseline;
+bead read-back remains `in_progress`, Eric Bowman, original revision.
+
+### Remaining decision/blocker
+
+The requirement is visible bob center on visible stroke throughout motion.
+Projection alone cannot make an occluded route point visible. A bounded,
+non-jittering visibility-aware camera treatment needs disposition: the existing
+`tests/route-flyover.mjs` test **“actual occlusion retains honest fallback and
+never flattens the selected camera”** explicitly preserves the selected pitch
+on occlusion. This pass did not silently weaken that prior camera contract,
+shift the bob to a neighboring visible route segment, flatten terrain, change
+source geometry or add an overhead-loading branch.
+
+Two bounded nonprogress follow-ups were used: current-frame mesh-draw
+observation and the isolated pitch/visibility experiment. Neither delivered an
+accepted production correction. **Recovery allowance consumed: 2/2.**
+Further implementation requires the parent/operator's bounded disposition of
+the camera-visibility contract, then fresh full acceptance evidence and review.
+No model-selection error or discovered bead.
+
 ## Current everyday views — kotr27-nvn.8, 2026-11-30
 
 Exactly four exposed perspectives remain: **Chase, Birds-eye, Side and

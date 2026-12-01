@@ -132,7 +132,10 @@ function drawMap(svg, rider = false) {
   const scale = Math.min(450/width,420/height);
   projection = p => [320+(p.lon-(minLon+maxLon)/2)*scaleLon*scale,290-(p.lat-(minLat+maxLat)/2)*scale];
   const step = Math.max(1,Math.ceil(points.length/2000));
-  const line = 'M'+points.filter((p,i)=>i%step===0 || i===points.length-1).map(p=>projection(p).map(n=>n.toFixed(2)).join(',')).join(' L');
+  // The live fallback shares positionAt's complete polyline, not a decimated
+  // overview which can cut across the current marker at a switchback.
+  const line = 'M'+(rider?points:points.filter((p,i)=>i%step===0 || i===points.length-1))
+    .map(p=>projection(p).map(n=>rider?String(n):n.toFixed(2)).join(',')).join(' L');
   svg.replaceChildren();
   for (let x=40;x<=640;x+=70) svg.append(node('line',{x1:x,x2:x,y1:0,y2:580,class:'grid'}));
   for (let y=10;y<=580;y+=70) svg.append(node('line',{x1:0,x2:640,y1:y,y2:y,class:'grid'}));
@@ -530,8 +533,13 @@ function updatePosition(force = false) {
     $('seek').setAttribute('aria-valuetext',label);
   }
   const p = positionAt(analysis,distance), xy = projection(p);
+  if($('terrain').dataset.surface==='outline')frameFallback();
   $('outline-rider')?.setAttribute('cx',xy[0]);
   $('outline-rider')?.setAttribute('cy',xy[1]);
+  if($('outline-rider')) {
+    $('outline-rider').dataset.distance=String(distance);
+    $('player-map').dataset.geometry=analysis.identity.geometrySha256;
+  }
   // Keep the rider a legible point, not a giant symbol when inspecting a short
   // section in the same SVG projection.
   const mapScale = $('player-map').getScreenCTM()?.a;
@@ -610,6 +618,21 @@ function stopTerrain(resetFailure=true) {
   $('terrain').replaceChildren();$('terrain').style.visibility = 'hidden';
   for (const key of ['frame','pose','renderSequence','distance','requests','uniqueRequests','camera','input']) delete $('terrain').dataset[key];
 }
+// Fit only the existing SVG into genuinely unobscured space. This neither
+// moves the HUD nor changes the selected native camera/view/zoom.
+function frameFallback() {
+  const svg=$('player-map'),rect=$('player-surface').getBoundingClientRect();
+  const top=Math.max(...['.player-header','.player-status','.camera-distance']
+    .map(s=>document.querySelector(s).getBoundingClientRect().bottom))-rect.top+12;
+  const bottom=rect.bottom-document.querySelector('.player-bottom').getBoundingClientRect().top+12;
+  if(rect.height-top-bottom<32)return false;
+  svg.style.padding=`${top}px 20px ${bottom}px`;
+  svg.setAttribute('viewBox','0 0 640 580');
+  const scale=svg.getScreenCTM()?.a,marker=$('outline-rider');
+  if(!marker||!(scale>0))return false;
+  marker.setAttribute('r',8/scale);marker.setAttribute('stroke-width',4/scale);
+  return true;
+}
 async function terrain() {
   if (!inPlayer) {stopTerrain();return;}
   // Privacy boundary is checked before any provider import/mount. It remains
@@ -636,6 +659,9 @@ async function terrain() {
   const current=()=>!controller.signal.aborted && terrainController===controller &&
     generation===request && analysis===selectedAnalysis && inPlayer && !privateView && !$('offline').checked;
   const status = text => {if (current()) $('terrain-status').textContent = text;};
+  // The current first-party surface is already usable while the SDK/source
+  // initializes; fit its real marker before any asynchronous renderer work.
+  frameFallback();
   status('Loading terrain · 2D route ready');
   $('provider-credit').hidden = false;
   // The reused SDK loader itself has no timeout. Bound this prototype request.
@@ -657,6 +683,16 @@ async function terrain() {
     const binding={
       container:$('terrain'),analysis:selectedAnalysis,snapshot:snapshot(),signal:controller.signal,
       camera:rideCamera,presets:true,onCamera:()=>{if(current())cameraControls();},
+      onSurface:({surface,snapshot:s})=>{
+        if(!current() || s.identity.geometrySha256!==analysis.identity.geometrySha256 ||
+            s.distanceM!==distance || Number($('outline-rider')?.dataset.distance)!==distance)return false;
+        if(surface==='outline' && !frameFallback())return false;
+        const changed=$('terrain').dataset.surface!==surface;
+        $('terrain').dataset.surface=surface;
+        if(surface==='outline')status('2D route preview · terrain ink recovering');
+        else if(changed)status('Terrain route visible · detail verifying');
+        return true;
+      },
       onManual:()=>{
         if (!current()) return;
         manual = true;returnRider.hidden = false;cameraControls();

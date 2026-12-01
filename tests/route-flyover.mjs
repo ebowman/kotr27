@@ -7,7 +7,7 @@ import { createAnalysisPlaybackRoute } from '../js/route-playback-adapters.mjs';
 import { createRoutePlayback } from '../js/route-playback.mjs';
 import { estimateRouteTime } from '../js/route-time.mjs';
 import { positionAt } from '../js/route-analysis.mjs';
-import { riderTerrainElevation, riderTerrainCeiling, riderRasterEvidence, createTerrainBudget, cameraTransition, rideViews } from '../js/route-flyover.mjs';
+import { riderTerrainElevation, riderTerrainCeiling, riderRasterEvidence, createTerrainBudget, cameraTransition, rideViews, createVisibilityPitch, routeVisibilityPitch } from '../js/route-flyover.mjs';
 import { cameraJobs, cameraPose, createRideCamera, createRoutePresentation, followBearing, shortestAngle, followMotion, officialFlyover, routeLine, routeBounds, frameEvidence, terrainDepthEvidence, renderedRoadEvidence, terrainDetailLimits, flyoverLimits } from '../js/route-flyover.mjs';
 
 test('camera distance is finite bounded state, independent of model and explicit route reset',()=>{
@@ -407,13 +407,13 @@ test('follow yaw uses broad actual Grappa context and bounded shortest-angle tur
 // Execute the actual adapter with a deterministic SDK/clock, retaining the real
 // camera and frame-proof functions. This is lifecycle evidence, not map imagery.
 async function terrainFixture({initialView='aerial',loadDelay=0,load=true,
-  ceiling=()=>null,reducedMotion=false,presets=true}={}) {
+  ceiling=()=>null,reducedMotion=false,presets=true,withFallback=false}={}) {
   const source=(await readFile(new URL('../js/route-terrain-view.mjs',import.meta.url),'utf8'))
     .replace(/^import .*;\n/,'')
     .replace(/await import\('[^']+'\);/g,'')
     .replace('export async function mountRouteTerrain','async function mountRouteTerrain');
-  let now=0, map, visibility='hidden', manualCalls=0;
-  const timers=new Map(), frames=new Map(), transitions=[], statuses=[], poses=[], presented=[];
+  let now=0, map, visibility='hidden', manualCalls=0,markerShift=0;
+  const timers=new Map(), frames=new Map(), transitions=[], statuses=[], poses=[], presented=[], surfaces=[];
   const surface={events:new Map(),addEventListener(name,fn){this.events.set(name,fn);},
     removeEventListener(name,fn){assert.equal(this.events.get(name),fn);this.events.delete(name);}};
   const box={left:0,top:0,right:200,bottom:200,width:200,height:200};
@@ -465,7 +465,7 @@ async function terrainFixture({initialView='aerial',loadDelay=0,load=true,
     kotrTerrainTools:{loadSDK:async()=>true,rasterCoverage:m=>()=>m.imagery}};
   const document={hidden:false,events:{},addEventListener(name,fn){this.events[name]=fn;},
     removeEventListener(name){delete this.events[name];},createElement:()=>({setAttribute(){},
-    getBoundingClientRect:()=>({left:90,top:90,right:110,bottom:110,width:20,height:20})})};
+    getBoundingClientRect:()=>({left:90+markerShift,top:90,right:110+markerShift,bottom:110,width:20,height:20})})};
   const proof=(...args)=>{
     const old=globalThis.getComputedStyle;globalThis.getComputedStyle=()=>({opacity:1});
     try {return frameEvidence(...args);} finally {globalThis.getComputedStyle=old;}
@@ -474,12 +474,12 @@ async function terrainFixture({initialView='aerial',loadDelay=0,load=true,
   const mount=new Function('window','document','devicePixelRatio','performance','setTimeout','clearTimeout',
     'cameraPose','createRideCamera','followBearing','routeBounds','routeLine','frameEvidence','limits',
     'createRoutePresentation','requestAnimationFrame','cancelAnimationFrame','terrainDetailLimits','createTerrainBudget',
-    'riderTerrainCeiling','cameraTransition',
+    'riderTerrainCeiling','cameraTransition','createVisibilityPitch','routeVisibilityPitch',
     source+'\nreturn mountRouteTerrain;')(window,document,1,{now:()=>now},
     (fn,ms)=>{const id=++nextTimer;timers.set(id,{fn,at:now+ms});return id;},
     id=>timers.delete(id),cameraPose,createRideCamera,followBearing,routeBounds,routeLine,proof,flyoverLimits,
     createRoutePresentation,fn=>{const id=++nextTimer;frames.set(id,fn);return id;},id=>frames.delete(id),terrainDetailLimits,createTerrainBudget,
-    ceiling,cameraTransition);
+    ceiling,cameraTransition,createVisibilityPitch,routeVisibilityPitch);
   const identity={revisionId:'test',geometrySha256:'test'};
   const position={lon:11,lat:45,rawElevationM:100,elevationM:100,distanceM:0};
   const analysis={identity,status:'supported',distanceM:100,
@@ -491,10 +491,12 @@ async function terrainFixture({initialView='aerial',loadDelay=0,load=true,
   const camera=createRideCamera();
   camera.setView(initialView);
   const handle=await mount({container,analysis,snapshot,camera,presets,signal:controller.signal,
+    onSurface:withFallback?s=>{surfaces.push(s);return true;}:undefined,
     onPresent:s=>presented.push(s),
     onStatus:(state,message)=>statuses.push({state,message}),onManual(){manualCalls++;}});
   now=loadDelay;if(load)map.emit('style.load');
-  return {map,handle,camera,container,statuses,transitions,controller,gl,snapshot,timers,frames,poses,presented,analysis,document,window,surface,
+  return {map,handle,camera,container,statuses,transitions,controller,gl,snapshot,timers,frames,poses,presented,surfaces,analysis,document,window,surface,
+    shiftMarker(value){markerShift=value;},
     manualCalls:()=>manualCalls,
     async replace(){
       const handle=await mount({container,analysis,snapshot,signal:new AbortController().signal,
@@ -662,6 +664,10 @@ test('terrain presentation stays continuous through successful motion and transi
     assert.equal(f.statuses.at(-1).state,'verifying');
     assert.equal(f.container.style.visibility,'visible','Transient verification must not swap surfaces');
     f.advance(200);f.map[field]=valid;f.map.emit('render');
+    for(let i=0;i<1000&&f.statuses.at(-1).state!=='ready';i++) {
+      f.advance(16);f.map.emit('render');
+      assert.equal(f.container.style.visibility,'visible');
+    }
     assert.equal(f.statuses.at(-1).state,'ready');
   }
   f.handle.update({...f.snapshot,distanceM:50,phase:'paused'},true);
@@ -672,6 +678,51 @@ test('terrain presentation stays continuous through successful motion and transi
   assert.equal(f.map.removed,1);
   assert.equal(f.gl.maxParallelImageRequests,16);
   assert.equal(f.timers.size,0);
+});
+
+test('owned current SVG handoff covers missing ink before proof throttle, not ordinary quality changes',async()=>{
+  const f=await terrainFixture({withFallback:true});
+  assert.equal(f.container.dataset.surface,'outline');
+  f.map.emit('render');
+  assert.equal(f.container.dataset.surface,'terrain');
+  f.map.imagery=false;f.map.emit('render');
+  assert.equal(f.container.dataset.surface,'terrain','Imagery quality alone does not swap surfaces');
+  f.map.road=false;f.map.emit('render');
+  assert.equal(f.container.style.visibility,'hidden');
+  assert.equal(f.surfaces.at(-1).snapshot.distanceM,f.snapshot.distanceM);
+  assert.equal(f.container.dataset.surface,'outline','Ink gate is not proof-throttled');
+  f.map.road=true;f.map.emit('render');
+  assert.equal(f.container.style.visibility,'visible');
+  const s={...f.snapshot,distanceM:80,position:positionAt(f.analysis,80)};
+  f.handle.update(s,true);
+  assert.equal(f.container.dataset.surface,'outline','Owner update after SDK RAF cannot expose old seek pixels');
+  assert.equal(f.surfaces.at(-1).snapshot.distanceM,80);
+  f.map.emit('render');
+  assert.equal(f.container.dataset.surface,'terrain');
+  f.shiftMarker(6);
+  f.handle.update(s);
+  assert.equal(f.container.dataset.surface,'outline','Later owner RAF rejects movement outside still-displayed ink');
+  f.controller.abort();
+});
+
+test('ink handoff has a finite recovery lifetime and cancelled generations cannot dispose a new binding',async()=>{
+  const f=await terrainFixture({withFallback:true});
+  f.map.emit('render');f.map.road=false;f.map.emit('render');
+  const stale=[...f.timers.values()].filter(t=>t.at===flyoverLimits.coverageMs).map(t=>t.fn);
+  assert.equal(stale.length,1);
+  f.handle.clearRoute();
+  assert.equal(f.handle.bindRoute({analysis:f.analysis,snapshot:f.snapshot,camera:f.camera,presets:true,
+    onSurface:s=>{f.surfaces.push(s);return true;},onStatus:()=>{},onManual:()=>{}}),true);
+  for(const fn of stale)fn();
+  assert.equal(f.map.removed,0);
+  assert.equal(f.container.dataset.surface,'outline','Old deadline cannot dispose or expose the fresh binding');
+  f.controller.abort();
+  const g=await terrainFixture({withFallback:true});
+  g.map.emit('render');g.map.road=false;g.map.emit('render');
+  g.advance(flyoverLimits.coverageMs);
+  assert.equal(g.map.removed,1);
+  assert.match(g.statuses.at(-1).message,/Route ink did not recover/);
+  assert.equal(g.frames.size,0);
 });
 
 test('native zoom owns its animation; follow, pause, seek and Return preserve distance without manual feedback',async()=>{
@@ -747,6 +798,9 @@ test('manual off-rider pan and return use distinct proof; old route timers and e
   assert.equal(JSON.parse(f.container.dataset.frame).mode,'follow');
   assert.equal(JSON.parse(f.container.dataset.frame).clear,false,'Return restores strict occlusion immediately');
   next.map.clear=true;f.advance(200);next.map.emit('render');
+  for(let i=0;i<1000&&!JSON.parse(f.container.dataset.frame).ok;i++) {
+    f.advance(16);next.map.emit('render');
+  }
   assert.equal(JSON.parse(f.container.dataset.frame).ok,true);
   f.advance(3500);
   assert.equal(next.map.removed,0,'Recovered proof cancels the existing outage timer');
@@ -917,20 +971,85 @@ test('rapid fallback seeks and view changes never hide the map; disposal isolate
   assert.equal(f.map.removed,1);assert.equal(f.timers.size,0);assert.equal(f.frames.size,0);
 });
 
-test('actual occlusion retains honest fallback and never flattens the selected camera',async()=>{
+test('approved visibility recovery lowers pitch smoothly, keeps proof false, then restores safely',async()=>{
   const f=await terrainFixture();
   f.map.emit('render');
   f.map.clear=false;
   f.advance(200);
+  let prior=f.map.pitch;
   for(let i=0;i<100;i++){
     f.advance(16);f.map.emit('render');
-    assert.equal(f.map.pitch,20);
+    assert.ok(f.map.pitch<=prior+.001);
+    assert.ok(prior-f.map.pitch<=16*.016+.001,'Bounded downward angular rate');
+    prior=f.map.pitch;
     assert.equal(JSON.parse(f.container.dataset.frame).clear,false,'The failed painted frame stays failed');
   }
+  assert.ok(f.map.pitch<20,'Occluded views may reduce pitch under the new explicit disposition');
+  assert.equal(f.camera.view,'aerial');assert.equal(f.camera.zoom,12.6);
+  assert.ok(f.presented.every(s=>s.distanceM===0),'Recovery must not advance the profile/ride');
   assert.equal(f.map.removed,0);
-  f.advance(1000);
+  f.map.clear=true;
+  for(let i=0;i<800;i++) {f.advance(16);f.map.emit('render');}
+  assert.ok(Math.abs(f.map.pitch-20)<.01,'Normal selected pitch restored after sustained safe evidence');
+  assert.equal(JSON.parse(f.container.dataset.frame).ok,true);
+  f.controller.abort();
+});
+
+test('visibility skyline is DEM-based, bounded and never treats unknown samples as clearance',()=>{
+  const analysis={distanceM:100,points:[]},snapshot={distanceM:0,position:{lon:11,lat:45}};
+  const map={getFreeCameraOptions:()=>({position:{toLngLat:()=>({lng:11,lat:44.99})}}),
+    queryTerrainElevation:()=>100};
+  const flat=routeVisibilityPitch(map,analysis,snapshot,0,55);
+  assert.equal(flat.limit,55);assert.equal(flat.known,true);assert.ok(flat.samples<600);
+  map.queryTerrainElevation=([lon,lat])=>100+(45-lat)*111195;
+  const ridge=routeVisibilityPitch(map,analysis,snapshot,0,55);
+  assert.ok(Math.abs(ridge.limit-40)<.01,'A 45-degree skyline needs a steeper-than-45-degree view');
+  map.queryTerrainElevation=()=>null;
+  assert.equal(routeVisibilityPitch(map,analysis,snapshot,0,55).known,false);
+  assert.equal(routeVisibilityPitch(map,analysis,snapshot,0,55).limit,55,'Unknown is not occlusion or a nadir-loading camera');
+});
+
+test('visibility controller holds failures, limits angular speed, discards debt and resets old-route state',()=>{
+  const c=createVisibilityPitch();let now=0;
+  assert.equal(c.step(55,{limit:55,known:true},now,true).pitch,55);
+  c.observe(false,now);
+  let prior=55;
+  for(let i=0;i<60;i++) {
+    now+=16;const s=c.step(55,{limit:55,known:true},now);
+    assert.ok(s.pitch<=prior+.001);assert.ok(prior-s.pitch<=16*.016+.001);prior=s.pitch;
+  }
+  assert.ok(prior<55);
+  const resumed=c.step(55,{limit:55,known:true},now+60000);
+  assert.ok(Math.abs(resumed.pitch-prior)<=16*.05+.001,'No hidden-time catch-up');
+  c.reset();
+  assert.deepEqual(c.step(20,{limit:20,known:true},now+60001,true),
+    {pitch:20,target:20,desired:20,known:true,velocity:0,moving:false,pending:false,restricted:false});
+  c.reset();c.step(55,{limit:53.4,known:true},0,true);
+  for(let i=1;i<=400;i++)c.step(55,{limit:55,known:true},i*16);
+  assert.equal(c.state(55).pitch,55,'Hysteresis must not strand the last less-than-two degrees of safe restoration');
+});
+
+test('visibility recovery callbacks cannot cross clear/bind generations; source geometry remains stable on seek',async()=>{
+  const f=await terrainFixture({initialView:'side'});
+  const source=f.map.getSource('route'),data=source.data;
+  assert.deepEqual(data.geometry.coordinates,f.analysis.points.map(p=>[p.lon,p.lat]));
+  source.setData=()=>{throw Error('A seek must not replace the route worker geometry');};
+  f.handle.update({...f.snapshot,distanceM:80,position:{...positionAt(f.analysis,80),pointIndexes:[300,301]}},true);
   assert.equal(f.map.removed,0);
-  assert.equal(f.statuses.at(-1).state,'verifying');
+  assert.equal(source.data,data);
+  f.map.clear=false;f.map.emit('render');f.advance(16);f.map.emit('render');
+  const oldFrame=[...f.frames.values()][0];
+  assert.equal(typeof oldFrame,'function');
+  f.handle.clearRoute();
+  const a={...f.analysis,identity:{...f.analysis.identity,revisionId:'second',geometrySha256:'second'}};
+  assert.equal(f.handle.bindRoute({analysis:a,snapshot:{...f.snapshot,identity:a.identity}}),true);
+  f.map.clear=true;f.map.emit('render');
+  const before=JSON.stringify(f.container.dataset),poses=f.poses.length;
+  oldFrame(1000);
+  assert.equal(JSON.stringify(f.container.dataset),before);
+  assert.equal(f.poses.length,poses);
+  assert.equal(JSON.parse(f.container.dataset.visibility).moving,false);
+  assert.equal(JSON.parse(f.container.dataset.frame).geometrySha256,'second');
   f.controller.abort();
 });
 

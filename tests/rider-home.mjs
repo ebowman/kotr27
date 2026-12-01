@@ -1537,6 +1537,276 @@ async function screenshot(b,name) {
   await writeFile(join(dir,name+'.png'),Buffer.from(data,'base64'));
 }
 
+// Read the real WebGL route underneath the DOM bob, not a projected polyline
+// or queryRenderedFeatures hitbox. Distances are CSS pixels to opaque route ink.
+function observeBobPixels({compositionFrames=true}={}) {
+  const m=window.observedTerrain,el=document.getElementById('terrain');
+  window.bobPixels??=[];
+  window.bobCompositions??=[];
+  // Rasterize the actual bound SVG path with its screen CTM and computed
+  // non-scaling stroke, separately from its opaque marker. The live DOM is
+  // never hidden/changed for measurement; composed screenshots verify it too.
+  function outlinePixels() {
+    const svg=document.getElementById('player-map'),dot=document.getElementById('outline-rider');
+    if(!dot)return null;
+    const r=dot.getBoundingClientRect(),center={x:r.x+r.width/2,y:r.y+r.height/2};
+    const canvas=document.createElement('canvas');canvas.width=canvas.height=48;
+    const ctx=canvas.getContext('2d'),left=Math.floor(center.x)-24,top=Math.floor(center.y)-24;
+    for(const path of svg.querySelectorAll('.track,.section-track')) {
+      if(!path.getAttribute('d'))continue;
+      const matrix=path.getScreenCTM(),style=getComputedStyle(path),p=new Path2D();
+      p.addPath(new Path2D(path.getAttribute('d')),new DOMMatrix([
+        matrix.a,matrix.b,matrix.c,matrix.d,matrix.e-left,matrix.f-top]));
+      ctx.strokeStyle=style.stroke;ctx.lineWidth=parseFloat(style.strokeWidth);
+      ctx.lineCap=style.strokeLinecap;ctx.lineJoin=style.strokeLinejoin;ctx.stroke(p);
+    }
+    const pixels=ctx.getImageData(0,0,48,48).data;let inkDistance=Infinity;
+    for(let y=0;y<48;y++)for(let x=0;x<48;x++)
+      if(pixels[(y*48+x)*4+3]>=253)inkDistance=Math.min(inkDistance,
+        Math.hypot(left+x+.5-center.x,top+y+.5-center.y));
+    const hit=document.elementFromPoint(center.x,center.y);
+    return {center,inkDistance:Number.isFinite(inkDistance)?inkDistance:null,
+      visible:hit===dot||dot.contains(hit),distanceM:Number(dot.dataset.distance),geometry:svg.dataset.geometry};
+  }
+  function composition(phase) {
+    const profileDistance=Number(document.getElementById('cockpit').dataset.distance);
+    const terrain=getComputedStyle(el).visibility==='visible';
+    const fallback=outlinePixels();
+    let sample;
+    if(!fallback) {
+      sample={surface:'loading',visible:false,loading:/Loading selected route/.test(
+        document.getElementById('terrain-status').textContent),staleTerrain:terrain};
+    } else if(!terrain)sample={surface:'outline',...fallback,profileDistance};
+    else {
+      const dot=m._markers.find(m=>m.getElement().classList.contains('route-rider'))?.getElement();
+      const r=dot?.getBoundingClientRect(),center=r?{x:r.x+r.width/2,y:r.y+r.height/2}:null;
+      const hit=center?document.elementFromPoint(center.x,center.y):null;
+      const draw=window.bobLastDraw;
+      sample={surface:'terrain',center,profileDistance,distanceM:Number(el.dataset.distance),
+        visible:!!dot&&getComputedStyle(dot).opacity==='1'&&(hit===dot||dot.contains(hit)),
+        inkDistance:center&&draw?.pixels.length?Math.min(...draw.pixels.map(p=>Math.hypot(p.x-center.x,p.y-center.y))):null,
+        drawnRoute:draw?.route,drawnSequence:draw?.sequence,sequence:JSON.parse(el.dataset.pose||'{}').sequence};
+    }
+    const value={at:performance.now(),phase,label:window.bobLabel,
+      route:document.getElementById('player-route').value,...sample};
+    bobCompositions.push(value);
+    if(bobCompositions.length>20000)throw Error('Composition evidence budget exceeded');
+    return value;
+  }
+  if(compositionFrames&&!window.bobCompositionInstalled) {
+    window.bobCompositionInstalled=true;
+    const raf=window.requestAnimationFrame;
+    window.requestAnimationFrame=function(fn){return raf.call(window,t=>{
+      try{return fn(t);}finally{composition('after-raf-callback');}
+    });};
+  }
+  window.bobMaps??=new WeakSet();
+  if(bobMaps.has(m))return;
+  bobMaps.add(m);
+  m.on('render',()=>{
+    const marker=m._markers.find(m=>m.getElement().classList.contains('route-rider'));
+    if(!marker){composition('native-render-no-marker');return;}
+    const box=el.getBoundingClientRect(),dot=marker.getElement().getBoundingClientRect();
+    const center={x:dot.x+dot.width/2-box.x,y:dot.y+dot.height/2-box.y};
+    const canvas=m.getCanvas(),gl=m.painter.context.gl,sx=canvas.width/box.width,sy=canvas.height/box.height;
+    const left=Math.max(0,Math.floor((center.x-48)*sx)),bottom=Math.max(0,Math.floor((box.height-center.y-48)*sy));
+    const w=Math.min(canvas.width-left,Math.ceil(96*sx)),h=Math.min(canvas.height-bottom,Math.ceil(96*sy));
+    if(w<=0||h<=0)return;
+    const pixels=new Uint8Array(w*h*4),previous=gl.getParameter(gl.FRAMEBUFFER_BINDING);
+    try {
+      gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+      gl.readPixels(left,bottom,w,h,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+    } finally {gl.bindFramebuffer(gl.FRAMEBUFFER,previous);}
+    let inkDistance=Infinity,nearest,inkPixels=[];
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++) {
+      const i=(y*w+x)*4;
+      if(pixels[i]<253||pixels[i+3]<253||
+        !(Math.abs(pixels[i+1]-147)<=2&&Math.abs(pixels[i+2]-46)<=2||
+          Math.abs(pixels[i+1]-216)<=2&&Math.abs(pixels[i+2]-140)<=2))continue;
+      const point={x:(left+x+.5)/sx,y:box.height-(bottom+y+.5)/sy};
+      inkPixels.push({x:point.x+box.x,y:point.y+box.y});
+      const d=Math.hypot(point.x-center.x,point.y-center.y);
+      if(d<inkDistance){inkDistance=d;nearest=point;}
+    }
+    const gps=marker.getLngLat(),projected=m.project(gps);
+    const distanceM=Number(el.dataset.distance);
+    window.bobLastDraw={pixels:inkPixels,route:document.getElementById('player-route').value,
+      sequence:JSON.parse(el.dataset.pose||'{}').sequence};
+    const displayed=composition('native-render');
+    bobPixels.push({at:performance.now(),label:window.bobLabel,center,nearest,inkDistance,
+      displayed,
+      projectionGap:Math.hypot(projected.x-center.x,projected.y-center.y),
+      distanceM,profileDistance:Number(document.getElementById('cockpit').dataset.distance),
+      gps,zoom:m.getZoom(),pitch:m.getPitch(),terrain:m.queryTerrainElevation(gps),
+      route:document.getElementById('player-route').value,
+      visible:getComputedStyle(el).visibility==='visible'&&getComputedStyle(marker.getElement()).opacity==='1',
+      visibility:JSON.parse(el.dataset.visibility||'{}'),
+      routeSourceLoaded:m.isSourceLoaded(m.getLayer('route').source),
+      proof:JSON.parse(el.dataset.frame||'{}'),transition:el.dataset.transition,
+      centerRGB:Array.from(pixels.slice((Math.floor(h/2)*w+Math.floor(w/2))*4,(Math.floor(h/2)*w+Math.floor(w/2))*4+4))});
+    if(bobPixels.length>10000)bobPixels.shift();
+  });
+}
+
+test('built rendered bob: stroke pixels at bends, slopes, views, seeks and live playback',async t=>{
+  const f=await fixture(t,{cameraBaseline:process.env.RIDE_CAMERA_BASELINE}),motion=[];
+  const b=await f.chrome((event,cmd)=>{
+    if(event.method==='Page.screencastFrame') {
+      if(motion.length<24)motion.push(event.params);
+      void cmd('Page.screencastFrameAck',{sessionId:event.params.sessionId});
+    }
+  });
+  await b.cmd('Page.enable');
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+    Object.defineProperty(window,'mapboxgl',{configurable:true,set(gl){
+      Object.defineProperty(window,'mapboxgl',{value:gl,configurable:true});
+      gl.Map=new Proxy(gl.Map,{construct(T,args){return window.observedTerrain=new T(...args);}});
+    }});`});
+  await b.cmd('Page.navigate',{url:f.base});await ready(b);
+  const pointer=async id=>{
+    await b.js(`document.getElementById('${id}').scrollIntoView({block:'center'})`);
+    const p=await b.js(`(()=>{
+      const el=document.getElementById('${id}'),r=el.getBoundingClientRect();
+      return {x:r.x+r.width/2,y:r.y+r.height/2,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+    })()`);
+    assert.ok(p.hit,id);
+    await b.cmd('Input.dispatchMouseEvent',{type:'mousePressed',x:p.x,y:p.y,button:'left',clickCount:1});
+    await b.cmd('Input.dispatchMouseEvent',{type:'mouseReleased',x:p.x,y:p.y,button:'left',clickCount:1});
+  };
+  await pointer('fly');await screenshot(b,'bob-first-party-loading');await currentTerrain(b);
+  await b.js(`(${observeBobPixels.toString()})()`);
+  await pointer('profile-details-toggle');await pointer('main-climb');await pointer('profile-close');
+  await pointer('return-rider');await currentTerrain(b);
+  assert.equal(await b.js(`document.getElementById('player-route').value`),'rwgps-57873019');
+  const checkpoints=[];
+  const capture=async label=>{
+    const count=await b.js('bobPixels.length');
+    await b.js('observedTerrain.triggerRepaint();true');
+    await until(()=>b.js(`bobPixels.length>${count}&&bobPixels.at(-1).route===document.getElementById('player-route').value`));
+    await screenshot(b,'bob-'+label);
+    checkpoints.push({...await b.js('bobPixels.at(-1)'),label});
+  };
+  let frames,compositions;
+  try {
+    await pointer('view-side');await sleep(1600);
+    for(let i=0;i<4;i++)await pointer('zoom-nearer');
+    await b.js(`window.bobLabel='side-paused-740'`);
+    await b.cmd('Page.startScreencast',{format:'png',maxWidth:1440,maxHeight:900,everyNthFrame:1});
+    // The slider is 0..1000, NOT metres: 740 is 46,736.766m on Grappa.
+    await seek(b,740);await sleep(2000);await b.cmd('Page.stopScreencast');await capture('side-paused-740');
+    for(const rate of ['1','60']) {
+      await b.js(`window.bobLabel='side-playing-${rate}x'`);
+      await select(b,'playback-rate',rate);
+      await pointer('play');await sleep(rate==='60'?12000:1000);
+      await capture('side-playing-'+rate+'x');await pointer('play');
+    }
+    await b.js(`window.bobLabel='safe-restoration'`);
+    const restoreStart=await b.js(`({pitch:observedTerrain.getPitch(),distance:Number(document.getElementById('terrain').dataset.distance)})`);
+    for(let i=0;i<180;i++) {
+      if(await b.js(`Math.abs(observedTerrain.getPitch()-55)<.01&&!JSON.parse(document.getElementById('terrain').dataset.visibility).moving`))break;
+      await sleep(100);
+    }
+    await capture('safe-restoration');
+    assert.ok(restoreStart.pitch<55,'Journey exercised a restricted camera before restoration');
+    assert.ok(Math.abs(checkpoints.at(-1).pitch-55)<.01,'Safe original Side pitch restored, not permanently flattened');
+    assert.equal(checkpoints.at(-1).distanceM,restoreStart.distance,'Restoration does not advance paused position');
+    await b.js(`window.bobLabel='side-reverse-738'`);
+    await seek(b,738);await sleep(800);await capture('side-reverse-738');
+    for(const view of ['aerial','chase','side','cinematic']) {
+      await b.js(`window.bobLabel=${JSON.stringify(view)}`);
+      await pointer('view-'+view);await sleep(1600);
+      for(const target of [210,214,230]) {
+        await seek(b,target);await sleep(600);
+        await capture(`${view}-${target}`);
+      }
+      await select(b,'playback-rate','16');
+      await pointer('play');await sleep(2000);await pointer('play');await sleep(200);
+      await capture(`${view}-paused-after-16x`);
+    }
+    await select(b,'player-route','rwgps-57873112');await currentTerrain(b);
+    await b.js(`(${observeBobPixels.toString()})();window.bobLabel='asolo-replacement'`);
+    await sleep(400);await capture('asolo-replacement');
+  } finally {
+    frames=await b.js('bobPixels');
+    compositions=await b.js('bobCompositions');
+    const dir=process.env.RIDE_EXPLORER_EVIDENCE_DIR;
+    if(dir) {
+      await mkdir(dir,{recursive:true});
+      for(let i=0;i<motion.length;i++)
+        await writeFile(join(dir,`bob-motion-${String(i).padStart(3,'0')}.png`),Buffer.from(motion[i].data,'base64'));
+      await writeFile(join(dir,'bob-motion.json'),JSON.stringify({
+        timeOrigin:await b.js('performance.timeOrigin'),
+        frames:motion.map(({metadata},i)=>({file:`bob-motion-${String(i).padStart(3,'0')}.png`,...metadata})),
+      },null,2));
+      await writeFile(join(dir,'bob-pixels.json'),JSON.stringify({
+        browser:await b.js('navigator.userAgent'),viewport:{width:1440,height:900,dpr:1},
+        toleranceCssPx:1.5,checkpoints,frames,compositions,
+      },null,2));
+    }
+  }
+  const measured=frames.filter(p=>p.label);
+  t.diagnostic(JSON.stringify({samples:measured.length,checkpoints:checkpoints.map(p=>({
+    label:p.label,distanceM:p.distanceM,inkDistance:p.inkDistance,visible:p.visible,
+  })),failures:measured.filter(p=>p.inkDistance===null||p.inkDistance>1.5).length}));
+  assert.ok(measured.length>100);
+  assert.ok(measured.every(p=>p.distanceM===p.profileDistance),'Same presented profile/map distance');
+  assert.ok(measured.every(p=>!p.visibility.moving||!p.proof.current),'Never present recovering pitch as current terrain proof');
+  assert.ok(measured.every(p=>Math.abs(p.visibility.velocity??0)<=16.0001),'Bounded pitch velocity');
+  const surfaces=compositions.filter(p=>p.label);
+  t.diagnostic(JSON.stringify({surfaces:surfaces.reduce((a,p)=>(a[p.surface]=(a[p.surface]||0)+1,a),{}),
+    failures:surfaces.filter(p=>p.surface!=='loading'&&(!p.visible||p.inkDistance===null||p.inkDistance>1.5||
+      p.distanceM!==p.profileDistance||p.surface==='terrain'&&p.drawnRoute!==p.route)).slice(0,12)}));
+  assert.ok(surfaces.every(p=>p.surface==='loading'?p.loading&&!p.staleTerrain:
+    p.visible&&p.inkDistance!==null&&p.inkDistance<=1.5&&p.distanceM===p.profileDistance&&
+      (p.surface!=='terrain'||p.drawnRoute===p.route)),
+    'Every native and owner RAF sample exposes a current visible route/marker within 1.5 CSS px, or explicit unbound loading');
+  assert.ok(measured.every(p=>p.displayed.visible&&p.displayed.inkDistance!==null&&p.displayed.inkDistance<=1.5),
+    'No missing-ink native draw may disappear from the established post-binding sampler');
+  assert.deepEqual(b.exceptions,[]);
+});
+
+test('built bob fallback 375: real seek exposes a visible aligned current-route SVG then restores terrain',async t=>{
+  const f=await fixture(t),motion=[];
+  const b=await f.chrome((event,cmd)=>{
+    if(event.method==='Page.screencastFrame') {
+      if(motion.length<24)motion.push(event.params);
+      void cmd('Page.screencastFrameAck',{sessionId:event.params.sessionId});
+    }
+  });
+  await b.cmd('Page.enable');
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width:375,height:812,deviceScaleFactor:1,mobile:false});
+  await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+    Object.defineProperty(window,'mapboxgl',{configurable:true,set(gl){
+      Object.defineProperty(window,'mapboxgl',{value:gl,configurable:true});
+      gl.Map=new Proxy(gl.Map,{construct(T,args){return window.observedTerrain=new T(...args);}});
+    }});`});
+  await b.cmd('Page.navigate',{url:f.base});await ready(b);
+  await click(b,'fly');await screenshot(b,'bob-phone-initial');await currentTerrain(b);
+  await b.js(`(${observeBobPixels.toString()})();window.bobLabel='phone-seek'`);
+  await click(b,'view-side');await currentTerrain(b);
+  for(let i=0;i<4;i++)await click(b,'zoom-nearer');
+  await b.cmd('Page.startScreencast',{format:'png',maxWidth:375,maxHeight:812,everyNthFrame:1});
+  await seek(b,740);await sleep(1500);await b.cmd('Page.stopScreencast');
+  await currentTerrain(b);await screenshot(b,'bob-phone-restored');
+  const frames=await b.js('bobPixels'),samples=await b.js('bobCompositions');
+  const dir=process.env.RIDE_EXPLORER_EVIDENCE_DIR;
+  if(dir) {
+    await mkdir(dir,{recursive:true});
+    await writeFile(join(dir,'bob-phone.json'),JSON.stringify({frames,samples,toleranceCssPx:1.5},null,2));
+    for(let i=0;i<motion.length;i++)
+      await writeFile(join(dir,`bob-phone-motion-${i}.png`),Buffer.from(motion[i].data,'base64'));
+  }
+  const outlines=samples.filter(p=>p.surface==='outline');
+  t.diagnostic(JSON.stringify({samples:samples.length,outline:outlines.length,
+    maxOutlineInk:Math.max(...outlines.map(p=>p.inkDistance??Infinity)),
+    rawMissingInk:frames.filter(p=>p.inkDistance===null||p.inkDistance>1.5).length,
+    failures:samples.filter(p=>!p.visible||p.inkDistance===null||p.inkDistance>1.5||p.distanceM!==p.profileDistance)}));
+  assert.ok(outlines.length,'Actual worker-loading handoff exercised, not just settled native proof');
+  assert.ok(samples.every(p=>p.visible&&p.inkDistance!==null&&p.inkDistance<=1.5&&p.distanceM===p.profileDistance));
+  assert.deepEqual(b.exceptions,[]);
+});
+
 test('built camera layout: changing terrain notices never moves viewpoint or zoom targets',async t=>{
   const f=await fixture(t),b=await f.chrome();
   await b.cmd('Page.enable');
@@ -1638,6 +1908,7 @@ test(`built four viewpoints ${width}: native presets, moving zoom, transition re
   await pointer('profile-details-toggle');
   await pointer('main-climb');await pointer('pin-baseline');await pointer('profile-close');
   await pointer('return-rider');await currentTerrain(b);
+  await b.js(`(${observeBobPixels.toString()})({compositionFrames:false})`);
   await b.js(`(()=>{
     window.presetSwitches=[];
     window.presetFrames=[];
@@ -1647,7 +1918,8 @@ test(`built four viewpoints ${width}: native presets, moving zoom, transition re
       presetFrames.push({zoom:m.getZoom(),pitch:m.getPitch(),
         clearance:Number.isFinite(ground)?p.toAltitude()-ground:null,
         transition:el.dataset.transition==='true',current:proof.current,
-        visible:getComputedStyle(el).visibility,online:document.getElementById('player').classList.contains('online')});
+        visible:getComputedStyle(el).visibility,online:document.getElementById('player').classList.contains('online'),
+        displayed:bobPixels.at(-1)?.displayed,rawInk:bobPixels.at(-1)?.inkDistance});
       if(presetFrames.length>3000)presetFrames.shift();
     });
     document.addEventListener('click',e=>{
@@ -1704,6 +1976,8 @@ test(`built four viewpoints ${width}: native presets, moving zoom, transition re
   await pointer('view-cinematic');
   assert.equal((await camera()).transition,'false');
   // Trusted keyboard inspection and Return keep the selected perspective.
+  // Ink recovery presents the visible SVG, not an interactable hidden canvas.
+  await currentTerrain(b);
   await b.js(`observedTerrain.getCanvas().focus()`);
   await b.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowRight',code:'ArrowRight'});
   await b.cmd('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowRight',code:'ArrowRight'});
@@ -1716,7 +1990,11 @@ test(`built four viewpoints ${width}: native presets, moving zoom, transition re
   const dir=process.env.RIDE_EXPLORER_EVIDENCE_DIR;
   if(dir)await writeFile(join(dir,`presets-${width}-frames.json`),JSON.stringify({width,poses,frames},null,2));
   assert.ok(frames.some(p=>p.transition));
-  assert.ok(frames.every(p=>p.visible==='visible' && p.online),'No loading/2D flashes');
+  assert.ok(frames.every(p=>p.online && (p.visible==='visible' ||
+    p.displayed?.surface==='outline'&&p.displayed.visible&&p.displayed.inkDistance!==null&&
+      p.displayed.inkDistance<=1.5&&p.displayed.distanceM===p.displayed.profileDistance&&
+      (p.rawInk===null||p.rawInk>1.5))),
+    'Only actual ink loss may expose the aligned, visible current-route fallback; quality alone never swaps');
   assert.ok(frames.every(p=>!p.transition || !p.current),'Transition never masquerades as current target proof');
   assert.ok(frames.every(p=>p.clearance===null || p.clearance>=1.9),
     JSON.stringify(frames.filter(p=>p.clearance!==null && p.clearance<1.9)));

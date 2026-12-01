@@ -127,6 +127,84 @@ function loadedRiderDEM(map,point,version,allowPending) {
 }
 export const followMotion = Object.freeze({behindM:1500,aheadM:2500,yawDegreesPerSecond:12});
 export const shortestAngle = (from,to)=>((to-from+540)%360+360)%360-180;
+// Visibility is a camera constraint, not a second ride clock. Look along the
+// actual viewing direction through currently available DEM, including the
+// upcoming presented corridor. No requests, retained elevation or source edits.
+export function routeVisibilityPitch(map,analysis,snapshot,bearing,desiredPitch,speed=0) {
+  const ground=map.getFreeCameraOptions().position.toLngLat(),p=snapshot.position;
+  const metres=111195,cos=Math.cos(p.lat*Math.PI/180);
+  const span=Math.min(4000,Math.max(64,Math.hypot(
+    (ground.lng-p.lon)*metres*cos,(ground.lat-p.lat)*metres)));
+  const radians=(bearing+180)*Math.PI/180;
+  // A single ray can run between DEM samples or skim the edge of a ridge.
+  // Cover one native DEM cell on either side (512px, z14), not a guessed
+  // vertical clearance. This changes neither the DEM nor source resolution.
+  const radius=40075016.686*cos/(2**14*512);
+  let limit=desiredPitch,known=true,samples=0;
+  const lead=Math.max(0,Math.min(1500,speed))*2;
+  for(const ahead of lead?[0,lead/2,lead]:[0]) {
+    const point=ahead?positionAt(analysis,Math.min(analysis.distanceM,snapshot.distanceM+ahead)):p;
+    const z=map.queryTerrainElevation([point.lon,point.lat]);
+    if(!Number.isFinite(z)){known=false;continue;}
+    let slope=0;
+    // Dense near the rider; never skip more than 32m of the foreground skyline.
+    for(let d=2;d<=span;d+=Math.min(32,Math.max(2,d*.2))) {
+      for(const side of [-radius,0,radius]) {
+        const location=[point.lon+(Math.sin(radians)*d+Math.cos(radians)*side)/(metres*Math.cos(point.lat*Math.PI/180)),
+          point.lat+(Math.cos(radians)*d-Math.sin(radians)*side)/metres];
+        const height=map.queryTerrainElevation(location);samples++;
+        if(!Number.isFinite(height)){known=false;continue;}
+        slope=Math.max(slope,(height-z)/d);
+      }
+    }
+    // Angular margin for the sampled skyline; actual ink/depth must STILL pass.
+    // This does not claim clearance or replace the current rendered proof.
+    limit=Math.min(limit,Math.max(0,Math.atan2(1,slope)*180/Math.PI-5));
+  }
+  // Missing tiles are unknown, not evidence that the view is occluded. Do not
+  // invent a nadir/loading camera; retain known restrictions and failed proof.
+  return {limit,known,samples};
+}
+
+// Lower promptly, restore slowly only after a continuously safe interval.
+// Acceleration/rate bounds prevent frame-rate-dependent steps and sawtoothing.
+// Discontinuous seeks may reframe immediately, as they already do horizontally.
+export function createVisibilityPitch() {
+  let pitch,velocity=0,target,at,safeSince,lastBad=-Infinity,known=false;
+  return {
+    reset() {pitch=target=at=safeSince=undefined;velocity=0;lastBad=-Infinity;known=false;},
+    observe(visible,now) {
+      if(visible || pitch===undefined)return;
+      lastBad=now;safeSince=undefined;target=Math.max(0,Math.min(target,pitch-6));
+    },
+    step(desired,safety,now,reset=false) {
+      known=safety.known;
+      const ceiling=Math.max(0,Math.min(desired,safety.limit));
+      if(reset||pitch===undefined) {
+        pitch=target=ceiling;velocity=0;at=now;safeSince=undefined;lastBad=-Infinity;
+      } else {
+        if(ceiling<target) {target=ceiling;safeSince=undefined;}
+        else if(known && (ceiling>=target+2 || ceiling>=desired-.000001&&ceiling>target+.01) && now-lastBad>=1500) {
+          safeSince??=now;
+          if(now-safeSince>=1500)target=ceiling;
+        } else safeSince=undefined;
+        const dt=Math.max(0,Math.min(50,now-at))/1000,error=target-pitch;
+        const wanted=Math.sign(error)*Math.min(error<0?16:4,Math.sqrt(2*24*Math.abs(error)));
+        velocity+=Math.max(-24*dt,Math.min(24*dt,wanted-velocity));
+        const step=velocity*dt;
+        if(Math.sign(step)===Math.sign(error)&&Math.abs(step)>=Math.abs(error)) {pitch=target;velocity=0;}
+        else pitch=Math.max(0,Math.min(desired,pitch+step));
+        at=now;
+      }
+      return this.state(desired);
+    },
+    state(desired) {
+      return {pitch,target,desired,known,velocity,
+        moving:Math.abs((target??0)-(pitch??0))>.01||Math.abs(velocity)>.01,
+        pending:safeSince!==undefined,restricted:pitch<desired-.01};
+    },
+  };
+}
 // Dense controllers already supply one route position per frame: preserve that
 // exact shared position. Sparse controllers can present between KNOWN targets,
 // never extrapolate a velocity. onPresent in the adapter exposes this same
@@ -188,7 +266,8 @@ export function routeSection(a,chapterId) {
 export function routeLine(a,focusIndex) {
   // Spend part of the SAME vertex budget on consecutive source points near
   // the rider. Uniform thinning alone cuts across switchbacks at closer zoom.
-  // The adapter changes this window only every 128 source points, not per RAF.
+  // Retained for bounded preview/section callers. The terrain adapter binds
+  // the complete source line once; shifting worker geometry caused seek gaps.
   const detailed=Number.isInteger(focusIndex) && focusIndex>=0 && focusIndex<a.points.length;
   const from=detailed ? Math.max(0,focusIndex-flyoverLimits.detailStep) : 0;
   const to=detailed ? Math.min(a.points.length-1,from+flyoverLimits.detailVertices-1) : -1;
@@ -334,6 +413,34 @@ function renderedRoadInk(map,xy) {
      Math.abs(pixels[i+1]-216)<=2 && Math.abs(pixels[i+2]-140)<=2)) ink++;
   return ink>=2;
 }
+// Stricter than "some road within eight pixels": the marker CENTER must be on
+// the actual stroke. Return null for no ink/unknown, never coerce it to zero.
+export function routeStrokeDistance(map,xy,inkPixels) {
+  const gl=map.painter?.context?.gl,t=map.transform;
+  if(!gl||gl.isContextLost()||!Number.isFinite(xy.x+xy.y))return null;
+  const sx=gl.drawingBufferWidth/t.width,sy=gl.drawingBufferHeight/t.height;
+  const left=Math.max(0,Math.floor((xy.x-3)*sx)),right=Math.min(gl.drawingBufferWidth,Math.ceil((xy.x+3)*sx));
+  const bottom=Math.max(0,Math.floor((t.height-xy.y-3)*sy)),top=Math.min(gl.drawingBufferHeight,Math.ceil((t.height-xy.y+3)*sy));
+  const w=right-left,h=top-bottom;
+  if(w<=0||h<=0)return null;
+  const pixels=new Uint8Array(w*h*4),previous=gl.getParameter(gl.FRAMEBUFFER_BINDING);
+  try {
+    gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+    gl.readPixels(left,bottom,w,h,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+  } finally {gl.bindFramebuffer(gl.FRAMEBUFFER,previous);}
+  let nearest=Infinity;
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++) {
+    const i=(y*w+x)*4;
+    if(pixels[i]>=253&&pixels[i+3]>=253&&
+      (Math.abs(pixels[i+1]-147)<=2&&Math.abs(pixels[i+2]-46)<=2||
+       Math.abs(pixels[i+1]-216)<=2&&Math.abs(pixels[i+2]-140)<=2)) {
+      const point={x:(left+x+.5)/sx,y:t.height-(bottom+y+.5)/sy};
+      inkPixels?.push(point);
+      nearest=Math.min(nearest,Math.hypot(point.x-xy.x,point.y-xy.y));
+    }
+  }
+  return Number.isFinite(nearest)?nearest:null;
+}
 // HTTP success/queued tiles and the marker's delayed opacity alone are not
 // paint evidence. Require current DEM bindings and actual rendered depth too.
 export function frameEvidence(map, p, marker, container, imageryReady, mode='follow') {
@@ -362,8 +469,12 @@ export function frameEvidence(map, p, marker, container, imageryReady, mode='fol
   const aligned=Math.hypot(dot.left+dot.width/2-box.left-xy.x,dot.top+dot.height/2-box.top-xy.y)<2;
   const depth=terrainDepthEvidence(map,p,xy,z);
   const elevation=depth.covered && Number.isFinite(z) && Math.abs(z-p.rawElevationM)<=300;
-  const clear=depth.visible && Number(getComputedStyle(marker).opacity)===1;
-  const road=renderedRoadEvidence(map,xy);
-  return {mode,framed,aligned,elevation,clear,road,depthGap:depth.gap,imagery:imageryReady(),
+  const markerVisible=Number(getComputedStyle(marker).opacity)===1;
+  const clear=depth.visible && markerVisible;
+  const center={x:dot.left+dot.width/2-box.left,y:dot.top+dot.height/2-box.top};
+  const strokePixels=[];
+  const strokeDistance=routeStrokeDistance(map,center,strokePixels);
+  const road=strokeDistance!==null&&strokeDistance<=1.5&&renderedRoadEvidence(map,xy);
+  return {mode,framed,aligned,elevation,clear,markerVisible,road,strokeDistance,strokePixels,depthGap:depth.gap,imagery:imageryReady(),
     ok:framed && aligned && elevation && clear && road && imageryReady()};
 }
