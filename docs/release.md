@@ -1,5 +1,11 @@
 # Publishing the public companion artifact
 
+Current progress-first explorer candidate:
+[kotr27-nvn.7 integrated qualification](route-flyover.md#integrated-release-qualification--kotr27-nvn7-2026-12-01).
+This records the exact current release fingerprint, fresh Chrome interaction,
+privacy/offline/cache evidence, retained failures and platform limits.
+Independent review and root acceptance remain required before publication.
+
 Current full-companion evidence and explicit publish/rollback handoff:
 [kotr27-800.21 qualification](final-qualification.md). The historical preview
 results later in this file are not full-site qualification. Chrome-only scope,

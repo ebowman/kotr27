@@ -856,7 +856,8 @@ test('native rendered terrain depth rejects an actual foreground DEM ridge at ob
     document.getElementById('flyover-enable').click()`);
   await until(()=>f.js(`Number.isFinite(JSON.parse(document.getElementById('official-terrain').dataset.frame||'{}').depthGap)`));
   const actual=await f.js(`({proof:JSON.parse(document.getElementById('official-terrain').dataset.frame),
-    pitch:nativeMap.getPitch(),elevation:nativeMap.queryTerrainElevation(nativeMap.getCenter()),
+    pitch:nativeMap.getPitch(),visibility:JSON.parse(document.getElementById('official-terrain').dataset.visibility),
+    elevation:nativeMap.queryTerrainElevation(nativeMap.getCenter()),
     image: nativeFrames.at(-1),visible:document.getElementById('official-terrain').style.visibility,
     ringElevation:nativeMap.queryTerrainElevation([nativeMap.getCenter().lng,nativeMap.getCenter().lat-.01]),
     eye:nativeMap.getFreeCameraOptions().position.toLngLat().toArray(),
@@ -864,13 +865,23 @@ test('native rendered terrain depth rejects an actual foreground DEM ridge at ob
   t.diagnostic('Native ridge geometry: '+JSON.stringify(actual));
   assert.equal(actual.proof.clear,false,'Foreground GPU depth occludes the rider');
   assert.equal(actual.proof.elevation,true,'Rider DEM itself is present and plausible');
-  assert.equal(actual.pitch,45,'No camera-flattening escape');
+  // Accepted nvn.9 recovery may lower pitch, but cannot launder an occluded
+  // frame into current proof or advance the owner clock.
+  assert.ok(actual.pitch>=0 && actual.pitch<=45,'Recovery stays below the normal camera ceiling');
+  assert.ok(Math.abs(actual.visibility.velocity)<=16.0001,'Accepted finite pitch-speed bound');
   assert.equal(actual.visible,'visible','Occlusion is diagnostic quality, not renderer availability');
   assert.equal(actual.proof.current,false);
   assert.ok(actual.image.green>0,'The native GPU really rendered the synthetic terrain');
   t.diagnostic('Actual 3km foreground DEM ridge, 800–1600m from rider: '+JSON.stringify(actual));
   await new Promise(resolve=>setTimeout(resolve,13000));
-  assert.equal(await f.js(`document.getElementById('route-flyover').dataset.status`),'verifying');
+  const settled=await f.js(`({status:document.getElementById('route-flyover').dataset.status,
+    proof:JSON.parse(document.getElementById('official-terrain').dataset.frame),
+    visibility:JSON.parse(document.getElementById('official-terrain').dataset.visibility)})`);
+  if(settled.proof.current) {
+    assert.equal(settled.status,'ready');
+    assert.ok(settled.proof.clear && settled.proof.road && settled.proof.elevation && settled.proof.imagery);
+    assert.equal(settled.visibility.moving,false);
+  } else assert.equal(settled.status,'verifying');
   assert.equal(await f.js(`document.querySelectorAll('#route-flyover canvas').length`),1);
   assert.deepEqual((await f.snapshot()).position,before.position);
   assert.deepEqual(f.exceptions,[]);
@@ -895,8 +906,10 @@ test('native ridge may occlude the rider in manual mode but return restores stri
     document.getElementById('route-flyover').dataset.status==='ready'`));
   await new Promise(resolve=>setTimeout(resolve,3500));
   const manual=await f.js(`JSON.parse(document.getElementById('official-terrain').dataset.frame)`);
-  const {at,sequence,renderSequence,proofSequence,distanceM,geometrySha256,current,...facts}=manual;
+  const {at,sequence,renderSequence,proofSequence,distanceM,geometrySha256,current,bindingGeneration,view,...facts}=manual;
   assert.deepEqual(facts,{mode:'manual',imagery:true,elevation:true,depth:true,ok:true});
+  assert.equal(bindingGeneration,0,'Legacy single-route binding');
+  assert.equal(view,'follow');
   assert.equal(current,true);
   assert.ok([at,sequence,renderSequence,proofSequence].every(n=>Number.isFinite(n) && n>0));
   assert.equal(distanceM,before.distanceM);

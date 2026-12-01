@@ -10,6 +10,9 @@ import {createHash} from 'node:crypto';
 import {canonical,validateOfflineManifest,selectedResources} from '../js/offline-contract.mjs';
 import {browser,until} from './browser.mjs';
 import {buildOfflineRehearsal} from '../tools/offline-review.mjs';
+import {readRoutePack} from '../tools/route-pack.mjs';
+import {createAnalysisStore} from '../js/trip-planner.mjs';
+import {estimateRouteTime,routeTimeAtDistance} from '../js/route-time.mjs';
 
 const types={'.html':'text/html','.mjs':'text/javascript','.js':'text/javascript','.css':'text/css',
   '.json':'application/json','.gpx':'application/gpx+xml'};
@@ -398,15 +401,39 @@ test('opt-in → truly disconnected reload/profile/export → deletion; no priva
   assert.equal(await f.js(`document.querySelector('#road-card').dataset.status`),'available');
   assert.equal(await f.js(`document.querySelector('#profile-range').dataset.chapterId`),'chapter-2');
   assert.equal(await f.js(`document.querySelector('#outline-section').dataset.chapterId`),'chapter-2');
-  assert.equal(await f.js(`document.querySelector('#cockpit').dataset.seconds`),'0');
+  // The accepted default is steady Explore, not a new zero-time Experiment
+  // trial on every seek. Check the disconnected app against the shared model.
+  const {pack}=await readRoutePack('.');
+  const load=createAnalysisStore(pack,p=>readFile(p));
+  const saved=pack.catalog.routes.find(r=>r.id==='rwgps-57874121');
+  const estimate=estimateRouteTime(await load(saved.id,saved.currentRevisionId));
+  assert.equal(estimate.status,'available');
+  const app=f.files.find(p=>/^js\/rider-home\./.test(p));
+  await f.evaluate(`import(${JSON.stringify(f.base+app)}).then(m=>window.offlineProgress=m.currentRouteProgress)`);
+  const checkSteady=async()=>{
+    const state=await f.js(`({p:offlineProgress(),s:{...document.querySelector('#cockpit').dataset}})`);
+    const expected=routeTimeAtDistance(estimate,state.p.distanceM);
+    assert.equal(state.p.mode,'explore');
+    assert.equal(state.p.identity.routeId,saved.id);
+    assert.equal(state.p.clock.kind,'steady-route');
+    assert.ok(Math.abs(Number(state.s.seconds)-expected.elapsedSeconds)<1e-8);
+    assert.ok(Math.abs(Number(state.s.work)-expected.pedalWorkKJ)<1e-8);
+    assert.equal(state.p.time.elapsedSeconds,Number(state.s.seconds));
+    assert.ok(Math.abs(state.p.time.elapsedSeconds+state.p.time.remainingSeconds-estimate.total.elapsedSeconds)<1e-8);
+    return state;
+  };
+  const initial=await checkSteady();
+  assert.ok(initial.p.time.elapsedSeconds>0,'Selected chapter has a modeled arrival from route start');
   assert.equal(await f.js(`document.querySelector('#play').getAttribute('aria-label')`),'Play route preview');
   const origin=await f.js(`Number(document.querySelector('#cockpit').dataset.distance)`);
   await f.js(`document.querySelector('#player-profile').focus({preventScroll:true})`);
   await f.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowRight',code:'ArrowRight'});
-  assert.equal(await f.js(`Number(document.querySelector('#cockpit').dataset.origin)`),origin,'Offline preview retains trial');
+  assert.equal(await f.js(`Number(document.querySelector('#cockpit').dataset.origin)`),origin,'Offline preview retains committed clock');
+  assert.equal(await f.js(`Number(document.querySelector('#cockpit').dataset.seconds)`),Number(initial.s.seconds));
   await f.cmd('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowRight',code:'ArrowRight'});
   assert.equal(await f.js(`Number(document.querySelector('#cockpit').dataset.origin)`),origin+250);
-  assert.equal(await f.js(`document.querySelector('#cockpit').dataset.work`),'0');
+  const committed=await checkSteady();
+  assert.ok(committed.p.time.elapsedSeconds>initial.p.time.elapsedSeconds);
   await f.js(`document.querySelector('#profile-close').click();document.querySelector('#play').click()`);
   await until(()=>f.js(`parseFloat(document.querySelector('#progress').textContent)>0`));
   await f.js(`document.querySelector('#back').click()`);
@@ -603,11 +630,20 @@ test('first-ever offline cannot load shell; storage denial leaves online core us
   assert.match(await f.api(`try {await m.packStatus();return 'unexpected';}catch(e){return e.name;}`),/SecurityError/);
 });
 
-test('worker-disabled browser keeps the online planner usable and denies save explicitly',async t=>{
-  const f=await fixture(t);
-  await f.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`Object.defineProperty(navigator,'serviceWorker',{value:undefined});`});
-  await f.go(f.base+'index.html?area=plan');
-  assert.equal(await f.js(`document.querySelectorAll('.trip-route').length`),7);
-  assert.match((await f.save()).error,/Offline storage unavailable/);
-  assert.deepEqual(await f.evaluate('caches.keys()'),[]);
+test('worker-disabled or cache-unavailable browser keeps the online planner usable and denies save explicitly',async t=>{
+  for(const unavailable of ['worker','cache']) {
+    const f=await fixture(t);
+    await f.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+      window.originalCaches=globalThis.caches;
+      ${unavailable==='worker'?
+        `Object.defineProperty(navigator,'serviceWorker',{value:undefined});`:
+        `Object.defineProperty(globalThis,'caches',{value:undefined});`}
+    `});
+    await f.go(f.base+'index.html?area=plan');
+    assert.equal(await f.js(`document.querySelectorAll('.trip-route').length`),7);
+    assert.match((await f.save()).error,/Offline storage unavailable/);
+    assert.deepEqual(await f.evaluate('originalCaches.keys()'),[]);
+    if(unavailable==='cache')
+      assert.equal(await f.evaluate('navigator.serviceWorker.getRegistration().then(r=>!!r)'),false);
+  }
 });

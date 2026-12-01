@@ -1,5 +1,390 @@
 # Route flyover
 
+## Integrated release qualification — kotr27-nvn.7, 2026-12-01
+
+**Implementation qualification complete; awaiting fresh independent review.
+Not a root acceptance, commit or deployment.** This section qualifies the
+accepted application at `73fbd1fb2fc2cb0b36a3a8f79d663aa556c9af53` on `goal/nvn`,
+not the parked-HUD artifacts below. Those historical failures and measurements
+remain unchanged. The live child was verified `in_progress`, assigned to
+Eric Bowman; the root's integration criteria were read separately.
+
+Only existing qualification tests and documentation changed in this child.
+No application, elevation, provider, cache-policy, credentials, Beads, index,
+branch or release changes. Unrelated checkout edits were preserved.
+Nonprogress recovery allowance: **0/2 consumed**; the earlier .9/.11 **2/2**
+history is not reset. Specific test-contract/observer corrections below made
+measurable progress; no timeouts were retried unchanged or extended.
+
+### Exact artifact and environment
+
+Built with `node tools/build-release.mjs /tmp/kotr27-nvn7-20261201-public`
+from the current allowlisted public graph into a previously absent destination.
+All application inputs were clean and remained unchanged. Browser tests served
+the actual `/kotr27/` root. Offline update/withdrawal suites additionally build
+their explicit rehearsal revisions; those are not release candidates.
+
+| Identity | Value |
+|---|---|
+| Offline manifest release | `4043648338c1d27d439b7d22e6d09caf3f85b88b2e1746a4d8d9cfee6e8b8b09` |
+| `offline-release.json` SHA-256 | `8ac7fa50f4faaae2749992af161bc37277accf90b6bfec3a8de9d47cf0ca2298` |
+| Entire artifact tree digest, 77 files | `b091271ab757e9d1df4cec8da3a3b9b39a3fbdf461bf4a6e7f1acfb931da7481` |
+| Matrix runtime graph digest | `dd551def4f0be23cb287d7d960bf2c431567dfe63dba6c1a9e7ae3dbf31e7abf` |
+| Runtime | Node `v26.10.0`; isolated Chrome `158.0.8127.88`; Mapbox GL JS `2.15` |
+| Downloaded SDK JS SHA-256 | `302ee91531bc123693caa52eb74f71a2fb9ff61311f54d59ec3c04325dc5b2f7` |
+| Downloaded SDK CSS SHA-256 | `cf2d07b0a7181ad1d80439432c6aee2fc500331962cc27cafa4a67e8d00e7fef` |
+
+Tree digests here mean SHA-256 of UTF-8 compact JSON containing the sorted
+`[relative POSIX path, SHA256(file bytes)]` pairs for **every** file, including
+`.nojekyll`. The existing matrix graph digest instead follows its fixture's
+extension-filtered inventory; these are different named digests, not a mismatch.
+The manifest pins all seven revisions and all 15 route-pack files. Release
+tests verified their exact bytes and the transitive import allowlist.
+A final build with
+`node tools/build-release.mjs /tmp/kotr27-nvn7-20261201-public-verify`
+was compared file-by-file and is identical across all 77 files.
+Disk checks found 39 GiB initially and 37 GiB before subsequent traces; no
+unrelated temporary files, profiles or user browser tabs were deleted/touched.
+The final disk check was 29 GiB available.
+
+### Seven public identities and clocks
+
+Fresh built root, unavailable UX, sections, progress and cockpit cases exercised
+all identities. These are current UI labels, not the older source-day names.
+Processed model distance is distinguished from the rounded source display.
+
+| Public ID | UI route | Processed metres | Current outcome |
+|---|---|---:|---|
+| `rwgps-57874121` | D0 Warm-up | 19679.205892 | Modeled, seek/play available |
+| `rwgps-57873183` | D1 Vicentine Hills Standard | 66899.895314 | Modeled |
+| `rwgps-57874024` | D1 Vicentine Hills Long | 86647.403710 | Modeled |
+| `rwgps-57873112` | D2 Asolo Standard | 57495.555887 | Modeled; live B journey |
+| `rwgps-57873019` | D2 Monte Grappa Long | 63157.792376 | Modeled; bends/climb/live return A |
+| `rwgps-57874050` | D3 Brentha Valley Standard | 53419.783864 | Model unavailable; geometry/profile/seek remain usable |
+| `rwgps-57874076` | D3 Brentha Valley Long | 85221.360973 | Modeled |
+
+Brentha Standard retains the real **+68.392938%**, 25.50–25.75 km window,
+outside the unchanged ±50% solver domain. Readable elevation-data copy,
+technical detail, native disabled Play and computed non-wait cursor passed;
+terrain status stays separate. Supported-route and invalid-rider correction
+recover without substituting a route or fabricating motion. Source-grade
+provenance and its decision points remain in [route-time](route-time.md);
+no source correction was made.
+
+Six whole-route values reconcile distance/ascent/time totals and the shared
+route model. Reverse/finish seeks, preview/cancel/commit, rates and replay
+retain their respective clocks. Steady Explore is default; Experiment opens
+explicitly and uses a trial clock, unknown whole-route time with live choices,
+working effort/gear/coast and pinned comparisons. Recorded replay uses source
+seconds/gaps, never modeled time. Quiet Current climb opens context without
+seeking or replacing whole-route progress. Rider view is absent; Birds-eye is
+the stable default; Chase, Side and Cinematic remain available.
+
+### Actual interaction and presented pixels
+
+This was **automated CDP interaction with inspection of actual browser
+screenshots and timestamped motion frames**, not a human physical-device
+trial. Trusted pointer, keyboard, touch/pinch, wheel and drag input operated
+the built app. Some route/seek/rate helpers dispatch DOM input/change events;
+these are not mislabeled trusted gestures. Tests played Grappa bends/climbs,
+changed four views and rates, scrubbed both directions, switched routes,
+opened/closed Details and Experiment, panned/returned, resized, and used
+200% root text. The trusted scrub tests include capture cancellation, hidden
+tabs, route replacement and Back/reentry fences.
+
+Final expanded native-provider journey:
+`/tmp/kotr27-nvn7-20261201-integration-corrected/bob-pixels.json`.
+Grappa Side seek 740/1000 = **46736.766358 m**; playback at 1×/60×,
+four-view switchback seeks 210/214/230 and 16× motion, then
+Grappa → Asolo → Grappa with the **same map and satellite/DEM/cover objects**.
+Live paused HUD boundaries were Asolo **11642.823511 m** and returned Grappa
+**13552.753178 m**, with six formatted values and profile position checked
+against the current identity/API. No equality-only substitute for ink testing.
+
+| Final labeled evidence | Samples | Maximum ink distance |
+|---|---:|---:|
+| Raw native draws | 2652 | **11 failed native ink draws retained**, not passes |
+| Actually exposed native surface | 7865 | 0.707107 CSS px |
+| Actually exposed current SVG | 36 | 0.564231 CSS px |
+| Explicit unbound route loading | 5 | No stale terrain |
+
+Zero sampled presented-surface visibility/alignment/current-distance failures.
+The 1.5 CSS px requirement is unchanged. The observer reads real WebGL route
+pixels and rasterizes the bound SVG path/CTM/stroke separately from its marker,
+also checking composed marker hit-testing. No live dot is hidden for a pass.
+Native failures are covered only by the authorized visible SVG handoff;
+loading has no previous-route geometry. Safe Side pitch restored to 55°
+without moving the paused **55706.133738 m** position. These callbacks are
+not every physical display scanout.
+A read-only audit of the retained JSON against the exact manifest geometry
+hashes also passed: all 2652 labeled native draws and all 36 SVG samples
+(34 Grappa, two Asolo) have the current route's geometry identity.
+
+The separate fresh 375×812 fallback trace has **302 samples / seven SVG
+samples**, maximum SVG distance **0.498393 px**, one raw failed native draw,
+zero presented failures. The transactional scrub traces additionally exercised
+native/SVG preview handoff. All current-route proof, clearance, native detail,
+generation fences and finite handoff deadlines remain required.
+
+Inspected actual evidence (directory names indexed below):
+
+- `home`: desktop/375 HUD playing and moving-later images, 320px first-party
+  playback, desktop/375 200% text and options, phone fallback motion frame 0,
+  desktop `bob-motion-000` and `-010`, Side 60× and safe restoration.
+  The marker stays on the visible route above the ordinary HUD. The fallback
+  is labeled 2D; subsequent imagery refinement is visible, not claimed settled.
+- `integration-corrected`: `bob-live-B-playing.png` and
+  `bob-live-return-A-playing.png` show actual changing route names, distance,
+  climb context and aligned marker. The recorded sequence and render traces
+  show continuous motion without observed shaking in these sampled journeys;
+  this is not a universal camera-comfort guarantee.
+- At 375px normal text the six values, compact profile and playback remain
+  readable together. At 200% text and 1280×560 the accepted layout **scrolls**:
+  no claim that map/header/profile/controls all fit simultaneously. Inspected
+  `compact-375-text200-controls.png` and
+  `everyday-1280-560-controls-reached.png`; real focus/scroll and optional
+  mechanics were reachable. The older 50%-height proxy still fails
+  (343.671875 < 406); the accepted 40% check and actual visibility/reachability
+  replace that proxy, not the historical result.
+- Native DPR 2 resize retained 8,294,400 / 14,745,600 / 5,184,000 canvas,
+  drawing-buffer and depth pixels at 1920×1080 / 2560×1440 / 1440×900.
+  Returning to DPR 1 restored 1,296,000. No app pixel ceiling/downsampling.
+
+Safari, physical phones, native GUI fullscreen, GPU/process-memory bounds and
+all-device usability remain **untested**, not PASS. A Chrome user-agent string
+containing “Safari” is not Safari evidence. No settings/driver changes or
+fallback browser were used.
+
+### Fixed cache workload and finite resources
+
+Exactly one current `nvn3-v1` cold/warm run per synthetic/provider ×
+1440×900/375×812, DPR 1, cap 32. Each has 30 phases, **26 strict native-detail
+readiness checkpoints**, all passed. It retains the fixed paused seeks,
+four presets, A→B→A, exit/reentry and reload sequence. Actual moving
+bends/switchbacks are measured separately above, not silently added to this
+comparison. No region sweep, downloader or traffic before opt-in.
+
+Both sources retain native resolutions (256px satellite, 512px DEM);
+observed source ceilings **22/14**. Cold means a fresh isolated profile, not
+cold provider/CDN/OS caches. Warm repeats the identical workload/profile/origin.
+Matrix JSON records exact HEAD/source/build/SDK hashes and browser version;
+the obsolete “parked HUD” label was replaced, not retroactively applied to
+old artifacts. Subsequent test-only corrections do not change this graph.
+
+Whole cold+warm observed accounting; S = satellite, D = DEM.
+Cache = HTTP disk responses for synthetic, page-realm fresh SDK matches for
+provider. Neither is inferred from zero Resource Timing sizes.
+
+| Scene/width/source | SDK attempts / unique tiles | CDP requests / completed | Cache | Completed encoded-byte lower bound | Canceled |
+|---|---:|---:|---:|---:|---:|
+| Synthetic 1440 S | 834 / 230 | 772 / 749 | 528 | 439782 | 23 |
+| Synthetic 1440 D | 25 / 11 | 25 / 23 | 12 | 713564 | 2 |
+| Synthetic 375 S | 300 / 103 | 298 / 274 | 179 | 188195 | 24 |
+| Synthetic 375 D | 16 / 9 | 16 / 15 | 7 | 662083 | 1 |
+| Provider 1440 S | 987 / 240 | 249 / 217 | 629 | 3744607 | 32 |
+| Provider 1440 D | 26 / 11 | 11 / 11 | 15 | 2060001 | 0 |
+| Provider 375 S | 355 / 108 | 108 / 103 | 240 | 1780160 | 5 |
+| Provider 375 D | 22 / 9 | 9 / 9 | 13 | 1518839 | 0 |
+
+All final pending counts zero. Canceled requests make total bytes **unknown**
+for every row except provider DEM. CDP completed bytes exclude unknown
+unfinished transfers and are not TLS/IP billing bytes. Provider phone had one
+observed 304; zero disk hits is not zero SDK reuse. Unique CDP tiles were
+227/11, 103/9, 234/11 and 104/9 respectively.
+
+Every provider switch-B had zero tile-network requests, 44 desktop / 18 phone
+fresh SDK matches and bitmap calls; return-A had **zero attempts, requests and
+bitmap calls**. Synthetic B used 44/43 desktop and 18/15 phone disk-served
+requests (cold/warm), zero completed bytes; A used none. One map/source set
+survives A→B→A, a new lifetime follows explicit exit/reentry, and a new document
+owns reload. Full matrices observe map counts **2,1,2,1**, including those
+intentional boundaries. Separate lifecycle checks prove stable listeners,
+two endpoints/one rider and at most one player plus one adapter RAF.
+The deterministic eviction test confirms **27** successfully refetched evicted
+tiles from HTTP cache, **zero completed bytes**, and fitting warm-set reuse.
+
+Costs are separate action-window observations, not additive CPU categories:
+
+| Scene/width | Sum strict-ready ms | Bitmap calls / async wall ms | Texture creates | TaskDuration ms | Render-method wall ms | Max checkpoint JS heap MiB |
+|---|---:|---:|---:|---:|---:|---:|
+| Synthetic 1440 | 27742 | 772 / 4987 | 1418 | 10143 | 6965 | 50.6 |
+| Synthetic 375 | 28021 | 289 / 775 | 692 | 8235 | 5290 | 38.0 |
+| Provider 1440 | 50762 | 831 / 5568 | 1500 | 16078 | 11553 | 41.9 |
+| Provider 375 | 38081 | 363 / 2355 | 781 | 11730 | 7833 | 39.2 |
+
+Compared with the historical cap-32 .5 rows below: provider completed
+satellite lower bounds were 3912710/1872035, ready sums 21290/22435 ms,
+TaskDuration 2830/2138 ms. **Current readiness/render/task costs are higher**;
+there is no overall latency/CPU/download/GPU-memory improvement claim.
+The camera/ink recovery and accepted application differ from those old
+parked-HUD builds; one observation cannot isolate causality. No old failure
+was relabeled, threshold relaxed or workload repeated until faster.
+No numerical overall latency threshold was an acceptance criterion.
+
+Current provider maxima, desktop/phone: satellite active **102/39**, cached
+**32/32**, texture references **130/69**; DEM active **7/5**, cached **10/8**,
+textures **10/8**, buffers **11/9**; cover textures **4/3**; terrain proxy
+active tiles/textures **18/10**, cached zero. Maxima are sampled separately,
+not simultaneous totals. Cap 32 bounds inactive per-source retention, **not
+32 total tiles or total memory**. All source retention counts respected the
+finite cap. Texture-call counts are API events, not native allocated bytes;
+async bitmap wall is not pure decode CPU. Worker decode, GPU/compositor time,
+driver/framebuffer/process memory remain unknown. The documented retain-32
+decision stands; no unsupported larger-cache recommendation.
+Safety limits remain 16000 unique / 60000 total requests per map lifetime,
+initial guard 240, with no reset on compatible public-route switches.
+
+### Privacy, failure and offline integration
+
+Fresh tests prove no provider/storage before Fly; explicit terrain-off,
+private import/replay and first-party disconnected packs retain their separate
+boundaries. Public → private teardown occurred **before parsing**, with zero
+requests after the boundary, zero queued public viewport tiles and no private
+provider inputs. Remembering private files remains separately opt-in.
+GPX/FIT fixtures, gaps, cancellation/stale imports, denied storage, quota
+abort, deletion and stale generation passed. No private originals were read.
+
+Actual WebGL context loss, denied SDK and missing imagery/DEM HTTP responses
+remain recoverable or explicitly disposed as appropriate; auth/allocation
+and lifetime-budget failures have focused deterministic adapter coverage.
+Manual viewport proof does not pretend the rider is framed; Return restores
+strict follow clearance/ink proof. Native ridge tests still reject actual
+foreground occlusion, including during bounded pitch recovery. Attribution
+remains visible in inspected native screenshots; first-party SVG retains
+route attribution. Owned browser/server teardown completed.
+
+All 11 offline lifecycle cases passed: socket-level disconnection, selected-day
+profile/export/local parser graph, atomic commit, fetch/hash/real quota failure,
+worker termination, deletion fencing, eviction, withdrawal and explicit
+first-ever-offline/denied-storage states. An added Cache API-unavailable branch
+also rejects save without registering a worker or caching any bytes while the
+online seven-route planner remains usable. Packs contain first-party resources
+only, not terrain/weather/private recordings. The separate persistent-terrain
+decision in [offline packs](offline-packs.md) remains a decision, not a download
+implementation or a new offline terrain guarantee.
+
+### Commands, results and retained failures
+
+Commands ran from the physical project root. For built-home commands below,
+`KOTR_INTEGRATION_BUILD=/tmp/kotr27-nvn7-20261201-public`; evidence prefixes
+were `/tmp/kotr27-nvn7-20261201-` plus the indicated suffix.
+Node's subtest counts are retained, not inflated into independent journeys.
+
+```sh
+node --test --test-concurrency=1 tests/route-time.mjs tests/ride-simulation.mjs tests/route-playback.mjs tests/route-flyover.mjs tests/ride-comparison.mjs tests/recorded-replay.mjs tests/release.mjs
+node --test --test-concurrency=1 tests/ride-insights.mjs tests/route-analysis.mjs tests/ride-clock.mjs tests/rider-controls.mjs tests/local-routes.mjs tests/rider-preferences.mjs
+# home (23/23, including three keyboard subtests)
+RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-nvn7-20261201-home node --test --test-name-pattern='built journey HUD:|built rendered bob:|built bob fallback 375:|built Details keyboard entry:|built four viewpoints|built compact cockpit|built unavailable UX:|built route progress:|built sections:|built 375px enlarged Profile|built transactional scrub|built playback continuity:|built root:|built root refuses|built camera layout:' tests/rider-home.mjs
+node --test --test-concurrency=1 tests/route-flyover-browser.mjs
+node --test --test-name-pattern='native rendered terrain depth|native ridge may' tests/route-flyover-browser.mjs
+node --test tests/offline-packs.mjs
+# These build their own exact worktree graph: KOTR_INTEGRATION_BUILD unset.
+KOTR_CACHE_MEASURE=synthetic KOTR_CACHE_CAP=32 node --test --test-name-pattern='cache journey baseline synthetic' tests/rider-home.mjs
+KOTR_CACHE_MEASURE=provider KOTR_CACHE_CAP=32 node --test --test-name-pattern='cache journey baseline provider' tests/rider-home.mjs
+# integration, then specifically corrected cases
+RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-nvn7-20261201-integration node --test --test-name-pattern='built rendered bob:|built public renderer reuse:|bounded tile retention|cache journey accounting|cache journey synthetic DEM|detail settlement observer|built baseline:|built everyday native detail|built D1 Long high-DPI|built everyday short windows|built root live Chrome:' tests/rider-home.mjs
+RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-nvn7-20261201-integration-corrected node --test --test-name-pattern='built rendered bob:|built everyday short windows|built root live Chrome:' tests/rider-home.mjs
+KOTR_INTEGRATION_BUILD=/tmp/kotr27-nvn7-20261201-public RIDE_RELIVE_EVIDENCE_DIR=/tmp/kotr27-nvn7-20261201-relive node --test tests/ride-relive-browser.mjs
+node --test --test-name-pattern='packaged native-file|packaged recorded replay:|packaged quota abort|packaged corrupt input' tests/local-routes-browser.mjs
+node --test tests/release-lifecycle.mjs
+RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-nvn7-20261201-tail node --test --test-name-pattern='built cockpit:|built moving camera:|built everyday camera ownership' tests/rider-home.mjs
+RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-nvn7-20261201-tail-corrected node --test --test-name-pattern='built moving camera:' tests/rider-home.mjs
+node --test --test-name-pattern='worker-disabled or cache-unavailable' tests/offline-packs.mjs
+node --check tests/rider-home.mjs
+node --check tests/offline-packs.mjs
+node --check tests/route-flyover-browser.mjs
+git diff --check
+```
+
+- Core/release **122/122**; additional shared model/parser/preferences **120/120**.
+  Release graph: 74 offline resources, seven identities/all 15 pack files
+  unchanged; all shipped module transitive invalidations and warm entry checks.
+- Built-home first group **23/23**. Native terrain initially **12 PASS,
+  2 FAIL, 1 deferred fullscreen**. Fixed-pitch equality was obsolete after
+  accepted .9 recovery (actual 44.5411°, expected 45°); exact manual-object
+  shape omitted binding generation/view. Corrected tests still enforce
+  occlusion rejection, current-proof gates, bounded pitch and unchanged clock;
+  focused corrective run **2/2 PASS**. Original failed run is not a pass.
+- Offline **11/11** after the authorized obsolete-clock update. The earlier
+  parent baseline `elapsed=0` versus `100.826…` was an Experiment assumption.
+  The test now independently derives steady arrival **and work** from the
+  shared model, checks the disconnected HUD and clock, retains committed time
+  during preview and checks new arrival after commit. No offline guarantee
+  was waived. Later cache-unavailable extension **1/1 PASS**, both branches.
+- Matrices **2/2 synthetic, 2/2 provider**, no repeats/stalls.
+- Integration initially **8 PASS / 3 FAIL**: old always-open mechanics and
+  one-screen short-layout assumptions; newly added observer tried to serialize
+  an SDK source object (`Object reference chain is too long`); remaining old
+  50%-phone-height assertion. Corrected only test navigation/contracts and
+  observer return serialization. Same mandatory ink threshold, clock,
+  identity, primary-control hit tests and native proof remain.
+  Corrective run **3/3 PASS**, including the expanded live A→B→A regression.
+- Fresh comparison case passed **56.02 s**; no new Runtime.evaluate timeout.
+  The historical intermittent 15 s timeout remains unknown-root-cause,
+  nonreproduced and explicitly accepted by the user as a disclosed limitation.
+  Earlier paired 56.97/57.51 s (2628 matched responses) and independent 68.32 s
+  are historical, not these fresh results. No “fixed timeout” claim.
+- Private replay **10/10**, selected legacy private import **4/4**,
+  release lifecycle **2/2**.
+- Tail initially **2 PASS / 1 FAIL**: phone test tried the underlying
+  `profile-close` while the new Details sheet covered it. The correction uses
+  the real Details Close button first, then Profile Close; trusted
+  wheel/keyboard/touch/pinch run **1/1 PASS**, desktop and 375.
+  No hidden-control click or application change.
+- All three scoped syntax checks and whitespace check passed. A read-only
+  cost-summary script initially assumed every checkpoint retained a `route`
+  source key; it was corrected to summarize the actual stable source keys.
+  This did not repeat measurements or change any evidence.
+
+**No current mandatory failure remains in these runs.** Historical failed
+commands are explicitly preserved above; Chrome-only/platform and measurement
+limits are not silently promoted to passes. Existing ejs/w0a investigations
+were not absorbed. Separate fresh independent review and root acceptance are
+still required before the parent's authorized Git/Pages follow-up.
+
+### Retained sanitized evidence index
+
+All artifacts are external, local, and not part of the public distribution.
+Screenshots contain public routes/example rider values only. Cache identities
+are hashed; provider query strings/tokens and private tracks are not retained
+in these evidence JSONs. `bob-pixels.json` includes public route/revision,
+distance, view label, browser/viewport, failed native draws and presented
+surface samples; its SHA-256 is
+`339d68b68763bacb46e841a9d5e01443b0d75e986dee6f1f0b69f47e6fb5653b`.
+The original and corrected directories are distinct, never overwritten.
+
+Tree-digest algorithm is defined above. Prefix `/tmp/kotr27-nvn7-20261201-`:
+
+| Suffix | Files | Tree SHA-256 |
+|---|---:|---|
+| `home` | 133 | `5f54a6765c3b7eafa3d3d100d37ac6ce8fe094ca9dd69b3920b2f9f6f7d550d0` |
+| `integration` (includes failed-run evidence) | 28 | `fd1f930739c20d0f327f1d8d74f01db82ff2bdf340c7f1c2496b7fcce7ee6d36` |
+| `integration-corrected` | 74 | `fa129e24f4f23034d1abaa8162b3351e430f347e9aa1caeb8ed9f345bb5b6325` |
+| `relive` | 10 | `55e47d52372d63562940cf5bc67ce02973ef030f9aaf47b0484528b8d5764254` |
+| `tail` (includes failed-run evidence) | 10 | `fcbd090154dbedd09fcf1fde24f5cfe4ba7ddbb608a999253c32a2195cddbd93` |
+| `tail-corrected` | 8 | `e59140b59be9cff6eb4265e0747768b36eb232abf363ed48ecc10276155892ac` |
+
+Cache/lifecycle prefix:
+`/var/folders/ms/8skj9_fx6zs08v2ydsjcjjhc0000gp/T/`.
+Each matrix directory contains `baseline.json`:
+
+| Directory / file | SHA-256 |
+|---|---|
+| `kotr27-nvn3-synthetic-1440-RJq6Xr/baseline.json` | `9955b9a7cb1382e870e90c4f6c851b92180a9a6cffe41d85f530b29f60103c40` |
+| `kotr27-nvn3-synthetic-375-HwugfP/baseline.json` | `ae413de4126334e819417ff0f812b680191a255fa2ae23e5f93b0422c7d3d981` |
+| `kotr27-nvn3-provider-1440-5fj0aC/baseline.json` | `2b7d0020319d076df2746f89ce6ebac0207cfcd98e1a7c578298616ba31148ed` |
+| `kotr27-nvn3-provider-375-n3X9PE/baseline.json` | `b819d84da699bd88c11d46d240d40df94e2fc8b4e424e7b1aaf2e52ed446aca9` |
+| `kotr27-nvn4-lifecycle-urnel4/lifecycle.json` | `c4fe4b097838a9fba673f0c6ccd2a67aef1a14d169e5feaef6dd59c95e505b96` |
+| `kotr27-nvn5-retention-IgFK6o/retention.json` | `2bc85f4a9c4fba1f16df2579046f3b3d1f453eb1fac890309a0fb1745d4f20d6` |
+
+The report is reviewable local evidence, not durable public artifact hosting.
+Keep these paths available to the independent reviewer. The parent owns any
+later retention/publication decision and must verify the accepted artifact
+against the release manifest before publishing through [release](release.md).
+Final read verification still showed `kotr27-nvn.7` in progress with the same
+assignee, HEAD and branch. The index remained empty; unrelated tracked-diff
+and passive JSONL fingerprints matched the supplied baseline exactly.
+
 ## Resumed marker correction — kotr27-nvn.9, 2026-12-01
 
 Implemented, **awaiting independent review; uncommitted**. The historical
