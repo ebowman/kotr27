@@ -1,5 +1,83 @@
 # Route flyover
 
+## Hidden playing-ride handoff — kotr27-5uv, 2026-12-01
+
+The app's visibility listener pauses and flushes the authoritative model while
+`document.hidden` is already true. The old adapter returned before retaining
+that snapshot; showing the page replayed its last painted distance. The owner's
+**exact** distance equality then correctly rejected the stale surface handoff,
+disposing healthy terrain with:
+`Terrain unavailable · A current visible route fallback could not be established. · 2D route preview`.
+No network/render fault was needed. This establishes a causal lifecycle defect,
+not the precise cause of the user's unobserved latest-Safari session. Reported
+duplicate extension scripts, unlocated SyntaxError and ResizeObserver warnings
+are not attributed as causes.
+
+The adapter now defers the latest valid bound snapshot and any pending explicit
+force until it can paint. It retains the last painted state separately for
+relocation/mode resets, keeps the latest refinement options, and flushes sparse
+presentation at the deferred target without hidden-time interpolation. Internal
+refreshes cannot replace deferred owner state with stale paint. Clear/rebind and
+disposal discard it. Hidden updates do no camera/source/repaint work; manual
+inspection is not implicitly returned to Follow. No app/clock change, renderer
+restart, tolerance, budget extension, proof relaxation or telemetry row. An
+already failed session still requires explicit Options → Use 2D only checked,
+then unchecked.
+
+Fresh isolated Chrome negative control served the **9e713ff adapter body** under
+the candidate import graph. Default Grappa, seek 28%, 60× Play then controlled
+hide paused at **17757.010405870962 m**, versus last paint
+**17757.00751821054 m**. The old adapter failed with the exact message above and
+one removal. The fixed run retained the same canvas, zero removals, exact
+distance/identity and **4910.839084194888 s** paused clock; fresh current native
+imagery/elevation/depth/road proof measured **0.40979555088304404 CSS px** ink
+distance. Play advanced to **17816.1785679232 m / 4951.819084195782 s**.
+Paused manual hide/show retained camera/clock; explicit Return restored Follow.
+
+The new playing case uses **controlled `document.hidden` plus
+`visibilitychange`**, not native tab hiding or Safari certification. It asserts
+no hidden adapter poses/proofs/camera/repaint/source-add work and no clock
+advance. Unit tests additionally check no source updates, repeated hidden
+snapshots, wrong identity/missing position, sparse owners, hidden readiness,
+manual/force/options, route rebinding and abort. Existing slow-worker recovery
+cases separately exercised **actual isolated Chrome tab activation/hiding** at
+1440 and 375 widths; these begin paused and include test-only worker holds.
+Already-issued SDK work is not claimed to be globally cancelled while hidden.
+
+```sh
+node tools/build-release.mjs /tmp/kotr27-5uv-candidate-20261201
+# PASS 50/50.
+node --test tests/route-flyover.mjs
+# Expected FAIL 1/1, exact stale-handoff terminal message.
+KOTR_INTEGRATION_BUILD=/tmp/kotr27-5uv-candidate-20261201 RIDE_CAMERA_BASELINE=9e713ff3fef22b0c193bd709cc978f04a94a092c RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-5uv-negative-20261201 node --test --test-name-pattern='built playing controlled visibility' tests/rider-home.mjs
+# PASS 1/1 focused causal regression.
+KOTR_INTEGRATION_BUILD=/tmp/kotr27-5uv-candidate-20261201 RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-5uv-handoff-20261201 node --test --test-name-pattern='built playing controlled visibility' tests/rider-home.mjs
+# PASS 11/11: handoff, three inspection cases, five finite recovery cases,
+# moving camera inputs and ten actual window resize/Escape transitions.
+KOTR_INTEGRATION_BUILD=/tmp/kotr27-5uv-candidate-20261201 RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-5uv-focused-20261201 node --test --test-name-pattern='built playing controlled visibility|built non-follow zoom|built ink recovery|built short-screen Chrome window resize|built moving camera:' tests/rider-home.mjs
+node --check js/route-terrain-view.mjs
+node --check tests/route-flyover.mjs
+node --check tests/rider-home.mjs
+git diff --check
+```
+
+Evidence: `5uv-handoff.json` and `5uv-returned.png` in each browser directory
+above; combined directory also contains `inspection-*`, `ink-*` and
+`hjz-resize.json`/screenshots. Retained deterministic candidate for parent MCP:
+`/tmp/kotr27-5uv-candidate-20261201`, 77 files, tree SHA-256
+`9bf552e39a076da89bd09401eb1eb09b8ef10e22c06d4835f6acc9d1a957bf7b`
+(sorted relative paths, each `path + NUL + bytes + NUL`).
+Rebuilt with `node tools/build-release.mjs /tmp/kotr27-5uv-repeat-20261201`;
+Node file-list/byte comparisons passed for all 77 files, then that comparison
+directory was removed (the candidate remains).
+
+Owned test browsers/servers stopped; no shared MCP pages touched. Native Safari
+and native fullscreen remain unverified; no denied automation retried or
+settings changed. No discovered beads or acceptance blockers from these checks;
+independent review and parent replay remain pending. No claim/commit/close/push.
+This bead's nonprogress allowance remains **0/2 used**; qri 2/2 and hjz 1/2
+are unchanged.
+
 ## Short screens and resize/focus — kotr27-hjz, 2026-12-01
 
 The confirmed defect was layout, not a demonstrated provider outage. At

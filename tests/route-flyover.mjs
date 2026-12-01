@@ -407,7 +407,7 @@ test('follow yaw uses broad actual Grappa context and bounded shortest-angle tur
 // Execute the actual adapter with a deterministic SDK/clock, retaining the real
 // camera and frame-proof functions. This is lifecycle evidence, not map imagery.
 async function terrainFixture({initialView='aerial',loadDelay=0,load=true,
-  ceiling=()=>null,reducedMotion=false,presets=true,withFallback=false}={}) {
+  ceiling=()=>null,reducedMotion=false,presets=true,withFallback=false,acceptSurface=()=>true}={}) {
   const source=(await readFile(new URL('../js/route-terrain-view.mjs',import.meta.url),'utf8'))
     .replace(/^import .*;\n/,'')
     .replace(/await import\('[^']+'\);/g,'')
@@ -491,7 +491,7 @@ async function terrainFixture({initialView='aerial',loadDelay=0,load=true,
   const camera=createRideCamera();
   camera.setView(initialView);
   const handle=await mount({container,analysis,snapshot,camera,presets,signal:controller.signal,
-    onSurface:withFallback?s=>{surfaces.push(s);return true;}:undefined,
+    onSurface:withFallback?s=>{surfaces.push(s);return acceptSurface(s);}:undefined,
     onPresent:s=>presented.push(s),
     onStatus:(state,message)=>statuses.push({state,message}),onManual(){manualCalls++;}});
   now=loadDelay;if(load)map.emit('style.load');
@@ -506,6 +506,103 @@ async function terrainFixture({initialView='aerial',loadDelay=0,load=true,
     advance(ms){now+=ms;for(const [id,t] of [...timers])if(t.at<=now){timers.delete(id);t.fn();}
       for(const [id,fn] of [...frames]){frames.delete(id);fn(now);}}};
 }
+
+test('hidden owner flush retains latest exact snapshot without work; sparse presentation resumes at that target',async()=>{
+  let owner;
+  const f=await terrainFixture({withFallback:true,acceptSurface:({snapshot:s})=>!owner || s===owner});
+  const target=distanceM=>({...f.snapshot,distanceM,position:positionAt(f.analysis,distanceM)});
+  f.map.emit('render');
+  f.advance(100);f.handle.update(target(10)); // A sparse target is not yet fully presented.
+  const poses=f.poses.length,presented=f.presented.length,surfaces=f.surfaces.length;
+  let work=0;
+  f.map.triggerRepaint=()=>work++;
+  for(const source of f.map.sources.values())source.setData=()=>work++;
+  f.document.hidden=true;
+  // Owner listener runs first and publishes its authoritative paused clock.
+  owner={...target(12.3456789),phase:'paused',clock:{elapsedSeconds:3.25}};
+  f.handle.update(owner);
+  f.document.events.visibilitychange();
+  owner={...target(13.000001),phase:'paused',clock:{elapsedSeconds:3.5}};
+  f.handle.update(owner);
+  for(const key of ['geometrySha256','revisionId','routeId'])
+    f.handle.update({...target(90),identity:{...f.snapshot.identity,[key]:'wrong'}},true,{pitch:60});
+  f.handle.update({...target(90),position:null},true,{pitch:60});
+  // Queued SDK events must not overwrite the deferred owner with last paint.
+  f.map.emit('zoomend');f.document.events.mouseup();
+  f.advance(100);
+  assert.equal(f.poses.length,poses);assert.equal(f.presented.length,presented);
+  assert.equal(f.surfaces.length,surfaces);assert.equal(work,0);assert.equal(f.frames.size,0);
+  f.document.hidden=false;f.document.events.visibilitychange();f.map.emit('render');
+  assert.equal(f.map.removed,0);
+  assert.equal(f.presented.at(-1),owner);
+  assert.equal(f.surfaces.at(-1).snapshot,owner);
+  assert.equal(JSON.parse(f.container.dataset.frame).distanceM,owner.distanceM);
+  assert.equal(JSON.parse(f.container.dataset.frame).current,true);
+  f.handle.dispose();
+  // Even a still-playing sparse owner must flush rather than interpolate from
+  // pre-hide state on a short hide (inside the ordinary interpolation window).
+  const sparse=await terrainFixture();
+  sparse.advance(100);sparse.document.hidden=true;
+  sparse.document.events.visibilitychange();
+  const latest={...sparse.snapshot,distanceM:20,position:positionAt(sparse.analysis,20)};
+  sparse.handle.update(latest);sparse.advance(100);
+  sparse.document.hidden=false;sparse.document.events.visibilitychange();
+  assert.equal(sparse.presented.at(-1),latest);assert.equal(sparse.frames.size,0);
+  sparse.handle.dispose();
+});
+
+test('hidden manual updates preserve inspection; deferred force, mode reset and latest options survive show',async()=>{
+  const f=await terrainFixture({presets:false});
+  const paused={...f.snapshot,phase:'paused'};
+  f.handle.update(paused);f.map.emit('dragstart',{originalEvent:{}});
+  const poses=f.poses.length;
+  f.document.hidden=true;f.document.events.visibilitychange();
+  f.handle.update({...paused,distanceM:10,position:positionAt(f.analysis,10)});
+  f.document.hidden=false;f.document.events.visibilitychange();
+  assert.equal(f.poses.length,poses);assert.equal(JSON.parse(f.container.dataset.pose).manual,true);
+  f.document.hidden=true;f.document.events.visibilitychange();
+  f.handle.update(paused,true,{pitch:35});
+  f.handle.update(paused,false,{pitch:40});
+  f.document.hidden=false;f.document.events.visibilitychange();
+  assert.equal(JSON.parse(f.container.dataset.pose).manual,false);
+  assert.equal(f.poses.at(-1).pitch,40,'Latest options and earlier explicit Return are retained');
+  f.document.hidden=true;f.document.events.visibilitychange();
+  f.handle.update({...paused,cameraMode:'overview'});
+  f.document.hidden=false;f.document.events.visibilitychange();
+  assert.equal(f.map.fits,1,'Compare deferred mode with last paint, not itself');
+  f.handle.dispose();
+});
+
+test('hidden initial readiness, clear/rebind and abort cannot replay another binding or resurrect a handle',async()=>{
+  const f=await terrainFixture({load:false});
+  f.document.hidden=true;
+  const latest={...f.snapshot,phase:'paused',distanceM:25,position:positionAt(f.analysis,25)};
+  f.handle.update(latest);
+  f.map.emit('style.load');
+  assert.equal(f.poses.length,0);assert.equal(f.presented.length,0);
+  f.document.hidden=false;f.document.events.visibilitychange();
+  assert.equal(f.presented.at(-1),latest,'Style readiness cannot overwrite pre-load owner updates');
+  f.document.hidden=true;f.document.events.visibilitychange();
+  f.handle.update({...latest,distanceM:50,position:positionAt(f.analysis,50)},true);
+  f.handle.clearRoute();
+  f.handle.update(latest,true);
+  const identity={...f.analysis.identity,geometrySha256:'B'};
+  const next={...f.snapshot,identity,phase:'paused'};
+  const presented=[];
+  assert.equal(f.handle.bindRoute({analysis:{...f.analysis,identity},snapshot:next,
+    onPresent:s=>presented.push(s),onManual:()=>{}}),true);
+  f.handle.update(latest,true);
+  f.document.hidden=false;f.document.events.visibilitychange();
+  assert.deepEqual(presented,[next]);
+  assert.equal(JSON.parse(f.container.dataset.pose).distanceM,0);
+  f.document.hidden=true;f.document.events.visibilitychange();
+  f.handle.update({...next,distanceM:30,position:positionAt(f.analysis,30)},true);
+  const show=f.document.events.visibilitychange,poses=f.poses.length;
+  f.controller.abort();
+  f.document.hidden=false;show();f.handle.update(next,true);f.advance(20000);
+  assert.equal(f.poses.length,poses);assert.equal(f.map.removed,1);
+  assert.equal(f.handle.bindRoute({analysis:f.analysis,snapshot:f.snapshot}),false);
+});
 
 test('paused duplicate resize invalidates before SDK resize and requests fresh proof without a camera tick',async()=>{
   const f=await terrainFixture();

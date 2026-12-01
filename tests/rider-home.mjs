@@ -2407,6 +2407,115 @@ test(`built non-follow zoom ${framing} ${width}: native inspection survives offs
   }
 });
 
+test('built playing controlled visibility retains exact hidden pause handoff and Play resumes',async t=>{
+  const f=await fixture(t,{cameraBaseline:process.env.RIDE_CAMERA_BASELINE}),b=await f.chrome();
+  const evidence={visibility:'controlled document.hidden + visibilitychange, not native tab hiding or Safari'};
+  const state=()=>b.js(`(()=>{
+    const el=document.getElementById('terrain'),{strokePixels,...proof}=JSON.parse(el.dataset.frame||'{}');
+    return {at:performance.now(),hidden:document.hidden,progress:handoffProgress(),
+      seconds:Number(document.getElementById('cockpit').dataset.seconds),
+      outline:Number(document.getElementById('outline-rider').dataset.distance),
+      pose:JSON.parse(el.dataset.pose||'{}'),proof,renderSequence:el.dataset.renderSequence,
+      playing:document.getElementById('play').getAttribute('aria-label')==='Pause route preview',
+      status:document.getElementById('terrain-status').textContent,surface:el.dataset.surface,
+      sameCanvas:el.querySelector('canvas')===handoffCanvas,canvases:el.querySelectorAll('canvas').length,
+      creations:handoffCreations,removals:handoffRemovals,hiddenWork:handoffHiddenWork,
+      center:observedTerrain.getCenter().toArray(),zoom:observedTerrain.getZoom()};
+  })()`);
+  const hide=()=>b.js(`Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});
+    document.dispatchEvent(new Event('visibilitychange'));`);
+  const show=()=>b.js(`delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));`);
+  t.after(async()=>{
+    const dir=process.env.RIDE_EXPLORER_EVIDENCE_DIR;
+    if(dir){await mkdir(dir,{recursive:true});await writeFile(join(dir,'5uv-handoff.json'),JSON.stringify(evidence,null,2));}
+  });
+  await b.cmd('Page.enable');
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width:1280,height:683,deviceScaleFactor:1,mobile:false});
+  await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+    window.handoffCreations=0;window.handoffRemovals=0;window.handoffHiddenWork=[];
+    Object.defineProperty(window,'mapboxgl',{configurable:true,set(gl){
+      Object.defineProperty(window,'mapboxgl',{value:gl,configurable:true});
+      gl.Map=new Proxy(gl.Map,{construct(T,args){
+        const m=window.observedTerrain=new T(...args);handoffCreations++;
+        const remove=m.remove;m.remove=function(...a){handoffRemovals++;return remove.apply(this,a);};
+        for(const name of ['jumpTo','fitBounds','triggerRepaint','addSource']) {
+          const original=m[name];m[name]=function(...a){
+            if(document.hidden&&new Error().stack.includes('route-terrain-view'))
+              handoffHiddenWork.push(name);
+            return original.apply(this,a);
+          };
+        }
+        return m;
+      }});
+    }});`});
+  await b.cmd('Page.navigate',{url:f.base});await ready(b);await click(b,'fly');await currentTerrain(b);
+  const app=[...f.files.keys()].find(p=>/^js\/rider-home\./.test(p));
+  await b.cmd('Runtime.evaluate',{awaitPromise:true,expression:`
+    import(${JSON.stringify(f.base+app)}).then(m=>window.handoffProgress=m.currentRouteProgress)`});
+  await b.js(`window.handoffCanvas=observedTerrain.getCanvas();`);
+  await select(b,'playback-rate','60');await seek(b,280);await currentTerrain(b);
+  await directPointer(b,'play');await sleep(700);
+  // Dispatch hide synchronously through the real app/scheduler pause; no clock,
+  // snapshot, GPU, source or surface-proof substitution.
+  evidence.before=await state();
+  assert.equal(evidence.before.playing,true);
+  await hide();evidence.hidden=await state();
+  assert.equal(evidence.hidden.playing,false);
+  assert.notEqual(evidence.hidden.progress.distanceM,evidence.hidden.pose.distanceM,
+    'Exercise an actual hidden model flush beyond the last adapter paint');
+  assert.equal(evidence.hidden.outline,evidence.hidden.progress.distanceM);
+  assert.equal(evidence.hidden.seconds,evidence.hidden.progress.clock.elapsedSeconds);
+  await sleep(800);evidence.hiddenLater=await state();
+  assert.deepEqual(evidence.hiddenLater.progress,evidence.hidden.progress);
+  assert.deepEqual(evidence.hiddenLater.pose,evidence.hidden.pose);
+  assert.equal(evidence.hiddenLater.renderSequence,evidence.hidden.renderSequence);
+  assert.deepEqual(evidence.hiddenLater.hiddenWork,[]);
+  assert.equal(evidence.hiddenLater.proof.current,false);
+  await show();
+  try {evidence.returnProof=await currentTerrain(b);}
+  finally {
+    evidence.returned=await state();
+    await screenshot(b,'5uv-returned');
+    t.diagnostic(JSON.stringify({hiddenDistance:evidence.hidden.progress.distanceM,
+      oldPose:evidence.hidden.pose.distanceM,status:evidence.returned.status,removals:evidence.returned.removals}));
+    if(evidence.returned.removals)
+      assert.equal(evidence.returned.status,'Terrain unavailable · A current visible route fallback could not be established. · 2D route preview');
+  }
+  const returned=evidence.returned,proof=evidence.returnProof;
+  assert.equal(returned.removals,0,returned.status);assert.equal(returned.creations,1);
+  assert.equal(returned.sameCanvas,true);assert.equal(returned.canvases,1);assert.equal(returned.surface,'terrain');
+  assert.deepEqual(returned.progress,evidence.hidden.progress);
+  assert.equal(returned.seconds,evidence.hidden.seconds);
+  assert.equal(proof.distanceM,returned.progress.distanceM);
+  assert.equal(proof.geometrySha256,returned.progress.identity.geometrySha256);
+  assert.ok(proof.current&&proof.at>evidence.hiddenLater.at);
+  assert.ok(proof.renderSequence>evidence.hidden.proof.renderSequence);
+  for(const key of ['framed','aligned','clear','road','elevation','imagery'])assert.equal(proof[key],true,key);
+  assert.ok(proof.strokeDistance<=1.5);
+  await directPointer(b,'play');await sleep(700);await directPointer(b,'play');await currentTerrain(b);
+  evidence.resumed=await state();
+  assert.ok(evidence.resumed.progress.distanceM>returned.progress.distanceM);
+  assert.ok(evidence.resumed.seconds>returned.seconds);
+  assert.equal(evidence.resumed.sameCanvas,true);assert.equal(evidence.resumed.removals,0);
+  // Paused manual inspection must not become an implicit Return on show.
+  const p=await b.js(`(()=>{const r=handoffCanvas.getBoundingClientRect();return {x:r.x+r.width*.6,y:r.y+r.height*.4};})()`);
+  await b.cmd('Input.dispatchMouseEvent',{type:'mousePressed',x:p.x,y:p.y,button:'left',clickCount:1});
+  for(let n=1;n<=8;n++)await b.cmd('Input.dispatchMouseEvent',{type:'mouseMoved',x:p.x-n*8,y:p.y,button:'left',buttons:1});
+  await b.cmd('Input.dispatchMouseEvent',{type:'mouseReleased',x:p.x-64,y:p.y,button:'left',clickCount:1});
+  await sleep(500);await currentTerrain(b);evidence.manual=await state();
+  assert.equal(evidence.manual.proof.mode,'manual');
+  await hide();await sleep(300);await show();await currentTerrain(b);evidence.manualReturn=await state();
+  assert.equal(evidence.manualReturn.proof.mode,'manual');
+  assert.deepEqual(evidence.manualReturn.center,evidence.manual.center);
+  assert.equal(evidence.manualReturn.zoom,evidence.manual.zoom);
+  assert.deepEqual(evidence.manualReturn.progress,evidence.manual.progress);
+  assert.deepEqual(evidence.manualReturn.hiddenWork,[]);
+  await directPointer(b,'return-rider');await currentTerrain(b);
+  evidence.follow=await state();
+  assert.equal(evidence.follow.proof.mode,'follow');assert.equal(evidence.follow.removals,0);
+  assert.equal(evidence.follow.sameCanvas,true);assert.deepEqual(b.exceptions,[]);
+});
+
 for(const [width,height,dpr] of [[1440,900,2],[375,812,2]])
 for(const mode of ['worker','hidden',...(width===375?['permanent']:[])])
 test(`built ink recovery ${mode} ${width}: ${mode==='permanent'?'finite disposal with current 2D':'current native ink returns'}`,async t=>{

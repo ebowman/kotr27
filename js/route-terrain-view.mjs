@@ -23,6 +23,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   // arbitrary pixel ceiling: actual context/allocation failures stay explicit.
   let resizeObserver,lastRatio=devicePixelRatio;
   let map, rider, ghost, ready=false, stopped=false, manual=false, current=snapshot;
+  let deferred;
   let refinements={}, lastPaint=-Infinity, lastProof=-Infinity, timer, updating=false;
   let bearing, frame, proofTimer, sequence=0, renderSequence=0, proofSequence=0, proof, status, outageAt;
   let deadlineVersion=0;
@@ -72,7 +73,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     const distance=value=>{
       camera.setZoom(value);onCamera?.(camera.zoom);
       container.dataset.input=JSON.stringify({view:camera.view,desiredZoom:camera.zoom,at:performance.now()});
-      update(current);
+      refresh();
     };
     listen('wheel',e=>{
       if (!owned(e)) return;
@@ -111,7 +112,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       consume(e);
       if (name==='touchcancel' || e.touches.length<2) {
         cancelPinch();touching=false;
-        update(current);
+        refresh();
       }
     });
   }
@@ -185,6 +186,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   function dispose() {
     if (stopped) return;
     stopped=true; clearDeadline(); clearTimeout(proofTimer); clearInkTimer();inkRecovery=undefined;cancelAnimationFrame(frame);
+    deferred=undefined;
     resizeObserver?.disconnect();
     window.removeEventListener?.('resize',safeResize);
     cancelPinch();
@@ -249,14 +251,14 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       // Re-arm only the unspent active budget, and request a fresh draw even
       // when the owner remains paused. Never reveal pre-hide proof.
       inkDeadline();
-      update(current);
+      refresh();
       if(!stopped)map.triggerRepaint();
     }
   }
   document.addEventListener('visibilitychange',visibility);
   function releasePointer() {
     pointing=false;
-    if (!stopped && ready) update(current);
+    if (!stopped && ready) refresh();
   }
   document.addEventListener('mouseup',releasePointer);
   function resize() {
@@ -375,7 +377,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       // Finish the SDK's animation before applying follow again. jumpTo during
       // that animation calls stop(), cancelling wheel/keyboard/pinch zoom.
       nativeZoom=false;
-      if (!stopped && !updating) update(current);
+      if (!stopped && !updating) refresh();
     });
     map.on('move',()=>{if (!stopped) invalidate();});
     map.on('moveend',()=>{
@@ -416,7 +418,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
             // freeze a lagging heading with the road outside a phone frustum.
             if ((transition || !['overview','section'].includes(current.cameraMode) && (visibilityState?.moving || visibilityState?.pending ||
                 visibilityState?.restricted && now-lastVisibility>=200)) && !manual && !frame)
-              frame=requestAnimationFrame(()=>{if(generation!==bindingGeneration)return;frame=undefined;update(current);});
+              frame=requestAnimationFrame(()=>{if(generation!==bindingGeneration)return;frame=undefined;refresh();});
             container.dataset.renderSequence=String(++renderSequence);
             invalidate();
             // Read the draw before any subsequent camera update. Feedback is
@@ -435,7 +437,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
               visibilityState=visibilityPitch.state(visibilityState?.desired??map.getPitch());
               container.dataset.visibility=JSON.stringify({...visibilityState,safety:visibilitySafety});
               if((visibilityState.moving||visibilityState.pending) && !frame)
-                frame=requestAnimationFrame(()=>{if(generation!==bindingGeneration)return;frame=undefined;update(current);});
+                frame=requestAnimationFrame(()=>{if(generation!==bindingGeneration)return;frame=undefined;refresh();});
             }
             if (now-lastProof<limits.frameMs) {
               proofTimer ??= setTimeout(()=>{
@@ -500,7 +502,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       endpoints.push(new gl.Marker({element:mark,offset}).setLngLat([point.lon,point.lat]).addTo(map));
     }
     clearDeadline();
-    update(current,true);
+    refresh(true);
     if(stopped)return;
     if(!onSurface)container.style.visibility='visible';
     announce('available',onSurface && container.dataset.surface==='outline' ?
@@ -509,6 +511,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   function clearRoute() {
     if(stopped)return;
     bound=false;bindingGeneration++;
+    deferred=undefined;
     drawnInk=undefined;
     clearInkTimer();inkRecovery=undefined;inkVerified=false;
     visibilityPitch.reset();visibilityState=visibilitySafety=undefined;lastVisibility=-Infinity;routeSpeed=0;
@@ -555,10 +558,23 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     catch {fail('Terrain route binding unavailable.');}
     return !stopped;
   }
+  function refresh(force=false) {
+    update(deferred?.snapshot??current,force);
+  }
   function update(s,force=false,options=refinements) {
-    if(!bound || ['geometrySha256','revisionId','routeId'].some(key=>s.identity?.[key]!==analysis.identity[key]))return;
+    if(stopped || !bound || !s.position ||
+        ['geometrySha256','revisionId','routeId'].some(key=>s.identity?.[key]!==analysis.identity[key]))return;
     refinements=options;
-    if (stopped || !ready || !s.position || document.hidden) return;
+    force=force || deferred?.force || false;
+    if (!ready || document.hidden) {
+      // The owner pauses/flushes while hidden, before our visibility listener.
+      // Retain its exact latest state, but no camera/source/render work. Keep
+      // current as the last paint so relocation and camera-mode resets survive.
+      deferred={snapshot:s,force};
+      return;
+    }
+    const flush=!!deferred;
+    deferred=undefined;
     cancelAnimationFrame(frame);frame=undefined;
     const now=performance.now();
     const reset=force || current.cameraMode!==s.cameraMode ||
@@ -567,7 +583,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     // Both existing owners publish on RAF and their other projections consume
     // that exact distance. Sparse owners must accept onPresent for their linked
     // profile too; never introduce a private lag behind an unaware consumer.
-    paint(presentation.push(s,now,reset || !onPresent),now,force,reset);
+    paint(presentation.push(s,now,reset || flush || !onPresent),now,force,reset);
     const generation=bindingGeneration;
     function tick(now) {
       if(generation!==bindingGeneration || !bound)return;
@@ -696,7 +712,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     try { map.stop();if (manual || !presets) map.jumpTo({zoom:camera.zoom}); }
     finally { updating=false; }
     onCamera?.(camera.zoom);
-    update(current);
+    refresh();
   }
   return {update,dispose,setZoom,resize,clearRoute,bindRoute,get disposed(){return stopped;}};
 }
