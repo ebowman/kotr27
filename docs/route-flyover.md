@@ -1,5 +1,98 @@
 # Route flyover
 
+## Visible riding telemetry — kotr27-dwy, 2026-12-01
+
+### Review correction — current candidate
+
+Independent review found a task-caused narrow-screen regression at **375×881**:
+immediately above 55rem, wrapped telemetry made the HUD start at y=379.56 and
+cover the native rider at y=430–450 (`journey-time-in` intercepted its center).
+The added regression reproduces that exact failure against the prior candidate.
+The existing compact layout now also applies at **widths ≤600px regardless of
+height**, retaining its stacked map/HUD regions instead of guessing another
+height cutoff. Wider screens keep the existing 55rem rule. This pass changes
+only CSS, focused test cases and this evidence; no renderer/model changes.
+
+```sh
+# Expected FAIL at 375×881 against the superseded candidate.
+KOTR_INTEGRATION_BUILD=/tmp/kotr27-dwy-final-20261201 RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-dwy-phone-negative-20261201 node --test --test-name-pattern='built short-screen phone terrain' tests/rider-home.mjs
+node tools/build-release.mjs /tmp/kotr27-dwy-phone-fix-20261201
+# PASS 3/3: primary actions, native marker/scroll isolation, journey HUD.
+KOTR_INTEGRATION_BUILD=/tmp/kotr27-dwy-phone-fix-20261201 RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-dwy-phone-fix-evidence-20261201 node --test --test-name-pattern='built short-screen phone terrain|built short-screen primary|built journey HUD' tests/rider-home.mjs
+node --check tests/rider-home.mjs
+git diff --check
+node tools/build-release.mjs /tmp/kotr27-dwy-phone-repeat-20261201
+```
+
+Native proof/occlusion assertions are unchanged. Added 375×881, 320×881,
+375×1100 and both sides of the width boundary (600×900, 601×900) all pass,
+alongside the previous desktop/phone/200% cases. Primary actions also pass
+at 375×881. Screenshot: `hjz-phone-terrain-375-881-100.png` in the evidence
+directory above. Node sorted-file/byte comparison again passed **77/77**;
+repeat directory removed. Retained candidate: `/tmp/kotr27-dwy-phone-fix-20261201`,
+tree SHA-256 `f13b280f145c5bfabb9e57686ca4a71368c05fcfdf89666955856c367ddadf33`
+using the same hash convention below.
+
+Known blocker corrected; fresh independent review pending. Owned isolated
+browsers/servers stopped. Native Safari/fullscreen remain unverified.
+No bead mutation, commit or release; nonprogress allowance remains **0/2 used**.
+
+### Initial candidate — superseded by the review correction above
+
+The existing `.telemetry` node now lives in `#journey-scroll` above pinned Play;
+its original IDs and model/replay renderers are unchanged. Speed, Watts,
+Gradient and Cadence are secondary to the six journey values. Adjustment
+buttons and `#cockpit` dataset ownership remain in Options. “Processed slope”
+replaces the static “slope estimate” label so private replay has no misleading
+model label; recorded/missing sensor values still use the existing exact-sample
+rules. Root/prototype markup stays paired. No model, renderer or privacy changes.
+
+The existing split/stacked layout now applies through **55rem**. Measurement
+caught a failed 52rem attempt: at 1280×833 the ~386px HUD began at y=414.31,
+covering the native marker centered at y=416. The final layout passes at
+1280×705/760/800/833/**881**/900, including immediately above the new breakpoint.
+At 1280×600 and 1024×600 all four readings are visible without Options/scrolling;
+844×390, 375×812, 320×568 and 200% phone text retain directly hit-testable
+Play/Options/Back, control-owned scrolling and exposed native markers.
+Play reserves Pause's width to avoid an observed 44px bar jump at 320px.
+Two old background-gap assertions now measure the actual bounded map region.
+
+```sh
+# Before production edits: expected FAIL 1/1; all four IDs were outside HUD,
+# invisible with Options closed. No baseline mutation or weaker assertion.
+node --test --test-name-pattern='built visible telemetry:' tests/rider-home.mjs
+
+node tools/build-release.mjs /tmp/kotr27-dwy-final-20261201
+# PASS 5/5: shared snapshot values, seek/play/effort/gears/route/input changes,
+# exact/missing recording signals, responsive controls/native map, journey/cockpit.
+KOTR_INTEGRATION_BUILD=/tmp/kotr27-dwy-final-20261201 RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-dwy-final-evidence-20261201 node --test --test-name-pattern='built visible telemetry:|built short-screen primary|built short-screen phone|built journey HUD|built cockpit:' tests/rider-home.mjs
+# PASS 3/3: recorded samples/gaps, FIT/missing sensors, controls and privacy.
+KOTR_INTEGRATION_BUILD=/tmp/kotr27-dwy-final-20261201 RIDE_RELIVE_EVIDENCE_DIR=/tmp/kotr27-dwy-final-relive-20261201 node --test --test-name-pattern='built Relive (1440:|375:|library:)' tests/ride-relive-browser.mjs
+node --test tests/release.mjs # PASS 5/5
+node --check prototypes/rider-first/app.mjs
+node --check tests/rider-home.mjs
+node --check tests/ride-relive-browser.mjs
+git diff --check
+node tools/build-release.mjs /tmp/kotr27-dwy-repeat-20261201
+```
+
+Independent rebuild: Node assertions compared sorted file lists and every byte,
+**77/77 identical**; comparison directory removed, final candidate retained.
+Tree SHA-256 (`path + NUL + bytes + NUL`, sorted relative file paths):
+`0d8ab74f5c99d798f4cb00c3482b7bc5d85f879c182399cd06d7f5e1f41e4fb8`.
+Evidence directories above contain `dwy-visible-telemetry.png`, `hjz-controls-*`,
+`hjz-phone-terrain-*`, `nvn11-*` and `relive-*` screenshots.
+
+Intermediate checks exposed the corrected overlap/bar jump and outdated
+gap expectations. One test-only loading predicate was reordered to avoid
+reading a snapshot before analysis existed. One isolated Chrome
+`Runtime.evaluate` timeout passed on its single retry; the final complete
+focused run also passed. No unresolved validation failures or discovered beads.
+Owned browsers/servers stopped; unrelated edits/index preserved. Native Safari
+and native fullscreen remain unverified, with no permission/settings retries.
+Independent fresh review and parent Chrome MCP check remain pending.
+No claim, commit, close or push; nonprogress recovery allowance **0/2 used**.
+
 ## Hidden playing-ride handoff — kotr27-5uv, 2026-12-01
 
 The app's visibility listener pauses and flushes the authoritative model while

@@ -25,7 +25,8 @@ const names = {
 const params = new URLSearchParams(location.search);
 document.body.classList.toggle('long-name',params.get('layout') === 'long-name');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-// One copy of each mechanic, disclosed in Options rather than on the landscape.
+// Keep the shared readouts above Play; only adjustment controls live in Options.
+$('journey-scroll').append(document.querySelector('.telemetry'));
 $('experiment-panel').append($('ride-mode').closest('label'),$('cockpit'));
 const trialClock = document.createElement('p');
 trialClock.append($('ride-elapsed'),document.createTextNode(' · '),$('ride-remaining'));

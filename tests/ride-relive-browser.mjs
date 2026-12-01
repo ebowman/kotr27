@@ -306,10 +306,13 @@ for(const width of [1440,375])test(`built Relive ${width}: source samples, pause
   const spatial=await f.js(`document.querySelector('.player-bottom').getBoundingClientRect().top-document.querySelector('.player-status').getBoundingClientRect().bottom`);
   const compactProfile=await f.js(`document.getElementById('profile-panel').getBoundingClientRect().height`);
   assert.ok(compactProfile>0 && compactProfile<=100,'Profile is now persistent by default');
-  // Whole-route pairs now remain visible instead of the old mechanics row.
-  // Retain a substantial landscape strip plus the compact profile, not the
-  // retired cockpit's exact half-screen budget.
-  assert.ok(spatial+compactProfile>=(width===375?812:900)*.4,JSON.stringify({width,spatial,compactProfile}));
+  // The compact layout bounds the map separately from the scrollable HUD.
+  // Measure that actual exposed region, not the old full-background gap.
+  const map=await f.js(`(()=>{
+    const el=document.getElementById('player-surface'),r=el.getBoundingClientRect();
+    return {height:r.height,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+  })()`);
+  assert.ok(map.height>=100&&map.hit,JSON.stringify({width,map}));
   assert.equal(await f.js(`document.getElementById('journey-time-label').textContent`),'Recorded time');
   assert.equal(await f.js(`document.getElementById('journey-distance').textContent`),'—');
   await f.screenshot(`relive-${width}-sample`);

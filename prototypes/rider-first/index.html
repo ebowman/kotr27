@@ -133,11 +133,11 @@
       </section>
       <section id="cockpit" class="glass" aria-label="Modeled riding cockpit">
         <div id="comparison-hud" aria-label="Live minus pinned baseline" hidden><span id="comparison-gap"></span><span id="comparison-arrival"></span></div>
-        <div class="telemetry">
-          <div><strong id="ride-speed">—</strong><small id="speed-provenance">km/h · example model</small></div>
-          <div><strong id="ride-power">—</strong><small id="ride-effort">Steady · estimate</small></div>
-          <div><strong id="ride-grade">—</strong><small>slope estimate</small></div>
-          <div class="drivetrain-reading"><strong id="ride-cadence">— rpm</strong><small>Gear <b id="ride-gear">34×28</b></small></div>
+        <div class="telemetry" role="group" aria-label="Riding telemetry" aria-live="off">
+          <div><span class="telemetry-label">Speed</span><strong id="ride-speed">—</strong><small id="speed-provenance">km/h · example model</small></div>
+          <div><span class="telemetry-label">Watts</span><strong id="ride-power">—</strong><small id="ride-effort">Steady · estimate</small></div>
+          <div><span class="telemetry-label">Gradient</span><strong id="ride-grade">—</strong><small>processed slope</small></div>
+          <div class="drivetrain-reading"><span class="telemetry-label">Cadence</span><strong id="ride-cadence">— rpm</strong><small>Gear <b id="ride-gear">34×28</b></small></div>
         </div>
         <div id="road-card" aria-label="Estimated road ahead">
           <div class="road-line"><span id="road-current"></span></div>
