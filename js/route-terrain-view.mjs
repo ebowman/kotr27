@@ -272,7 +272,13 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       finally {container.style.width=width;}
     }
     lastRatio=ratio;
-    map.resize();invalidate();
+    invalidate();
+    map.resize();
+    // A window resize and the ensuing ResizeObserver can report the same
+    // dimensions. The SDK's second resize is then a no-op; invalidating after
+    // it stranded paused proof at current:false with no subsequent draw.
+    // Verify a fresh frame, without moving the camera or advancing the clock.
+    if(ready && bound && !document.hidden)map.triggerRepaint();
   }
   function safeResize() {
     try {resize();} catch {fail('Terrain resize allocation failed.');}

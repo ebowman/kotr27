@@ -379,13 +379,22 @@ dialog p{margin:18px 0 24px}
 }
 /* Font-relative container queries reflow synchronously at enlarged text.
    No observer-driven focus jump, and disclosure never resizes the terrain. */
-#player{container:ride-viewport / size}
-@container ride-viewport (max-height:40rem){
-  #player-surface{position:relative;inset:auto;height:100dvh;flex-shrink:0;order:3;margin:0 0 16px;overflow:hidden}
-  .player-header{order:0}
-  .camera-distance{order:1}
-  .player-status{order:2}
-  .player-bottom{order:4}
+#player{container:ride-viewport / size;overflow:clip}
+#player-navigation{display:contents}
+#journey-scroll{min-height:0}
+@container ride-viewport (max-height:44rem){
+  /* The map is a bounded sibling, never a viewport-tall obstacle before Play.
+     Independent control scrollers cannot deliver wheel/touch gestures to it. */
+  #player-navigation{display:block;position:absolute;inset:8px auto auto 8px;width:calc(56% - 24px);max-height:45%;overflow-y:auto;overscroll-behavior:contain;z-index:1;scroll-padding-block:5rem 8px}
+  .player-header{position:sticky;top:0;margin:0;z-index:2;background:var(--green)}
+  .camera-distance{margin:8px 0 0;max-width:100%}
+  .player-status{margin:6px 0 0;max-width:100%}
+  #player-surface{position:absolute;inset:min(48%,var(--terrain-controls-top,48%)) 44% 0 0;overflow:hidden}
+  .player-bottom,.online .player-bottom,.player-bottom:has(#comparison-hud:not([hidden])),.online .player-bottom:has(#comparison-hud:not([hidden])){position:absolute;inset:8px 8px 8px auto;width:calc(44% - 16px);height:calc(100% - 16px);margin:0;display:flex;flex-direction:column;min-height:0}
+  #journey-hud{display:flex;flex-direction:column;min-height:0;max-height:100%;flex:1}
+  #journey-scroll{overflow-y:auto;overscroll-behavior:contain;scroll-padding:8px;flex:1 1 auto}
+  #journey-hud .playbar{flex-shrink:0}
+  .player-credit{flex-shrink:0}
   #player-map{padding:8px}
   #player .mapboxgl-ctrl-top-right{top:8px!important}
   .journey-context{height:auto;min-height:4rem}
@@ -393,8 +402,15 @@ dialog p{margin:18px 0 24px}
   .journey-metrics>div>strong,.journey-metrics>div>small{grid-column:1;grid-row:auto}
 }
 #profile-details,#tools-panel{scroll-padding-block:5rem 1rem}
-@media(max-width:360px){
-  @container ride-viewport (max-height:40rem){
-    .journey-metrics h2{font-size:.55rem;letter-spacing:-.025em}
+/* Close and Play remain separate hit targets even when the bar wraps. */
+#profile-details,#tools-panel{bottom:calc(100dvh - var(--player-actions-top,calc(100dvh - 90px)) + 8px);max-height:max(44px,calc(var(--player-actions-top,calc(100dvh - 90px)) - 24px))}
+@media(max-width:600px){
+  @container ride-viewport (max-height:44rem){
+    #player-navigation{inset:8px 8px auto;width:auto;max-height:32%}
+    #player-surface{inset:34% 0 48%}
+    .player-bottom,.online .player-bottom,.player-bottom:has(#comparison-hud:not([hidden])),.online .player-bottom:has(#comparison-hud:not([hidden])){inset:54% 8px 8px;width:auto;height:calc(46% - 8px)}
+    .journey-metrics{gap:8px}
+    .camera-tools{grid-template-columns:minmax(0,1fr) 88px}
+    .camera-label{grid-column:1/-1}
   }
 }

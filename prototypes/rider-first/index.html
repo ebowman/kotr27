@@ -61,6 +61,7 @@
       <svg id="player-map" class="route-map" viewBox="0 0 640 580" role="img" aria-label="Actual route outline with moving preview position. Not a 3D terrain view."></svg>
       <div id="terrain" aria-label="Online satellite terrain"></div>
     </div>
+    <div id="player-navigation">
     <header class="player-header">
       <button id="back" class="glass" aria-label="Back to Routes">← <span>Routes</span></button>
       <div class="player-route glass">
@@ -88,8 +89,10 @@
       <span id="terrain-status" role="status">Route outline · 2D preview</span>
       <span id="ride-notice" role="status">Paused</span>
     </div>
+    </div>
     <div class="player-bottom">
       <div id="journey-hud" class="glass">
+      <div id="journey-scroll" tabindex="0" role="region" aria-label="Journey values and elevation">
       <section class="journey-metrics" aria-label="Whole-route progress" aria-live="off">
         <div><h2>Distance</h2><strong id="journey-distance">—</strong><small>km covered</small><p><span id="journey-distance-left">—</span> km left</p></div>
         <div><h2 id="journey-time-label">Ride time · est.</h2><strong id="journey-time">—</strong><small id="journey-time-in">time in</small><p><span id="journey-time-left">—</span> <span id="journey-time-remaining">left</span></p></div>
@@ -153,6 +156,7 @@
           </div>
         </div>
       </section>
+      </div>
       <div class="playbar glass">
         <button id="play" class="primary" aria-label="Play route preview">▶ <span>Play</span></button>
         <label class="playback-rate">Playback<select id="playback-rate" aria-label="Playback rate, not riding speed"><option value="1">1×</option><option value="4">4×</option><option value="16" selected>16×</option><option value="60">60×</option></select></label>

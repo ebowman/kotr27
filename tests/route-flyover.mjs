@@ -507,6 +507,26 @@ async function terrainFixture({initialView='aerial',loadDelay=0,load=true,
       for(const [id,fn] of [...frames]){frames.delete(id);fn(now);}}};
 }
 
+test('paused duplicate resize invalidates before SDK resize and requests fresh proof without a camera tick',async()=>{
+  const f=await terrainFixture();
+  f.map.emit('render');f.advance(250);f.map.emit('render');
+  assert.equal(JSON.parse(f.container.dataset.frame).current,true);
+  const poses=f.poses.length,presented=f.presented.length;
+  let repaints=0,resizes=0;
+  f.map.resize=()=>{
+    resizes++;
+    assert.equal(JSON.parse(f.container.dataset.frame).current,false,'Never expose old-sized proof during resize');
+  };
+  f.map.triggerRepaint=()=>repaints++;
+  f.window.events.resize();
+  f.handle.resize(); // Same dimensions, as the following ResizeObserver reports.
+  assert.equal(resizes,2);assert.equal(repaints,2);
+  assert.equal(f.poses.length,poses);assert.equal(f.presented.length,presented);
+  f.advance(250);f.map.emit('render');
+  assert.equal(JSON.parse(f.container.dataset.frame).current,true);
+  f.handle.dispose();
+});
+
 test('public binding A-B-A retains one map, sources, listeners and lifetime budget; stale work cannot publish',async()=>{
   const f=await terrainFixture(),map=f.map,cover=map.getSource('sat-cover');
   const listeners=map.listens,surface=f.surface.events.size,events=Object.keys(f.document.events);

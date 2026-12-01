@@ -35,9 +35,16 @@ function layoutSheets() {
   $('player').style.setProperty('--terrain-controls-top',
     `${Math.max(document.querySelector('.camera-distance').getBoundingClientRect().bottom,
       document.querySelector('.player-status').getBoundingClientRect().bottom)+$('player').scrollTop+8}px`);
+  // Sheets must end above the actual (possibly wrapped/enlarged) primary bar,
+  // not a guessed 90px from the viewport bottom.
+  $('player').style.setProperty('--player-actions-top',
+    `${document.querySelector('.playbar').getBoundingClientRect().top}px`);
+  // Keep the already-mounted 2D surface fitted too. A later renderer failure
+  // must not expose padding from the previous, full-background viewport.
+  if(inPlayer && analysis && projection)frameFallback();
 }
 const sheetLayout = new ResizeObserver(layoutSheets);
-for (const el of [document.querySelector('.player-header'),document.querySelector('.player-status'),document.querySelector('.camera-distance'),$('journey-hud'),$('player')])
+for (const el of [document.querySelector('.player-header'),document.querySelector('.player-status'),document.querySelector('.camera-distance'),document.querySelector('.playbar'),$('journey-hud'),$('player-surface'),$('player')])
   sheetLayout.observe(el);
 let pack, selected, analysis, inPlayer = false, playing = false, distance = 0;
 let generation = 0, routeController, terrainController, terrainHandle, terrainDeadline, frame, projection;
@@ -614,12 +621,7 @@ function updatePosition(force = false) {
   $('height').value = `${format(p.rawElevationM)} m`;
   $('progress').textContent = `${(distance/1000).toFixed(1)} km`;
   $('cockpit').dataset.distance = String(distance);
-  const sectionPadding = camera === 'section' ? {
-    top:Math.max(document.querySelector('.player-header').getBoundingClientRect().bottom,
-      document.querySelector('.player-status').getBoundingClientRect().bottom)+16,
-    bottom:innerHeight-document.querySelector('.player-bottom').getBoundingClientRect().top+16,
-    left:24,right:24,
-  } : undefined;
+  const sectionPadding = camera === 'section' ? surfacePadding(16,24) : undefined;
   terrainHandle?.update(snapshot(),force,{sectionPadding});
 }
 function pause() {
@@ -670,11 +672,26 @@ function stopTerrain(resetFailure=true) {
 }
 // Fit only the existing SVG into genuinely unobscured space. This neither
 // moves the HUD nor changes the selected native camera/view/zoom.
+function surfacePadding(gap=12,side=20) {
+  const rect=$('player-surface').getBoundingClientRect();
+  const overlaps=r=>r.right>rect.left&&r.left<rect.right&&r.bottom>rect.top&&r.top<rect.bottom;
+  const navigation=$('player-navigation');
+  const clip=getComputedStyle(navigation).display==='contents'?null:navigation.getBoundingClientRect();
+  const tops=['.player-header','.player-status','.camera-distance']
+    .map(s=>{
+      const r=document.querySelector(s).getBoundingClientRect();
+      // Scrolled-out navigation is not an occluder. Its un-clipped client rect
+      // can extend over the entire small map at enlarged text sizes.
+      return clip?{left:Math.max(r.left,clip.left),right:Math.min(r.right,clip.right),
+        top:Math.max(r.top,clip.top),bottom:Math.min(r.bottom,clip.bottom)}:r;
+    }).filter(r=>r.bottom>r.top&&r.right>r.left&&overlaps(r));
+  const bottom=document.querySelector('.player-bottom').getBoundingClientRect();
+  return {top:Math.max(0,...tops.map(r=>r.bottom-rect.top))+gap,
+    bottom:(overlaps(bottom)?rect.bottom-bottom.top:0)+gap,left:side,right:side};
+}
 function frameFallback() {
   const svg=$('player-map'),rect=$('player-surface').getBoundingClientRect();
-  const top=Math.max(...['.player-header','.player-status','.camera-distance']
-    .map(s=>document.querySelector(s).getBoundingClientRect().bottom))-rect.top+12;
-  const bottom=rect.bottom-document.querySelector('.player-bottom').getBoundingClientRect().top+12;
+  const {top,bottom}=surfacePadding();
   if(rect.height-top-bottom<32)return false;
   svg.style.padding=`${top}px 20px ${bottom}px`;
   svg.setAttribute('viewBox','0 0 640 580');

@@ -1,5 +1,92 @@
 # Route flyover
 
+## Short screens and resize/focus — kotr27-hjz, 2026-12-01
+
+The confirmed defect was layout, not a demonstrated provider outage. At
+1280×600 the old `40rem` rule inserted a **600px-high map before the HUD**:
+player scrollHeight 1198, Play y=1108.86–1156.86. Parent live MCP additionally
+observed Escape collapse Profile and focus its toggle, scrolling the player
+to 510 while the same canvas still had current Follow ink after 14 seconds.
+
+The compact layout now gives the map its own region, a control-owned navigation
+scroller and a bounded HUD scroller beside it (stacked on phones). The primary
+bar stays outside HUD overflow; the outer player cannot scroll on focus.
+All six values remain, without smaller fonts. The cutoff is 44rem: at 683px the
+old background layout also covered the centered marker. Taller ordinary layouts
+remain unchanged. Sheets end above the measured primary bar, including wrapped
+200% text. Section/SVG padding uses actual map-relative, **clipped** occluders.
+
+A separate actual resize failure was reproduced: after a paused window resize
+and duplicate ResizeObserver notification, SDK `resize()` could do nothing,
+then our invalidation left otherwise good proof `current:false` indefinitely.
+Invalidate **before** resizing and explicitly request a fresh draw. No camera
+tick, timeout extension, renderer replacement or relaxed imagery/DEM/depth/ink
+criterion. The deterministic duplicate-resize test verifies this ordering.
+
+Validation (fresh fixture builds, isolated Chrome; no shared tabs touched):
+
+```sh
+# Expected FAIL: restored d12455c CSS/player markup/app/adapter.
+RIDE_LAYOUT_BASELINE=d12455c RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-hjz-old-final \
+  node --test --test-name-pattern='built short-screen primary' tests/rider-home.mjs
+# PASS primary pointer + Space/Tab controls at 1280x600, 1024x600, 844x390,
+# 375x812, 320x568; both phone sizes also at 200% root text.
+RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-hjz-final-controls \
+  node --test --test-name-pattern='built short-screen primary' tests/rider-home.mjs
+# PASS 10: primary controls, phone terrain, ten window transitions, existing
+# short windows, Details keyboard (three subcases), camera-notice stability,
+# HUD API values, mechanics, profile and playback. The HUD test now also
+# requires current terrain after text enlargement.
+RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-hjz-acceptance \
+  node --test --test-name-pattern='built short-screen|built everyday short windows|built Details keyboard entry|built camera layout|built journey HUD' tests/rider-home.mjs
+# PASS 8: all existing Overview/Section zoom + worker/hidden/permanent recovery.
+RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-hjz-recovery \
+  node --test --test-name-pattern='built non-follow zoom|built ink recovery' tests/rider-home.mjs
+node --test tests/route-flyover.mjs  # PASS 47, including duplicate resize
+node --test tests/release.mjs       # PASS 5; 74 offline resources, seven routes unchanged
+node --check prototypes/rider-first/app.mjs
+node --check js/route-terrain-view.mjs
+node --check tests/rider-home.mjs
+git diff --check                   # PASS
+node tools/build-release.mjs /tmp/kotr27-hjz-candidate-20261201
+```
+
+`/tmp/kotr27-hjz-acceptance/hjz-resize.json` and `hjz-native-*.png` retain ten
+**headless Chrome Browser.setWindowBounds** transitions, without device-metrics
+override or synthetic resize events: 1280×600 → 1280×720 → 1024×600 →
+844×390 → 1280×683, paused and playing, 13s dwell each. Actual inner sizes are
+asserted. All retained the same renderer (one creation, zero removals), current
+Follow proof with ≤1.5px stroke distance, exposed marker/attribution, unchanged
+paused route/time, advancing playback, manual pan/Return and ordinary Escape
+without outer scroll. Phone terrain screenshots in that directory separately
+use CDP metrics; HUD/Details/Options wheel input cannot mutate paused camera or
+clock at 375×812 and 320×568, both normal and 200% text.
+
+Intermediate failures were retained, not counted as passes:
+`/tmp/kotr27-hjz-window-v2` captured the stale paused proof before repaint;
+`/tmp/kotr27-hjz-hud-proof` captured a candidate enlarged-phone fallback failure.
+An earlier combined run's Back/Enter CDP assertion lacked a char event; the
+final suite tests trusted Space activation instead (no production key change).
+An instrumented, decision-preserving investigation found a 192px occlusion
+computed from **scrolled-out navigation** above a 146px map. Intersecting with
+the navigation's real scroll clip fixed this; the strengthened HUD and phone
+terrain checks pass. This was one bounded nonprogress recovery investigation
+(hjz 1/2 consumed); qri's historical 2/2 remains unchanged.
+
+**Fullscreen limitation:** parent live MCP attempted native/API fullscreen once
+with a real click: `TypeError: not granted`, no fullscreen element or events.
+No retry or permission/settings bypass. This child’s isolated headed launch
+also produced no page target within the existing 60s bootstrap budget and was
+cleaned up, not retried. Native OS/fullscreen remains **unverified**, not a pass.
+Parent's requested 1280×800 was actually OS-capped to **1280×683**. Neither
+headless window resizing nor CDP metrics are claimed as OS fullscreen.
+
+Retained candidate: `/tmp/kotr27-hjz-candidate-20261201`, 77 files,
+tree SHA-256 `3974be8f8d4fe47d93516b056198d150c9342988c6213231e85f0533643e9519`
+(sorted relative paths, each `path + NUL + bytes + NUL`). Task-owned test servers
+and Chrome processes are stopped. No commit/closure; independent review and
+parent live candidate qualification remain required.
+
 ## Natural inspection-zoom correction — kotr27-qri, 2026-12-01 evening
 
 The earlier timeout repair below was published as `b80895c` and is a **partial

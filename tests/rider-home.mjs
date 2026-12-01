@@ -17,7 +17,7 @@ import { readRoutePack } from '../tools/route-pack.mjs';
 import { createAnalysisStore } from '../js/trip-planner.mjs';
 import { positionAt } from '../js/route-analysis.mjs';
 
-async function fixture(t,{cameraBaseline}={}) {
+async function fixture(t,{cameraBaseline,layoutBaseline,appBaseline}={}) {
   const tmp=await mkdtemp(join(tmpdir(),'kotr-home-'));
   const out=process.env.KOTR_INTEGRATION_BUILD||join(tmp,'public'),cleanup=[];
   let server;
@@ -30,6 +30,24 @@ async function fixture(t,{cameraBaseline}={}) {
   if(!process.env.KOTR_INTEGRATION_BUILD)await build('.',out);
   const names=(await readdir(out,{recursive:true})).filter(p=>extname(p));
   const files=new Map(await Promise.all(names.map(async p=>[p,await readFile(join(out,p))])));
+  if(appBaseline) {
+    const path=names.find(p=>/^js\/rider-home\..*\.mjs$/.test(p));
+    const current=files.get(path).toString();
+    const old=execFileSync('git',['show',`${appBaseline}:prototypes/rider-first/app.mjs`],{encoding:'utf8'})
+      .replace("import('../../js/route-terrain-view.mjs')",current.match(/import\('[^']*route-terrain-view[^']*'\)/)[0]);
+    files.set(path,Buffer.from(current.slice(0,current.indexOf('const $'))+old.slice(old.indexOf('const $'))));
+  }
+  if(layoutBaseline) {
+    const path=names.find(p=>/^assets\/rider-home\..*\.css$/.test(p));
+    files.set(path,execFileSync('git',['show',`${layoutBaseline}:prototypes/rider-first/style.css`]));
+    // Keep the fresh content-addressed import graph, but restore the exact old
+    // player structure along with its CSS (no compatibility wrapper effects).
+    files.set('index.html',Buffer.from(files.get('index.html').toString()
+      .replace('    <div id="player-navigation">\n','')
+      .replace('    </div>\n    <div class="player-bottom">','    <div class="player-bottom">')
+      .replace('      <div id="journey-scroll" tabindex="0" role="region" aria-label="Journey values and elevation">\n','')
+      .replace('      </div>\n      <div class="playbar glass">','      <div class="playbar glass">')));
+  }
   if(cameraBaseline) {
     // Explicit negative control: serve the prior adapter body under this test
     // artifact's import graph. Never modify source, the checkout or a release.
@@ -1263,6 +1281,249 @@ test('built everyday native detail is available in all four presets',async t=>{
   }
 });
 
+// Unlike legacy helpers this deliberately does NOT scroll a primary action
+// into view before hit testing it. That hid the short-screen regression.
+async function directPointer(b,id) {
+  const p=await b.js(`(()=>{
+    const el=document.getElementById(${JSON.stringify(id)}),r=el.getBoundingClientRect();
+    return {x:r.x+r.width/2,y:r.y+r.height/2,width:r.width,height:r.height,
+      top:r.top,bottom:r.bottom,viewport:innerHeight,
+      hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+  })()`);
+  if(!p.hit||p.bottom>p.viewport) {
+    await screenshot(b,`hjz-hit-failed-${id}`);
+    p.layout=await b.js(`['player','journey-hud','journey-scroll'].map(id=>{
+      const e=document.getElementById(id);return e?{id,rect:e.getBoundingClientRect().toJSON(),
+        height:e.clientHeight,scroll:e.scrollHeight}:{id,absent:true};
+    }).concat([{bottom:document.querySelector('.player-bottom').getBoundingClientRect().toJSON(),
+      css:['position','top','bottom','height','margin','flex-shrink'].map(p=>[p,getComputedStyle(document.querySelector('.player-bottom')).getPropertyValue(p)])}])`);
+  }
+  assert.ok(p.hit&&p.top>=0&&p.bottom<=p.viewport&&p.width>=44&&p.height>=44,
+    JSON.stringify({id,...p}));
+  for(const type of ['mousePressed','mouseReleased'])
+    await b.cmd('Input.dispatchMouseEvent',{type,x:p.x,y:p.y,button:'left',clickCount:1});
+}
+async function trustedKey(b,key,code,virtual,modifiers=0) {
+  for(const type of ['keyDown','keyUp'])
+    await b.cmd('Input.dispatchKeyEvent',{type,key,code,windowsVirtualKeyCode:virtual,modifiers});
+}
+
+test('built short-screen primary actions and control-owned overflow',async t=>{
+  const f=await fixture(t,{layoutBaseline:process.env.RIDE_LAYOUT_BASELINE,
+    appBaseline:process.env.RIDE_LAYOUT_BASELINE,cameraBaseline:process.env.RIDE_LAYOUT_BASELINE}),b=await f.chrome();
+  await b.cmd('Page.enable');
+  for(const [width,height,text] of [[1280,600,100],[1024,600,100],[844,390,100],
+    [375,812,100],[320,568,100],[375,812,200],[320,568,200]]) {
+    await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+    await b.cmd('Page.navigate',{url:f.base+'?terrain=off'});await ready(b);
+    await click(b,'fly');
+    await b.js(`document.documentElement.style.fontSize='${text}%'`);
+    await directPointer(b,'play');
+    assert.equal(await b.js(`document.getElementById('play').getAttribute('aria-label')`),'Pause route preview');
+    await trustedKey(b,' ','Space',32);
+    assert.equal(await b.js(`document.getElementById('play').getAttribute('aria-label')`),'Play route preview');
+    await directPointer(b,'tools-toggle');
+    await directPointer(b,'play');await directPointer(b,'play');
+    await directPointer(b,'tools-toggle'); // Play focus dismisses the non-modal sheet.
+    await directPointer(b,'tools-close');
+    for(const id of ['journey-distance','journey-distance-left','journey-time','journey-time-left','journey-ascent','journey-ascent-left','player-profile']) {
+      await b.js(`document.getElementById('${id}').scrollIntoView({block:'nearest'})`);
+      assert.ok(await b.js(`(()=>{
+        const el=document.getElementById('${id}'),r=el.getBoundingClientRect();
+        return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&
+          el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      })()`),`${width}x${height}/${text}: ${id}`);
+    }
+    await b.js(`document.getElementById('profile-details-toggle').scrollIntoView({block:'nearest'})`);
+    await directPointer(b,'profile-details-toggle');await directPointer(b,'profile-details-close');
+    await directPointer(b,'tools-toggle');
+    const scroll=await b.js(`(()=>{
+      const el=document.getElementById('tools-panel'),r=el.getBoundingClientRect();
+      return {x:r.x+r.width/2,y:r.bottom-20,before:el.scrollTop};
+    })()`);
+    await b.cmd('Input.dispatchMouseEvent',{type:'mouseWheel',x:scroll.x,y:scroll.y,deltaX:0,deltaY:500});
+    await until(()=>b.js(`document.getElementById('tools-panel').scrollTop>${scroll.before}`));
+    await directPointer(b,'tools-close');
+    await directPointer(b,'play');await directPointer(b,'play');
+    await directPointer(b,'tools-toggle');
+    // Real Tab traversal scrolls the long sheet to a field; Close stays pinned.
+    for(let n=0;n<30 && !await b.js(`document.activeElement.id==='rider-mass'`);n++)
+      await trustedKey(b,'Tab','Tab',9);
+    assert.equal(await b.js('document.activeElement.id'),'rider-mass');
+    await directPointer(b,'tools-close');
+    assert.equal(await b.js('document.activeElement.id'),'tools-toggle');
+    await trustedKey(b,' ','Space',32);
+    assert.equal(await b.js('document.activeElement.id'),'tools-close');
+    await trustedKey(b,' ','Space',32);
+    assert.equal(await b.js(`document.getElementById('player').scrollTop`),0);
+    await screenshot(b,`hjz-controls-${width}-${height}-${text}`);
+    await directPointer(b,'back');assert.equal(await b.js(`document.getElementById('player').hidden`),true);
+    await click(b,'fly');
+    assert.equal(await b.js('document.activeElement.id'),'back');
+    await trustedKey(b,' ','Space',32);
+    assert.equal(await b.js(`document.getElementById('player').hidden`),true);
+    t.diagnostic(`${width}x${height}/${text}%: direct Play/Options/Back, six values, profile, sheet wheel/Tab/Close`);
+  }
+  assert.deepEqual(b.exceptions,[]);
+});
+
+test('built short-screen phone terrain and HUD scroll retain visible marker and camera',async t=>{
+  const f=await fixture(t),b=await f.chrome();
+  await b.cmd('Page.enable');
+  await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+    Object.defineProperty(window,'mapboxgl',{configurable:true,set(gl){
+      Object.defineProperty(window,'mapboxgl',{value:gl,configurable:true});
+      gl.Map=new Proxy(gl.Map,{construct(T,args){return window.observedTerrain=new T(...args);}});
+    }});`});
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width:375,height:812,deviceScaleFactor:1,mobile:false});
+  await b.cmd('Page.navigate',{url:f.base});await ready(b);await click(b,'fly');await currentTerrain(b);
+  const state=()=>b.js(`({center:observedTerrain.getCenter().toArray(),zoom:observedTerrain.getZoom(),
+    distance:document.getElementById('cockpit').dataset.distance,
+    seconds:document.getElementById('cockpit').dataset.seconds})`);
+  for(const [width,height,text] of [[375,812,100],[320,568,100],[375,812,200],[320,568,200]]) {
+    await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+    await b.js(`document.documentElement.style.fontSize='${text}%'`);
+    await currentTerrain(b);
+    for(const id of ['journey-scroll','profile-details','tools-panel']) {
+      if(id==='profile-details') {
+        await b.js(`document.getElementById('profile-details-toggle').scrollIntoView({block:'nearest'})`);
+        await directPointer(b,'profile-details-toggle');
+      }
+      if(id==='tools-panel')await directPointer(b,'tools-toggle');
+      await b.js(`document.getElementById('${id}').scrollTop=0`);
+      const before=await state();
+      const box=await b.js(`(()=>{
+        const el=document.getElementById('${id}'),r=el.getBoundingClientRect();
+        return {x:r.x+r.width*.5,y:r.y+r.height*.5,overflow:el.scrollHeight>el.clientHeight};
+      })()`);
+      await b.cmd('Input.dispatchMouseEvent',{type:'mouseWheel',x:box.x,y:box.y,deltaX:0,deltaY:450});
+      if(box.overflow)await until(()=>b.js(`document.getElementById('${id}').scrollTop>0`));
+      await sleep(250);
+      assert.deepEqual(await state(),before,`${id} wheel must not mutate camera or paused clock`);
+      if(id==='profile-details')await directPointer(b,'profile-details-close');
+      if(id==='tools-panel')await directPointer(b,'tools-close');
+    }
+    await currentTerrain(b);
+    assert.equal(await b.js(`document.getElementById('player').scrollTop`),0);
+    const visible=await b.js(`(()=>{
+      const e=document.querySelector('.route-rider'),r=e.getBoundingClientRect(),
+        map=document.getElementById('terrain').getBoundingClientRect();
+      return {hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+        map:map.toJSON(),attribution:!!document.querySelector('.mapboxgl-ctrl-attrib')};
+    })()`);
+    assert.ok(visible.hit&&visible.attribution&&visible.map.height>=100,JSON.stringify(visible));
+    await screenshot(b,`hjz-phone-terrain-${width}-${height}-${text}`);
+    t.diagnostic(`${width}x${height}/${text}%: current native proof, exposed marker, HUD/Details/Options wheel isolation`);
+  }
+  assert.deepEqual(b.exceptions,[]);
+});
+
+test('built short-screen Chrome window resize and Escape retain terrain and ride clock',async t=>{
+  const f=await fixture(t),b=await f.chrome(undefined,{
+    headless:process.env.RIDE_RESIZE_HEADED!=='1',transport:'port'});
+  const evidence=[];
+  t.after(async()=>{
+    const dir=process.env.RIDE_EXPLORER_EVIDENCE_DIR;
+    if(dir){await mkdir(dir,{recursive:true});await writeFile(join(dir,'hjz-resize.json'),JSON.stringify(evidence,null,2));}
+  });
+  await b.cmd('Page.enable');
+  // Real browser window resizing: no device metrics, synthetic resize event,
+  // fullscreenElement substitution or claim of OS fullscreen.
+  const {windowId}=await b.cmd('Browser.getWindowForTarget');
+  const resize=async(width,height)=>{
+    const border=await b.js('({width:outerWidth-innerWidth,height:outerHeight-innerHeight})');
+    await b.cmd('Browser.setWindowBounds',{windowId,bounds:{width:width+border.width,height:height+border.height}});
+    await until(()=>b.js(`innerWidth===${width}&&innerHeight===${height}`));
+  };
+  await resize(1280,720);
+  await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+    Object.defineProperty(window,'mapboxgl',{configurable:true,set(gl){
+      Object.defineProperty(window,'mapboxgl',{value:gl,configurable:true});
+      window.mapCreations=0;window.mapRemovals=0;
+      gl.Map=new Proxy(gl.Map,{construct(T,args){
+        const m=window.observedTerrain=new T(...args);mapCreations++;
+        const remove=m.remove;m.remove=function(...a){mapRemovals++;return remove.apply(this,a);};
+        return m;
+      }});
+    }});`});
+  await b.cmd('Page.navigate',{url:f.base});await ready(b);await click(b,'fly');await currentTerrain(b);
+  const app=[...f.files.keys()].find(p=>/^js\/rider-home\./.test(p));
+  await b.cmd('Runtime.evaluate',{awaitPromise:true,expression:`
+    import(${JSON.stringify(f.base+app)}).then(m=>window.resizeProgress=m.currentRouteProgress)`});
+  const state=()=>b.js(`({
+    width:innerWidth,height:innerHeight,creations:mapCreations,removals:mapRemovals,
+    progress:resizeProgress(),seconds:Number(document.getElementById('cockpit').dataset.seconds),
+    playing:document.getElementById('play').getAttribute('aria-label')==='Pause route preview',
+    camera:JSON.parse(document.getElementById('terrain').dataset.camera||'{}'),
+    center:observedTerrain.getCenter().toArray(),zoom:observedTerrain.getZoom(),
+    surface:document.getElementById('terrain').dataset.surface,
+    status:document.getElementById('terrain-status').textContent
+  })`);
+  const initial=await state();
+  for(const playing of [false,true]) {
+    if(playing)await directPointer(b,'play');
+    for(const [width,height] of [[1280,600],[1280,720],[1024,600],[844,390],[1280,683]]) {
+      await resize(width,height);await currentTerrain(b);
+      // Escape is a trusted page key, not an OS fullscreen exit. Close the
+      // Options sheet rather than accidentally asking Escape to leave player.
+      await directPointer(b,'tools-toggle');
+      const before=await state();
+      const wheel=await b.js(`(()=>{
+        const e=document.getElementById('tools-panel'),r=e.getBoundingClientRect();
+        return {x:r.x+r.width/2,y:r.bottom-20,top:e.scrollTop};
+      })()`);
+      await b.cmd('Input.dispatchMouseEvent',{type:'mouseWheel',x:wheel.x,y:wheel.y,deltaX:0,deltaY:450});
+      await until(()=>b.js(`document.getElementById('tools-panel').scrollTop>${wheel.top}`));
+      const wheeled=await state();
+      assert.equal(wheeled.zoom,before.zoom,'Options wheel must not zoom the map');
+      if(!playing)assert.deepEqual(wheeled.center,before.center,'Paused sheet scroll cannot pan the map');
+      await trustedKey(b,'Escape','Escape',27);
+      assert.equal(await b.js(`document.getElementById('tools-panel').hidden`),true);
+      if(!await b.js(`document.getElementById('profile-panel').hidden`)) {
+        await trustedKey(b,'Escape','Escape',27);
+        assert.equal(await b.js(`document.getElementById('profile-panel').hidden`),true);
+        assert.equal(await b.js('document.activeElement.id'),'profile-toggle');
+      }
+      assert.equal(await b.js(`document.getElementById('player').scrollTop`),0,
+        'Escape focus must not scroll the healthy renderer out of view');
+      await directPointer(b,'profile-toggle');
+      await sleep(13000);const proof=await currentTerrain(b),after=await state();
+      assert.equal(after.creations,1);assert.equal(after.removals,0);
+      assert.equal(after.playing,playing);assert.equal(after.surface,'terrain');
+      assert.equal(proof.mode,'follow');
+      for(const field of ['framed','aligned','clear','road','elevation','imagery'])
+        assert.equal(proof[field],true,field);
+      assert.ok(proof.strokeDistance<=1.5);
+      if(!playing) {
+        assert.deepEqual(after.progress,initial.progress);
+        assert.equal(after.seconds,initial.seconds);
+      } else assert.ok(after.progress.distanceM>before.progress.distanceM);
+      const marker=await b.js(`(()=>{
+        const e=document.querySelector('.route-rider'),r=e.getBoundingClientRect();
+        return {rect:r.toJSON(),hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+          map:document.getElementById('terrain').getBoundingClientRect().toJSON(),
+          attribution:!!document.querySelector('.mapboxgl-ctrl-attrib')};
+      })()`);
+      assert.ok(marker.hit&&marker.attribution,JSON.stringify(marker));
+      evidence.push({playing,before,after,proof,marker});
+      await screenshot(b,`hjz-native-${width}-${height}-${playing?'playing':'paused'}`);
+    }
+    if(playing)await directPointer(b,'play');
+  }
+  // Trusted manual pan and Return after the resize sequence keep the same map.
+  const p=await b.js(`(()=>{
+    const r=document.getElementById('terrain').getBoundingClientRect();return {x:r.x+r.width*.8,y:r.y+r.height*.4};
+  })()`);
+  await b.cmd('Input.dispatchMouseEvent',{type:'mousePressed',x:p.x,y:p.y,button:'left',buttons:1,clickCount:1});
+  for(let n=1;n<=8;n++)await b.cmd('Input.dispatchMouseEvent',{type:'mouseMoved',x:p.x-n*8,y:p.y,button:'left',buttons:1});
+  await b.cmd('Input.dispatchMouseEvent',{type:'mouseReleased',x:p.x-64,y:p.y,button:'left',clickCount:1});
+  await until(()=>b.js(`!document.getElementById('return-rider').hidden`));
+  await directPointer(b,'return-rider');await currentTerrain(b);
+  assert.equal((await state()).removals,0);
+  assert.deepEqual(b.exceptions,[]);
+  t.diagnostic(`10 native window transitions with 13s dwell; same renderer, strict current ink, paused/playing clock, sheet wheel/Escape, manual Return`);
+});
+
 test('built everyday short windows: default controls and optional Experiment remain reachable after focus/scroll',async t=>{
   const f=await fixture(t),b=await f.chrome();
   await b.cmd('Page.enable');
@@ -1652,7 +1913,8 @@ test('built Details keyboard entry: Space, Tab, seek, Escape and Close preserve 
 });
 
 test('built journey HUD: paired API values, quiet climb, optional mechanics and actual desktop/phone motion',async t=>{
-  const f=await fixture(t);
+  const f=await fixture(t,{layoutBaseline:process.env.RIDE_LAYOUT_BASELINE,
+    appBaseline:process.env.RIDE_LAYOUT_BASELINE,cameraBaseline:process.env.RIDE_LAYOUT_BASELINE});
   for (const [width,height,terrain] of [[1440,900,true],[375,812,true],[320,740,false]]) {
     const b=await f.chrome();
     await b.cmd('Page.enable');
@@ -1665,6 +1927,18 @@ test('built journey HUD: paired API values, quiet climb, optional mechanics and 
         const x=r.x+r.width*${fraction},y=r.y+r.height/2;
         return {x,y,width:r.width,height:r.height,hit:el.contains(document.elementFromPoint(x,y))};
       })()`);
+      if(!r.hit) {
+        await screenshot(b,`hjz-hud-failed-${width}`);
+        r.at=await b.js(`document.elementFromPoint(${r.x},${r.y})?.outerHTML.slice(0,200)`);
+        r.layout=await b.js(`({
+          status:document.getElementById('terrain-status').textContent,
+          proof:document.getElementById('terrain').dataset.frame,
+          boxes:['journey-scroll','player-profile','player-map','terrain'].map(id=>{
+            const e=document.getElementById(id);return {id,rect:e.getBoundingClientRect().toJSON(),
+              client:e.clientHeight,scroll:e.scrollHeight,top:e.scrollTop,padding:getComputedStyle(e).padding};
+          })
+        })`);
+      }
       assert.ok(r.hit&&r.width>=44&&r.height>=44,JSON.stringify({selector,...r}));
       for(const type of ['mousePressed','mouseReleased'])
         await b.cmd('Input.dispatchMouseEvent',{type,x:r.x,y:r.y,button:'left',clickCount:1});
@@ -1748,6 +2022,7 @@ test('built journey HUD: paired API values, quiet climb, optional mechanics and 
     assert.ok(await b.js(`Number(document.getElementById('comparison-hud').dataset.distanceDelta)>0`));
     await tap('#tools-toggle');await select(b,'ride-mode','explore');await tap('#tools-close');
     await b.js(`document.documentElement.style.fontSize='200%'`);
+    if(terrain)await currentTerrain(b);
     await tap('#player-profile',.2);await check();
     await screenshot(b,`nvn11-${width}-text200`);
     const layout=await b.js(`({
