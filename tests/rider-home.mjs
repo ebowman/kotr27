@@ -2035,6 +2035,103 @@ test('built rendered bob: stroke pixels at bends, slopes, views, seeks and live 
   assert.deepEqual(b.exceptions,[]);
 });
 
+for(const [width,height,dpr,framing] of [[1280,683,1,'overview'],[375,812,2,'overview'],[375,812,2,'section']])
+test(`built non-follow zoom ${framing} ${width}: native inspection survives offscreen rider and Return restores strict ink`,async t=>{
+  const f=await fixture(t,{cameraBaseline:process.env.RIDE_CAMERA_BASELINE}),b=await f.chrome();
+  await b.cmd('Page.enable');
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:dpr,mobile:width===375});
+  if(width===375)await b.cmd('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
+  await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+    Object.defineProperty(window,'mapboxgl',{configurable:true,set(gl){
+      Object.defineProperty(window,'mapboxgl',{value:gl,configurable:true});
+      gl.Map=new Proxy(gl.Map,{construct(T,args){return window.observedTerrain=new T(...args);}});
+    }});`});
+  await b.cmd('Page.navigate',{url:f.base});await ready(b);await click(b,'fly');await currentTerrain(b);
+  const app=[...f.files.keys()].find(p=>/^js\/rider-home\./.test(p));
+  await b.cmd('Runtime.evaluate',{awaitPromise:true,expression:`
+    import(${JSON.stringify(f.base+app)}).then(m=>window.inspectionProgress=m.currentRouteProgress)`});
+  await b.js(`window.inspectionMap=observedTerrain;window.inspectionRemovals=0;
+    window.inspectionSources=['satellite','rider-dem','sat-cover'].map(id=>observedTerrain.getSource(id));
+    const remove=observedTerrain.remove;
+    observedTerrain.remove=function(...a){inspectionRemovals++;return remove.apply(this,a);};`);
+  const state=()=>b.js(`(()=>{
+    const el=document.getElementById('terrain'),m=observedTerrain;
+    const {strokePixels,...proof}=JSON.parse(el.dataset.frame||'{}');
+    const dot=m._markers?.find(x=>x.getElement().classList.contains('route-rider'));
+    const p=dot?m.project(dot.getLngLat()):null;
+    return {at:performance.now(),proof,p,offscreen:!!p&&(p.x<0||p.y<0||p.x>el.clientWidth||p.y>el.clientHeight),
+      zoom:m.getZoom(),surface:el.dataset.surface,visible:getComputedStyle(el).visibility,
+      canvases:el.querySelectorAll('canvas').length,removals:inspectionRemovals,
+      sameMap:m===inspectionMap,sameSources:!inspectionRemovals&&inspectionSources.every((s,i)=>s===m.getSource(['satellite','rider-dem','sat-cover'][i])),
+      status:document.getElementById('terrain-status').textContent,
+      help:document.getElementById('zoom-help').textContent,returnHidden:document.getElementById('return-rider').hidden,
+      progress:inspectionProgress(),seconds:Number(document.getElementById('cockpit').dataset.seconds),
+      hud:['journey-distance','journey-distance-left','journey-time','journey-time-left','journey-ascent','journey-ascent-left']
+        .map(id=>document.getElementById(id).textContent)};
+  })()`);
+  const plus=async()=>{
+    await b.js(`observedTerrain.getCanvas().focus()`);
+    for(const type of ['keyDown','keyUp'])await b.cmd('Input.dispatchKeyEvent',{
+      type,key:'+',code:'Equal',windowsVirtualKeyCode:187,modifiers:8});
+    await sleep(500);
+  };
+  if(framing==='section') {
+    // The tiny initial section already fits at max zoom. The existing Main
+    // climb selection supplies a real larger section with its rider at start.
+    await click(b,'profile-details-toggle');await click(b,'main-climb');await click(b,'profile-close');
+    await currentTerrain(b);
+  }
+  const before=await state(),evidence={before,framing,width,height,dpr,keys:[]};
+  const label=`inspection-${framing}-${width}`;
+  try {
+    await click(b,'tools-toggle');await select(b,'camera',framing);await click(b,'tools-close');
+    await currentTerrain(b);
+    for(let i=0;i<8;i++) {
+      await plus();const s=await state();evidence.keys.push(s);
+      if(s.offscreen||s.removals)break;
+    }
+    assert.ok(evidence.keys.at(-1).offscreen,'Native zoom must actually move the paused rider outside the frustum');
+    await sleep(13000);evidence.inspected=await state();
+    await screenshot(b,label);
+    assert.equal(evidence.inspected.removals,0,evidence.inspected.status);
+    assert.equal(evidence.inspected.canvases,1);
+    assert.equal(evidence.inspected.surface,'terrain');
+    assert.equal(evidence.inspected.visible,'visible');
+    assert.ok(evidence.inspected.sameMap&&evidence.inspected.sameSources);
+    assert.equal(evidence.inspected.proof.mode,'manual');
+    assert.equal(evidence.inspected.returnHidden,false);
+    assert.match(evidence.inspected.help,/Manual/);
+    assert.deepEqual(evidence.inspected.progress,before.progress);
+    assert.deepEqual(evidence.inspected.hud,before.hud);
+    assert.equal(evidence.inspected.seconds,before.seconds);
+    await currentTerrain(b);
+    await click(b,'return-rider');await currentTerrain(b);
+    evidence.returned=await state();
+    for(const key of ['framed','aligned','clear','road','elevation','imagery'])
+      assert.equal(evidence.returned.proof[key],true,key);
+    assert.equal(evidence.returned.proof.mode,'follow');
+    assert.ok(evidence.returned.proof.strokeDistance<=1.5);
+    assert.deepEqual(evidence.returned.progress,before.progress);
+    assert.deepEqual(evidence.returned.hud,before.hud);
+    assert.equal(evidence.returned.seconds,before.seconds);
+    await plus();await currentTerrain(b);evidence.followZoom=await state();
+    assert.equal(evidence.followZoom.proof.mode,'follow','Follow zoom must not acquire inspection ownership');
+    assert.ok(evidence.followZoom.zoom>evidence.returned.zoom,'Native Follow key actually changes zoom');
+    assert.ok(evidence.followZoom.proof.strokeDistance<=1.5);
+    assert.equal(evidence.followZoom.removals,0);
+    assert.ok(evidence.followZoom.sameMap&&evidence.followZoom.sameSources);
+    assert.deepEqual(evidence.followZoom.progress,before.progress);
+    await screenshot(b,label+'-returned');
+    assert.deepEqual(b.exceptions,[]);
+  } finally {
+    const dir=process.env.RIDE_EXPLORER_EVIDENCE_DIR;
+    if(dir){await mkdir(dir,{recursive:true});await writeFile(join(dir,label+'.json'),JSON.stringify(evidence,null,2));}
+    t.diagnostic(JSON.stringify({label,keys:evidence.keys.length,mode:evidence.inspected?.proof.mode,
+      offscreen:evidence.inspected?.offscreen,removals:evidence.inspected?.removals,status:evidence.inspected?.status,
+      returnedInk:evidence.returned?.proof.strokeDistance,followZoom:evidence.followZoom?.proof.mode}));
+  }
+});
+
 for(const [width,height,dpr] of [[1440,900,2],[375,812,2]])
 for(const mode of ['worker','hidden',...(width===375?['permanent']:[])])
 test(`built ink recovery ${mode} ${width}: ${mode==='permanent'?'finite disposal with current 2D':'current native ink returns'}`,async t=>{

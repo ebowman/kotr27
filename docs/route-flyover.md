@@ -1,5 +1,54 @@
 # Route flyover
 
+## Natural inspection-zoom correction — kotr27-qri, 2026-12-01 evening
+
+The earlier timeout repair below was published as `b80895c` and is a **partial
+historical repair**, not resolution of every reported failure. Parent Chrome
+DevTools reproduced the exact terminal message naturally: default Grappa →
+Fly → Options → Camera Whole route → Close → focus canvas → native `+`.
+No playback, seek, network fault or worker delay is required. The rider leaves
+the frustum, but the adapter incorrectly requests Follow rider-ink proof and
+destroys a healthy renderer. The original user's precise session is still
+unknown; this is a concrete independently reproduced failure path.
+
+The narrow adapter change routes deliberate Overview/Section zoom into the
+existing manual inspection contract (native keyboard/wheel/pinch and distance
+buttons), with truthful manual status and explicit Return. Follow zoom retains
+its strict current-rider proof. No timeout, frame-evidence, geometry, provider,
+budget or app/clock changes in this pass.
+
+Isolated Chrome CDP built-root tests reproduced the error on **all three**
+`b80895c` negative controls: desktop 1280×683/DPR1 Overview, mobile-emulated
+375×812/DPR2 Overview, and phone Main climb Section. One native `+` per case
+put the rider demonstrably offscreen. The candidate retains visible native
+terrain on the same map/sources beyond **13 seconds**, then Return proves
+aligned Follow ink at **0.707/0.354/0.354 CSS px** with identical paused
+position, identity, clock and HUD. A subsequent native Follow `+` actually
+zooms and remains Follow. No provider-data injection in these three cases.
+
+Commands/results (retained artifact used for both browser runs):
+
+```sh
+node tools/build-release.mjs /tmp/kotr27-qri-inspection-candidate-20261201
+# PASS 46/46, including inspection input matrix and strict finite failure after Return.
+node --test tests/route-flyover.mjs
+# Expected FAIL 3/3, each with the exact terminal route-ink message.
+KOTR_INTEGRATION_BUILD=/tmp/kotr27-qri-inspection-candidate-20261201 RIDE_CAMERA_BASELINE=b80895c2dd84e298d0b77911757770c536015a10 RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-qri-inspection-negative-20261201 node --test --test-name-pattern='built non-follow zoom' tests/rider-home.mjs
+# PASS 13/13: new natural cases, earlier nine terrain cases, moving Follow controls.
+KOTR_INTEGRATION_BUILD=/tmp/kotr27-qri-inspection-candidate-20261201 RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-qri-inspection-final-20261201 node --test --test-name-pattern='built non-follow zoom|built ink recovery|built rendered bob:|built bob fallback 375:|built four viewpoints|built moving camera:' tests/rider-home.mjs
+```
+
+`node --check` on the three changed `.mjs` files and `git diff --check` pass.
+JSON/screenshots: `inspection-*.json/png` in the negative/final directories
+above; desktop inspection and phone returned screenshots inspected. Initial
+fixture setup caught a wrong CDP modifier (Control instead of Shift) and a tiny
+section that never left the frustum; neither was counted as failure reproduction.
+The retained 77-file candidate tree SHA-256 (sorted path/file-digest pairs) is
+`684033d55cc5eef21778b2fb0d948e55f3dee75523c7462525c79320639a9a7f`.
+No server left running, no parent MCP pages touched. Awaiting independent
+review and parent MCP candidate verification; no commit/push/close or Beads
+writes. Nonprogress allowance remains **2/2 consumed**, not reset.
+
 ## Post-release ink recovery — kotr27-qri, 2026-12-01
 
 Bounded fix against `438e927a015750b8d823ec5608209ac9d85aabed`; awaiting

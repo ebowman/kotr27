@@ -847,6 +847,55 @@ test('native zoom owns its animation; follow, pause, seek and Return preserve di
   f.handle.dispose();
 });
 
+test('overview/section native zoom and distance buttons acquire inspection, never a follow ink outage',async()=>{
+  const inputs=[{type:'keydown',key:'+'},{type:'wheel'},{type:'touchmove',touches:[{},{}]},null];
+  for(const cameraMode of ['overview','section'])for(const originalEvent of inputs) {
+    const f=await terrainFixture({withFallback:true});
+    const s={...f.snapshot,cameraMode,phase:'paused'};
+    f.handle.update(s,true);f.map.emit('render');
+    f.map.emit('zoomstart');f.map.emit('zoom');
+    assert.equal(f.manualCalls(),0,'Programmatic fit/zoom is not user inspection');
+    if(originalEvent) {
+      f.map.emit('zoomstart',{originalEvent});
+      f.map.zoom=14;
+      f.map.emit('zoom',{originalEvent});
+      f.map.emit('zoomend');
+    } else f.handle.setZoom(14);
+    assert.equal(f.manualCalls(),1);
+    assert.equal(f.map.getZoom(),14,'Buttons and SDK input both change the inspected viewport');
+    f.map.project=()=>({x:-900,y:100});f.map.road=false;f.map.clear=false;
+    for(let i=0;i<66;i++){f.advance(200);f.map.emit('render');}
+    assert.equal(f.container.dataset.surface,'terrain');
+    assert.equal(JSON.parse(f.container.dataset.frame).mode,'manual');
+    assert.equal(JSON.parse(f.container.dataset.frame).current,true);
+    assert.equal(f.map.removed,0);
+    assert.equal(f.presented.at(-1).distanceM,s.distanceM);
+    f.map.project=()=>({x:100,y:100});f.map.road=true;f.map.clear=true;
+    f.handle.update({...s,cameraMode:'follow'},true);f.advance(200);f.map.emit('render');
+    assert.equal(JSON.parse(f.container.dataset.frame).mode,'follow');
+    assert.equal(f.container.dataset.surface,'terrain');
+    f.map.road=false;f.map.emit('render');
+    assert.equal(f.container.dataset.surface,'outline','Return restores the strict actual-ink handoff');
+    f.advance(flyoverLimits.loadMs);
+    assert.equal(f.map.removed,1,'Inspection must not exempt later follow failures from finite disposal');
+  }
+});
+
+test('follow native keyboard/wheel/pinch and distance buttons never acquire inspection ownership',async()=>{
+  for(const originalEvent of [{type:'keydown',key:'+'},{type:'wheel'},{type:'touchmove',touches:[{},{}]},null]) {
+    const f=await terrainFixture({withFallback:true});f.map.emit('render');
+    if(originalEvent) {
+      f.map.emit('zoomstart',{originalEvent});f.map.zoom=14;
+      f.map.emit('zoom',{originalEvent});f.map.emit('zoomend');
+    } else f.handle.setZoom(14);
+    f.advance(200);f.map.emit('render');
+    assert.equal(f.manualCalls(),0);
+    assert.equal(JSON.parse(f.container.dataset.pose).manual,false);
+    assert.equal(JSON.parse(f.container.dataset.frame).mode,'follow');
+    f.controller.abort();
+  }
+});
+
 test('manual off-rider pan and return use distinct proof; old route timers and events are isolated',async()=>{
   const f=await terrainFixture();
   f.map.emit('render');

@@ -221,6 +221,16 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     if (performance.now()-outageAt>=400)
       announce('verifying','Terrain detail unverified · exploration remains available.');
   }
+  function inspectCamera() {
+    manual=true;transition=undefined;configureCameraInput(false);onManual();
+    status=undefined;invalidate();waiting();
+  }
+  function inspectFramedZoom() {
+    // Overview/section zoom explores the fitted viewport, not the rider.
+    // Like a deliberate pan, it may put the rider outside the frustum.
+    // Follow zoom must keep its stricter rider-ink contract and ownership.
+    if(!manual && ['overview','section'].includes(current.cameraMode))inspectCamera();
+  }
   function knownClearance() {
     const position=map.getFreeCameraOptions().position, point=position.toLngLat();
     const heights=[map.queryTerrainElevation(point),riderTerrainCeiling(map,point,gl.version)?.height]
@@ -333,10 +343,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       if (stopped || !bound || !e.originalEvent || updating) return;
       // Two-finger translation is part of a pinch, not deliberate inspection.
       if (e.type==='dragstart' && e.originalEvent.touches?.length>1) return;
-      manual=true; transition=undefined;configureCameraInput(false);onManual();
-      status=undefined;
-      invalidate();
-      waiting();
+      inspectCamera();
     };
     for (const event of ['dragstart','rotatestart','pitchstart']) map.on(event,inspect);
     map.on('movestart',e=>{
@@ -345,10 +352,12 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     map.on('zoomstart',e=>{
       if (!updating) {
         nativeZoom=!!zoomIntent(e);
+        if(nativeZoom && !stopped && bound)inspectFramedZoom();
       }
     });
     map.on('zoom',e=>{
       if (stopped || !bound || updating || !nativeZoom && !zoomIntent(e)) return;
+      inspectFramedZoom();
       const zoom=map.getZoom();
       // SDK terrain anchoring can round an endpoint by a fraction of a pixel.
       camera.setZoom(
@@ -674,6 +683,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   function setZoom(value) {
     if (stopped || !ready || !bound) return;
     camera.setZoom(value);
+    inspectFramedZoom();
     // Button/slider zoom is immediate: no competing native animation and no
     // second clock. Leave inspection ownership and the ride snapshot untouched.
     updating=true;
