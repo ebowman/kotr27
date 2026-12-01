@@ -1,5 +1,76 @@
 # Route flyover
 
+## Post-release ink recovery — kotr27-qri, 2026-12-01
+
+Bounded fix against `438e927a015750b8d823ec5608209ac9d85aabed`; awaiting
+independent review, not committed/deployed. **The user's browser, route, view
+and actions remain unknown.** This reproduces the failure class, not their
+exact session. Historical qualification and failures below remain unchanged.
+
+The old 2.5s terminal timer charged wall time while route work/camera recovery
+was unfinished, and while visibility handling explicitly stopped proof/RAF.
+An initial real Chrome seek→background-tab run on narrow Grappa produced the
+reported terminal message on return (`/tmp/kotr27-qri-before-20261201/`);
+desktop timing did not reliably catch the pending handoff. Deterministic
+built-root regressions therefore explicitly cold-clear **only the test's route
+source cache** and delay actual tile-worker dispatch 3.5s. No fabricated proof,
+ink pixels, DEM, geometry or production cache-policy change. Merely delaying
+completion notifications was insufficient: cached parent tiles still drew
+valid ink. Those early fixture passes were **not** long-recovery evidence.
+
+The adapter now allows unfinished route-source/camera work within the existing
+12s active load budget, retaining 2.5s for a settled ink failure. That hard cap
+cannot be reset by repeated missing-ink draws, loading or camera changes.
+Hidden documents suspend the remaining ink budget (no ink/proof timer loop);
+return re-arms the unspent budget and requests fresh proof, even paused.
+Cancellation/generation fences, provider/context failures and request budgets
+remain intact. The genuine ≤1.5 CSS-pixel current-ink gate is unchanged.
+
+Isolated Chrome 158, actual built `/kotr27/`, Grappa Birds-eye seek 740/1000
+(46,736.766m), DPR 2, no physical-phone claim:
+
+| Viewport | Worker-gap native return | Background-gap native return | Maximum returned native ink gap |
+|---|---:|---:|---:|
+| 1440×900 | 3522ms | 4315ms | 0.354 CSS px |
+| 375×812 | 3522ms | 4305ms | 0.354 CSS px |
+
+Both recover on the **same map and imagery/DEM sources**, same current identity,
+paused distance, clock and HUD. All sampled current SVG/native surfaces pass;
+maximum SVG gaps 0.525/0.499px. A never-completing real route load disposes once
+at the 12s cap, explicitly reports failure, and leaves moving current 2D
+playback usable. Unit cases also cover hidden abort/auth/context loss, stale
+callbacks/bindings, unspent deadlines and >2.5s bounded pitch recovery.
+
+Exact validation:
+
+```sh
+# Release adapter negative control: 4/4 recovery cases FAIL with reported message.
+RIDE_CAMERA_BASELINE=438e927a015750b8d823ec5608209ac9d85aabed RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-qri-negative-20261201 node --test --test-name-pattern='built ink recovery' tests/rider-home.mjs
+# Final browser run: 9/9 PASS (five new recovery/failure cases plus existing journeys).
+RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-qri-final-20261201 node --test --test-name-pattern='built ink recovery|built rendered bob:|built bob fallback 375:|built four viewpoints' tests/rider-home.mjs
+# Core/clock/release run: 82/82 PASS; subsequent added hidden-cancellation case below.
+node --test tests/route-flyover.mjs tests/route-playback.mjs tests/route-state.mjs tests/rider-controls.mjs tests/ride-clock.mjs tests/release.mjs
+# Final flyover suite including hidden cancellation: 44/44 PASS.
+node --test tests/route-flyover.mjs
+# Syntax and whitespace: all PASS; no separate configured lint command used.
+node --check js/route-terrain-view.mjs
+node --check tests/rider-home.mjs
+node --check tests/route-flyover.mjs
+git --no-pager diff --check
+```
+
+Negative control ran before adding the permanent-failure case; that case is
+not expected to fail on the old adapter. Final JSON/screenshots are in
+`/tmp/kotr27-qri-final-20261201/ink-*`; returned desktop/phone screenshots were
+inspected. Existing rendered journey: 7,430 native + 52 SVG samples, zero
+presented-surface failures; 16 failed raw native draws retained, not relabeled
+as passes. Phone journey: 297 samples, seven SVG, zero presentation failures.
+Readback/SVG rasterization and automated browser evidence are not scanout or
+exact-user-session proof. Diagnostic nonprogress allowance conservatively
+**2/2 used** (tab scheduling, then controlled worker/cache gap); the latter
+restored measurable before-fail/after-pass progress. No further nonprogress
+recovery allowance assumed.
+
 ## Integrated release qualification — kotr27-nvn.7, 2026-12-01
 
 **Implementation qualification complete; awaiting fresh independent review.

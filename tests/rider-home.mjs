@@ -2035,6 +2035,145 @@ test('built rendered bob: stroke pixels at bends, slopes, views, seeks and live 
   assert.deepEqual(b.exceptions,[]);
 });
 
+for(const [width,height,dpr] of [[1440,900,2],[375,812,2]])
+for(const mode of ['worker','hidden',...(width===375?['permanent']:[])])
+test(`built ink recovery ${mode} ${width}: ${mode==='permanent'?'finite disposal with current 2D':'current native ink returns'}`,async t=>{
+  const background=mode==='hidden',permanent=mode==='permanent';
+  const f=await fixture(t,{cameraBaseline:process.env.RIDE_CAMERA_BASELINE}),b=await f.chrome();
+  await b.cmd('Page.enable');
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:dpr,mobile:false});
+  await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+    (${observeTerrainDeadlines.toString()})();
+    window.inkLifecycle=[];
+    document.addEventListener('visibilitychange',()=>{
+      const el=document.getElementById('terrain');
+      inkLifecycle.push({at:performance.now(),hidden:document.hidden,surface:el?.dataset.surface});
+    });
+    Object.defineProperty(window,'mapboxgl',{configurable:true,set(gl){
+      Object.defineProperty(window,'mapboxgl',{value:gl,configurable:true});
+      gl.Map=new Proxy(gl.Map,{construct(T,args){return window.observedTerrain=new T(...args);}});
+    }});`});
+  await b.cmd('Page.navigate',{url:f.base});await ready(b);await click(b,'fly');await currentTerrain(b);
+  const app=[...f.files.keys()].find(p=>/^js\/rider-home\./.test(p));
+  await b.cmd('Runtime.evaluate',{awaitPromise:true,expression:`
+    import(${JSON.stringify(f.base+app)}).then(m=>window.inkProgress=m.currentRouteProgress)`});
+  const own=(await b.cmd('Target.getTargets')).targetInfos.find(t=>t.url===f.base);
+  const other=background?await b.cmd('Target.createTarget',{url:'about:blank',background:true}):null;
+  if(background) {
+    // Chrome may activate even a background:true target. Establish foreground
+    // before installing the worker hold or issuing the measured seek.
+    await b.cmd('Target.activateTarget',{targetId:own.targetId});
+    await until(()=>b.js('!document.hidden'));
+    await currentTerrain(b);
+  }
+  await b.js(`(${observeBobPixels.toString()})({compositionFrames:false});
+    window.inkOriginal=observedTerrain;
+    window.inkSources=['satellite','rider-dem','sat-cover'].map(id=>observedTerrain.getSource(id));
+    window.inkRemovals=0;
+    const remove=observedTerrain.remove;
+    observedTerrain.remove=function(...a){inkRemovals++;window.inkRemovedAt=performance.now();return remove.apply(this,a);};
+    // Controlled slow-worker scheduling, NOT a forged proof or missing-ink
+    // result. Delay dispatch, retaining real worker data and GPU rendering. The
+    // hold makes seek-before-hide deterministic, and tests active recovery
+    // beyond the old terminal deadline independently.
+    const source=observedTerrain.getSource(observedTerrain.getLayer('route').source),load=source.loadTile;
+    window.inkHeld=[];
+    source.loadTile=function(tile,callback) {
+      const event={start:performance.now()};inkHeld.push(event);
+      if(${permanent})return;
+      setTimeout(()=>{
+        if(!inkRemovals){event.end=performance.now();load.call(this,tile,callback);}
+      },3500);
+    };
+    // Grappa's later position can still draw a cached coarse parent tile.
+    // Exercise a cold route cache explicitly; leave DEM/imagery untouched.
+    // This is test-only fault injection, not a production cache-policy change.
+    observedTerrain.style._otherSourceCaches[source.id].clearTiles();
+    window.inkSeekAt=performance.now();`);
+  const label=`${mode}-${width}`;
+  try {
+    await seek(b,740);
+    await until(()=>b.js('inkHeld.length>0'));
+    if(background) {
+      await b.cmd('Target.activateTarget',{targetId:other.targetId});
+      await until(()=>b.js('document.hidden'));
+    }
+    const before=await b.js(`({p:inkProgress(),lifecycle:inkLifecycle,removals:inkRemovals,
+      surface:document.getElementById('terrain').dataset.surface,at:inkSeekAt})`);
+    assert.equal(before.surface,'outline','Cold worker gap must actually withhold native ink');
+    if(background)assert.equal(before.lifecycle.at(-1).surface,'outline','Real seek handoff must still be pending at hide');
+    await sleep(permanent?12500:4200);
+    const hidden=await b.js(`({p:inkProgress(),removals:inkRemovals,removedAt:window.inkRemovedAt,
+      status:document.getElementById('terrain-status').textContent,deadlines:terrainDeadlines,held:inkHeld})`);
+    t.diagnostic(JSON.stringify({label,removals:hidden.removals,status:hidden.status,held:hidden.held}));
+    const dir=process.env.RIDE_EXPLORER_EVIDENCE_DIR;
+    if(dir) {
+      await mkdir(dir,{recursive:true});
+      await writeFile(join(dir,`ink-${label}.json`),JSON.stringify({before,hidden},null,2));
+    }
+    if(permanent) {
+      assert.equal(hidden.removals,1);
+      assert.match(hidden.status,/Terrain unavailable · Route ink did not recover/);
+      assert.equal(await b.js(`document.querySelectorAll('#terrain canvas').length`),0);
+      assert.ok(hidden.removedAt-before.at>=12000&&hidden.removedAt-before.at<13000,
+        'Hard active cap, not an endless loading exemption');
+      await click(b,'play');await sleep(1100);await click(b,'play');
+      const fallback=await b.js(`({p:inkProgress(),removals:inkRemovals,
+        surface:document.getElementById('terrain').dataset.surface,
+        distance:Number(document.getElementById('outline-rider').dataset.distance),
+        profile:Number(document.getElementById('cockpit').dataset.distance),
+        seconds:Number(document.getElementById('cockpit').dataset.seconds)})`);
+      assert.equal(fallback.removals,1);
+      assert.equal(fallback.surface,'outline');
+      assert.ok(fallback.p.distanceM>before.p.distanceM,'Permanent failure leaves usable playback, not frozen 2D');
+      assert.equal(fallback.distance,fallback.p.distanceM);
+      assert.equal(fallback.profile,fallback.p.distanceM);
+      assert.equal(fallback.seconds,fallback.p.clock.elapsedSeconds);
+      assert.deepEqual(fallback.p.identity,before.p.identity);
+      await screenshot(b,`ink-${label}`);
+      if(dir)await writeFile(join(dir,`ink-disposed-${label}.json`),JSON.stringify(fallback,null,2));
+      assert.deepEqual(b.exceptions,[]);
+      return;
+    }
+    assert.equal(hidden.removals,0,'Loading/hidden time is not a settled opportunity to render current route ink');
+    assert.equal(hidden.p.distanceM,before.p.distanceM);
+    if(background) {
+      await b.cmd('Target.activateTarget',{targetId:own.targetId});
+      await until(()=>b.js('!document.hidden'));
+    }
+    await currentTerrain(b);await sleep(300);
+    await screenshot(b,`ink-returned-${label}`);
+    const after=await b.js(`({p:inkProgress(),samples:bobCompositions,lifecycle:inkLifecycle,
+      sameMap:observedTerrain===inkOriginal,
+      sameSources:['satellite','rider-dem','sat-cover'].every((id,i)=>observedTerrain.getSource(id)===inkSources[i]),
+      removals:inkRemovals,surface:document.getElementById('terrain').dataset.surface,
+      hudDistance:document.getElementById('journey-distance').textContent,
+      distance:Number(document.getElementById('cockpit').dataset.distance),
+      seconds:Number(document.getElementById('cockpit').dataset.seconds)})`);
+    if(dir)await writeFile(join(dir,`ink-returned-${label}.json`),JSON.stringify(after,null,2));
+    assert.equal(after.surface,'terrain');
+    assert.ok(after.sameMap&&after.sameSources);
+    assert.equal(after.removals,0);
+    assert.equal(after.p.distanceM,before.p.distanceM);
+    assert.deepEqual(after.p.identity,before.p.identity);
+    assert.equal(after.distance,after.p.distanceM);
+    assert.equal(after.seconds,after.p.clock.elapsedSeconds);
+    assert.equal(after.hudDistance,after.p.distance.coveredKm.toLocaleString('en-GB',{
+      minimumFractionDigits:1,maximumFractionDigits:1,useGrouping:false}));
+    const native=after.samples.filter(s=>s.surface==='terrain'&&s.distanceM===before.p.distanceM&&
+      (!background||s.at>after.lifecycle.at(-1).at));
+    assert.ok(native.length,'Current NATIVE surface must return, not just a functional 2D clock');
+    assert.ok(native[0].at-before.at>2500,'Native recovery must genuinely exceed the old terminal deadline');
+    assert.ok(after.samples.filter(s=>s.surface==='outline').length,'Actual current SVG presentation observed');
+    assert.ok(after.samples.every(s=>s.visible&&s.inkDistance!==null&&s.inkDistance<=1.5&&
+      s.distanceM===s.profileDistance&&(s.surface!=='terrain'||s.drawnRoute===s.route)),
+      'Every sampled presented surface, including current SVG, retains strict ink and identity');
+    assert.ok(native.every(s=>s.visible&&s.inkDistance!==null&&s.inkDistance<=1.5&&
+      s.distanceM===s.profileDistance&&s.drawnRoute===s.route),JSON.stringify(native));
+    assert.deepEqual(b.exceptions,[]);
+  } finally {if(other)await b.cmd('Target.closeTarget',{targetId:other.targetId});}
+});
+
 test('built bob fallback 375: real seek exposes a visible aligned current-route SVG then restores terrain',async t=>{
   const f=await fixture(t),motion=[];
   const b=await f.chrome((event,cmd)=>{

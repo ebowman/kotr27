@@ -718,11 +718,90 @@ test('ink handoff has a finite recovery lifetime and cancelled generations canno
   assert.equal(f.container.dataset.surface,'outline','Old deadline cannot dispose or expose the fresh binding');
   f.controller.abort();
   const g=await terrainFixture({withFallback:true});
+  g.handle.update({...g.snapshot,cameraMode:'overview'},true);
   g.map.emit('render');g.map.road=false;g.map.emit('render');
   g.advance(flyoverLimits.coverageMs);
   assert.equal(g.map.removed,1);
   assert.match(g.statuses.at(-1).message,/Route ink did not recover/);
   assert.equal(g.frames.size,0);
+});
+
+test('ink recovery budgets only active settled opportunities; hidden time and stale callbacks cannot consume/reset it',async()=>{
+  const f=await terrainFixture({withFallback:true});
+  f.handle.update({...f.snapshot,cameraMode:'overview'},true);
+  f.map.emit('render');f.map.road=false;f.map.emit('render');
+  const queued=[...f.timers.values()].find(t=>t.at===flyoverLimits.coverageMs).fn;
+  f.advance(700);
+  f.document.hidden=true;f.document.events.visibilitychange();
+  assert.equal(f.timers.size,0,'No ink/proof timer loops while hidden');
+  f.advance(60000);queued();
+  assert.equal(f.map.removed,0);
+  f.document.hidden=false;f.document.events.visibilitychange();
+  f.advance(1799);
+  assert.equal(f.map.removed,0);
+  f.advance(1);
+  assert.equal(f.map.removed,1,'Resume keeps the unspent 1800ms, not a fresh lifetime');
+  assert.match(f.statuses.at(-1).message,/Route ink did not recover/);
+  assert.equal(f.timers.size,0);
+  assert.equal(f.frames.size,0);
+});
+
+test('ink recovery permits real source work beyond 2500ms, but repeated loading has a hard active cap',async()=>{
+  for(const recover of [true,false]) {
+    const f=await terrainFixture({withFallback:true});
+    f.map.emit('render');
+    f.map.isSourceLoaded=()=>false;
+    f.map.road=false;f.map.emit('render');
+    for(let i=0;i<35;i++){f.advance(100);f.map.emit('render');}
+    assert.equal(f.map.removed,0);
+    assert.equal(f.container.dataset.surface,'outline');
+    if(recover) {
+      f.map.isSourceLoaded=()=>true;f.map.road=true;f.map.emit('render');
+      assert.equal(f.container.dataset.surface,'terrain');
+      f.advance(flyoverLimits.loadMs);
+      assert.equal(f.map.removed,0,'Recovered ink cancels the entire outage');
+      f.controller.abort();
+    } else {
+      f.advance(flyoverLimits.loadMs-3500);
+      assert.equal(f.map.removed,1,'Loading never extends the hard active budget');
+      assert.match(f.statuses.at(-1).message,/Route ink did not recover/);
+      assert.equal(f.timers.size,0);
+      assert.equal(f.frames.size,0);
+    }
+  }
+});
+
+test('hidden ink recovery still aborts and fails on provider/context loss, with finite cleanup',async()=>{
+  for(const stop of [
+    f=>f.controller.abort(),
+    f=>f.map.emit('error',{error:{status:401}}),
+    f=>f.map.emit('webglcontextlost'),
+  ]) {
+    const f=await terrainFixture({withFallback:true});
+    f.map.emit('render');f.map.road=false;f.map.emit('render');
+    const queued=[...f.timers.values()].map(t=>t.fn);
+    f.document.hidden=true;f.document.events.visibilitychange();
+    stop(f);
+    f.advance(60000);for(const fn of queued)fn();
+    assert.equal(f.map.removed,1);
+    assert.equal(f.timers.size,0);
+    assert.equal(f.frames.size,0);
+    assert.equal(f.surface.events.size,0);
+    assert.deepEqual(f.document.events,{});
+  }
+});
+
+test('ink recovery lets the existing bounded pitch correction finish beyond the settled deadline',async()=>{
+  const f=await terrainFixture({withFallback:true,initialView:'side'});
+  f.map.emit('render');
+  f.map.road=false;
+  for(let i=0;i<220;i++){f.advance(16);f.map.emit('render');}
+  assert.equal(f.map.removed,0);
+  assert.ok(f.map.getPitch()<55);
+  assert.equal(f.container.dataset.surface,'outline','Camera activity does not manufacture visible ink');
+  f.map.road=true;f.map.emit('render');
+  assert.equal(f.container.dataset.surface,'terrain');
+  f.controller.abort();
 });
 
 test('native zoom owns its animation; follow, pause, seek and Return preserve distance without manual feedback',async()=>{

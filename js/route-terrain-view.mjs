@@ -29,7 +29,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   let highlighted;
   let imageryReady;
   let selectedView, transition;
-  let inkTimer, inkVerified=false, drawnInk;
+  let inkTimer, inkRecovery, inkVersion=0, inkVerified=false, drawnInk;
   const visibilityPitch=createVisibilityPitch();
   let visibilityState,visibilitySafety,lastVisibility=-Infinity,routeSpeed=0,velocityAt,velocityDistance;
   let bound=true, bindingGeneration=0, routeSource='route', sectionSource='selected-section';
@@ -127,6 +127,36 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       container.dataset.frame=JSON.stringify(proof);
     }
   }
+  function clearInkTimer() {
+    clearTimeout(inkTimer);inkTimer=undefined;inkVersion++;
+  }
+  function inkDeadline() {
+    clearInkTimer();
+    if(stopped || !bound || !inkRecovery)return;
+    const now=performance.now();
+    if(document.hidden) {inkRecovery.pausedAt??=now;return;}
+    if(inkRecovery.pausedAt!==undefined) {
+      const gap=now-inkRecovery.pausedAt;
+      inkRecovery.started+=gap;
+      if(inkRecovery.settledAt!==undefined)inkRecovery.settledAt+=gap;
+      inkRecovery.pausedAt=undefined;
+    }
+    // A worker still loading route tiles, or the bounded camera correction,
+    // has not yet had a settled opportunity to draw. It is not a permanent
+    // ink failure after 2.5s. Retain the existing 12s *active* load budget as a
+    // hard cap on foreground recovery, even under repeated transitions/loading.
+    const recovering=map.isSourceLoaded?.(routeSource)===false || transition || visibilityState?.moving;
+    if(recovering)inkRecovery.settledAt=undefined;
+    else inkRecovery.settledAt??=now;
+    const remaining=Math.min(limits.loadMs-(now-inkRecovery.started),
+      inkVerified && inkRecovery.settledAt!==undefined ?
+        limits.coverageMs-(now-inkRecovery.settledAt) : Infinity);
+    if(remaining<=0) {fail('Route ink did not recover · current 2D route remains available.');return;}
+    const version=inkVersion,generation=bindingGeneration;
+    inkTimer=setTimeout(()=>{
+      if(version===inkVersion && generation===bindingGeneration)inkDeadline();
+    },remaining);
+  }
   // Only an owner with a synchronous, current-route visible SVG handoff may
   // cover this canvas. Quality warnings alone never swap presentation surfaces.
   function surface(terrain) {
@@ -139,14 +169,10 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     container.style.visibility=terrain?'visible':'hidden';
     container.dataset.surface=name;
     if(terrain) {
-      inkVerified=true;clearTimeout(inkTimer);inkTimer=undefined;
-    } else if(inkTimer===undefined) {
-      const generation=bindingGeneration;
-      inkTimer=setTimeout(()=>{
-        inkTimer=undefined;
-        if(!stopped && bound && generation===bindingGeneration)
-          fail('Route ink did not recover · current 2D route remains available.');
-      },inkVerified?limits.coverageMs:limits.loadMs);
+      inkVerified=true;clearInkTimer();inkRecovery=undefined;
+    } else {
+      inkRecovery??={started:performance.now()};
+      inkDeadline();
     }
   }
   const beacon=document.createElement('div'); beacon.className='route-rider';
@@ -158,7 +184,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   for (const key of ['frame','pose','renderSequence','distance','requests','uniqueRequests','camera','input']) delete container.dataset[key];
   function dispose() {
     if (stopped) return;
-    stopped=true; clearDeadline(); clearTimeout(proofTimer); clearTimeout(inkTimer); cancelAnimationFrame(frame);
+    stopped=true; clearDeadline(); clearTimeout(proofTimer); clearInkTimer();inkRecovery=undefined;cancelAnimationFrame(frame);
     resizeObserver?.disconnect();
     window.removeEventListener?.('resize',safeResize);
     cancelPinch();
@@ -207,7 +233,14 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       touching=false;pointing=false;
       cancelAnimationFrame(frame);frame=undefined;
       clearTimeout(proofTimer);proofTimer=undefined;
+      inkDeadline();
       invalidate();
+    } else if(!stopped && ready && bound) {
+      // Re-arm only the unspent active budget, and request a fresh draw even
+      // when the owner remains paused. Never reveal pre-hide proof.
+      inkDeadline();
+      update(current);
+      if(!stopped)map.triggerRepaint();
     }
   }
   document.addEventListener('visibilitychange',visibility);
@@ -462,7 +495,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     if(stopped)return;
     bound=false;bindingGeneration++;
     drawnInk=undefined;
-    clearTimeout(inkTimer);inkTimer=undefined;inkVerified=false;
+    clearInkTimer();inkRecovery=undefined;inkVerified=false;
     visibilityPitch.reset();visibilityState=visibilitySafety=undefined;lastVisibility=-Infinity;routeSpeed=0;
     velocityAt=velocityDistance=undefined;
     cancelAnimationFrame(frame);frame=undefined;
