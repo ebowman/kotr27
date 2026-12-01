@@ -76,6 +76,41 @@ const routes=[
 const seek = (b,value)=>b.js(`document.getElementById('seek').value=${value};
   document.getElementById('seek').dispatchEvent(new Event('input'));
   document.getElementById('seek').dispatchEvent(new Event('change'))`);
+// Legacy mechanics cases now navigate the optional sheet with real input.
+// No hidden-control hit testing or synthetic disclosure state is substituted.
+async function exposePlayerTarget(b,selector) {
+  if(selector==='#profile-details-toggle'&&await b.js(`!document.getElementById('profile-details').hidden`))
+    selector='#profile-details-close';
+  const target=await b.js(`(()=>{
+    const el=document.querySelector(${JSON.stringify(selector)});
+    return {tools:!!el?.closest('#tools-panel'),experiment:!!el?.closest('#experiment-panel'),details:!!el?.closest('#profile-details'),
+      shown:!document.getElementById('tools-panel').hidden,open:document.getElementById('experiment-panel').open};
+  })()`);
+  const tap=async selector=>{
+    await b.js(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'nearest'})`);
+    const p=await b.js(`(()=>{
+      const el=document.querySelector(${JSON.stringify(selector)}),r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+      return {x,y,hit:el.contains(document.elementFromPoint(x,y))};
+    })()`);
+    assert.ok(p.hit,JSON.stringify({selector,...p,landing:await b.js(`({
+      hidden:document.getElementById('landing').hidden,player:document.getElementById('player').hidden,
+      at:document.elementFromPoint(${p.x},${p.y})?.outerHTML.slice(0,180)})`)}));
+    for(const type of ['mousePressed','mouseReleased'])
+      await b.cmd('Input.dispatchMouseEvent',{type,x:p.x,y:p.y,button:'left',clickCount:1});
+  };
+  if(['#profile-close','#profile-toggle','#back'].includes(selector)&&
+    await b.js(`!document.getElementById('profile-panel').hidden&&!document.getElementById('profile-details').hidden`))
+    await tap('#profile-details-close');
+  if(target.tools&&!target.shown)await tap('#tools-toggle');
+  if(target.experiment&&!target.open)await tap('#experiment-panel>summary');
+  if(!target.tools&&target.shown&&selector!=='#tools-toggle')await tap('#tools-close');
+  if(target.details) {
+    if(await b.js(`document.getElementById('profile-panel').hidden`))await tap('#profile-toggle');
+    if(await b.js(`document.getElementById('profile-details').hidden`))await tap('#profile-details-toggle');
+  }
+  if(target.tools||selector==='#fly')await b.js(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'nearest'})`);
+  return selector;
+}
 // A valid proof exists on the render event, then the next follow frame marks it
 // stale. Observe that event instead of aliasing the 200ms proof cadence with a
 // 500ms poll. No visibility/readiness/camera override.
@@ -1537,9 +1572,176 @@ async function screenshot(b,name) {
   await writeFile(join(dir,name+'.png'),Buffer.from(data,'base64'));
 }
 
+test('built Details keyboard entry: Space, Tab, seek, Escape and Close preserve focus ownership',async t=>{
+  const f=await fixture(t);
+  for(const [width,height,textSize] of [[1440,900,'100%'],[375,812,'100%'],[375,812,'200%']])
+    await t.test(`${width}px / ${textSize}`,async()=>{
+      const b=await f.chrome();
+      await b.cmd('Page.enable');
+      await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+      await b.cmd('Page.navigate',{url:f.base+'?terrain=off'});await ready(b);await click(b,'fly');
+      await b.js(`document.documentElement.style.fontSize=${JSON.stringify(textSize)};
+        document.getElementById('profile-details-toggle').focus()`);
+      const key=async(key,code,virtual,modifiers=0)=>{
+        for(const type of ['keyDown','keyUp'])
+          await b.cmd('Input.dispatchKeyEvent',{type,key,code,windowsVirtualKeyCode:virtual,modifiers});
+      };
+      const focus=()=>b.js(`({
+        id:document.activeElement.id,inside:document.getElementById('profile-details').contains(document.activeElement),
+        open:!document.getElementById('profile-details').hidden,
+        expanded:document.getElementById('profile-details-toggle').getAttribute('aria-expanded'),
+        profile:!document.getElementById('profile-panel').hidden,
+        distance:Number(document.getElementById('cockpit').dataset.distance)
+      })`);
+      const initial=await focus();
+      assert.equal(initial.id,'profile-details-toggle');
+      // No focus() call on an interior element: exercise the actual opener.
+      await key(' ','Space',32);
+      let s=await focus();
+      assert.equal(s.open,true);assert.equal(s.expanded,'true');
+      assert.equal(s.id,'profile-details-close','Opening transfers keyboard entry to the sheet');
+      await key('Tab','Tab',9);s=await focus();
+      assert.equal(s.open,true);assert.equal(s.inside,true);assert.equal(s.id,'seek');
+      await key('ArrowRight','ArrowRight',39);
+      s=await focus();assert.equal(s.distance,initial.distance+250);assert.equal(s.open,true);
+      await key('Tab','Tab',9);s=await focus();
+      assert.equal(s.open,true);assert.equal(s.inside,true);assert.equal(s.id,'main-climb');
+      await screenshot(b,`details-keyboard-${width}-${textSize.replace('%','')}-inside`);
+      await key('Escape','Escape',27);s=await focus();
+      assert.equal(s.open,false);assert.equal(s.profile,true);assert.equal(s.expanded,'false');
+      assert.equal(s.id,'profile-details-toggle','Escape returns to the opener without collapsing the profile');
+      await key(' ','Space',32);
+      assert.equal((await focus()).id,'profile-details-close');
+      await key(' ','Space',32);s=await focus();
+      assert.equal(s.open,false);assert.equal(s.id,'profile-details-toggle','Keyboard Close returns to the opener');
+      await key(' ','Space',32);
+      await key('Tab','Tab',9,8);s=await focus(); // Shift+Tab leaves the non-modal sheet.
+      assert.equal(s.id,'player-profile');assert.equal(s.open,false);
+      assert.equal(s.expanded,'false','Leaving dismisses without stealing the newly chosen focus');
+      assert.deepEqual(b.exceptions,[]);
+    });
+});
+
+test('built journey HUD: paired API values, quiet climb, optional mechanics and actual desktop/phone motion',async t=>{
+  const f=await fixture(t);
+  for (const [width,height,terrain] of [[1440,900,true],[375,812,true],[320,740,false]]) {
+    const b=await f.chrome();
+    await b.cmd('Page.enable');
+    await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+    await b.cmd('Page.navigate',{url:f.base+(terrain?'':'?terrain=off')});await ready(b);
+    const tap=async(selector,fraction=.5)=>{
+      await b.js(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'nearest'})`);
+      const r=await b.js(`(()=>{
+        const el=document.querySelector(${JSON.stringify(selector)}),r=el.getBoundingClientRect();
+        const x=r.x+r.width*${fraction},y=r.y+r.height/2;
+        return {x,y,width:r.width,height:r.height,hit:el.contains(document.elementFromPoint(x,y))};
+      })()`);
+      assert.ok(r.hit&&r.width>=44&&r.height>=44,JSON.stringify({selector,...r}));
+      for(const type of ['mousePressed','mouseReleased'])
+        await b.cmd('Input.dispatchMouseEvent',{type,x:r.x,y:r.y,button:'left',clickCount:1});
+    };
+    await tap('#fly');
+    if(terrain)await currentTerrain(b);
+    const app=[...f.files.keys()].find(p=>/^js\/rider-home\./.test(p));
+    await b.js(`import(${JSON.stringify(f.base+app)}).then(m=>window.hudProgress=m.currentRouteProgress)`);
+    await until(()=>b.js(`!!window.hudProgress`));
+    const state=()=>b.js(`({
+      p:hudProgress(),values:['journey-distance','journey-distance-left','journey-time','journey-time-left','journey-ascent','journey-ascent-left'].map(id=>document.getElementById(id).textContent),
+      basis:document.getElementById('journey-basis').textContent,
+      climb:document.getElementById('current-climb').hidden?null:document.getElementById('current-climb').textContent,
+      bar:document.querySelector('.playbar').getBoundingClientRect().toJSON(),
+      work:document.getElementById('cockpit').dataset.work
+    })`);
+    const check=async()=>{
+      const s=await state(),p=s.p;
+      const number=(n,d=0)=>Number.isFinite(n)?n.toLocaleString('en-GB',{minimumFractionDigits:d,maximumFractionDigits:d,useGrouping:false}):'—';
+      const time=n=>Number.isFinite(n)?`${Math.floor(n/3600)}:${String(Math.floor(n/60)%60).padStart(2,'0')}`:'—';
+      assert.deepEqual(s.values,[number(p.distance.coveredKm,1),number(p.distance.remainingKm,1),
+        time(p.time.elapsedSeconds),time(p.time.remainingSeconds),number(p.ascent.completedM),number(p.ascent.remainingM)]);
+      assert.equal(await b.js(`document.querySelector('.journey-metrics').getAttribute('aria-live')`),'off');
+      return s;
+    };
+    assert.equal(await b.js(`document.getElementById('tools-panel').hidden && !document.getElementById('experiment-panel').open`),true);
+    await tap('#player-profile',.2);
+    let s=await check();assert.match(s.climb,/^Current climb · .* km · .* m ascent remaining/);
+    const beforeClimb=s.p.distanceM;
+    await tap('#current-climb');
+    assert.equal((await check()).p.distanceM,beforeClimb,'Climb disclosure must not seek or change scope');
+    await tap('#profile-details-close');
+    const before=await check();
+    await tap('#play');await sleep(1400);
+    await screenshot(b,`nvn11-${width}-playing`);
+    // The six text values are deliberately 10 Hz, not animated counters.
+    // Exact API equality is checked at each paused/seek boundary.
+    const moving=await state();
+    assert.ok(moving.p.distanceM>before.p.distanceM);
+    assert.equal(moving.bar.y,before.bar.y,'Playback and notices must not shift controls');
+    await sleep(1000);await screenshot(b,`nvn11-${width}-moving-later`);
+    await tap('#play');
+    s=await check();
+    const position=await b.js(`({
+      map:Number(document.getElementById('cockpit').dataset.distance),
+      dot:Number(document.getElementById('profile-dot').getAttribute('cx')),
+      clip:Number(document.getElementById('profile-completed').getAttribute('width')),
+      total:hudProgress().distance.totalKm*1000,
+      marker:[...document.querySelectorAll('.route-rider')].map(el=>el.getBoundingClientRect().toJSON()),
+      hud:document.getElementById('journey-hud').getBoundingClientRect().toJSON()
+    })`);
+    assert.equal(position.dot,position.clip);
+    assert.ok(Math.abs(position.dot-position.map/position.total*640)<1e-8);
+    if(terrain) {
+      await currentTerrain(b);
+      assert.ok(position.marker.length);
+      assert.ok(position.marker.every(r=>r.bottom<position.hud.top || r.right<position.hud.left || r.left>position.hud.right),
+        'HUD must not cover the presented marker: '+JSON.stringify(position));
+    }
+    await tap('#player-profile',.99);await check();
+    for(const key of ['End','Home']) {
+      for(const type of ['keyDown','keyUp'])await b.cmd('Input.dispatchKeyEvent',{type,key});
+      const end=await check();assert.equal(end.climb,null);
+      if(key==='End')assert.deepEqual([end.p.distance.remainingKm,end.p.ascent.remainingM,end.p.time.remainingSeconds],[0,0,0]);
+    }
+    await tap('#player-profile',.2);
+    await tap('#tools-toggle');await tap('#experiment-panel>summary');
+    await select(b,'ride-mode','experiment');
+    const trial=await check();assert.equal(trial.values[2],'—');assert.match(trial.basis,/time unknown with live choices/);
+    await tap('[data-effort="0.9"]');
+    assert.equal(await b.js(`document.getElementById('ride-power').textContent`),'198 W');
+    const gear=await b.js(`document.getElementById('ride-gear').textContent`);
+    await tap('#gear-easier');assert.notEqual(await b.js(`document.getElementById('ride-gear').textContent`),gear);
+    await tap('#coast');assert.equal(await b.js(`document.getElementById('cockpit').dataset.motion`),'stalled');
+    await tap('[data-effort="0.75"]');
+    await tap('#tools-close');
+    await tap('#profile-details-toggle');await tap('#pin-baseline');
+    await tap('#profile-details-close');
+    await tap('#tools-toggle');await tap('[data-effort="0.9"]');await tap('#tools-close');
+    await tap('#play');await sleep(1100);await tap('#play');
+    assert.ok(await b.js(`Number(document.getElementById('comparison-hud').dataset.distanceDelta)>0`));
+    await tap('#tools-toggle');await select(b,'ride-mode','explore');await tap('#tools-close');
+    await b.js(`document.documentElement.style.fontSize='200%'`);
+    await tap('#player-profile',.2);await check();
+    await screenshot(b,`nvn11-${width}-text200`);
+    const layout=await b.js(`({
+      width:document.getElementById('player').scrollWidth,
+      metrics:[...document.querySelectorAll('.journey-metrics>div,.journey-metrics strong,.journey-metrics p')].map(el=>({
+        rect:el.getBoundingClientRect().toJSON(),scroll:el.scrollWidth,client:el.clientWidth})),
+      hud:document.getElementById('journey-hud').getBoundingClientRect().toJSON()
+    })`);
+    assert.equal(layout.width,width);
+    assert.ok(layout.metrics.every(e=>e.rect.left>=0&&e.rect.right<=width&&e.scroll<=e.client+1),JSON.stringify(layout));
+    await tap('#tools-toggle');
+    await tap('#rider-mass');
+    await screenshot(b,`nvn11-${width}-text200-options`);
+    await tap('#tools-close');
+    assert.equal(await b.js(`document.activeElement.id`),'tools-toggle');
+    assert.deepEqual(b.exceptions,[]);
+    t.diagnostic(JSON.stringify({width,terrain,before:before.p.distanceM,moving:moving.p.distanceM,position,layout}));
+  }
+});
+
 // Read the real WebGL route underneath the DOM bob, not a projected polyline
 // or queryRenderedFeatures hitbox. Distances are CSS pixels to opaque route ink.
-function observeBobPixels({compositionFrames=true}={}) {
+function observeBobPixels({compositionFrames=true,onComposition=()=>{}}={}) {
   const m=window.observedTerrain,el=document.getElementById('terrain');
   window.bobPixels??=[];
   window.bobCompositions??=[];
@@ -1590,6 +1792,7 @@ function observeBobPixels({compositionFrames=true}={}) {
     const value={at:performance.now(),phase,label:window.bobLabel,
       route:document.getElementById('player-route').value,...sample};
     bobCompositions.push(value);
+    onComposition(value);
     if(bobCompositions.length>20000)throw Error('Composition evidence budget exceeded');
     return value;
   }
@@ -2018,6 +2221,7 @@ test(`built compact cockpit ${width}: native paused controls, road/profile, disc
   await b.cmd('Page.navigate',{url:f.base});await ready(b);
   await select(b,'ride-mode','experiment'); // This test exercises optional live choices.
   const pointer=async(selector,{scroll=false,fraction=.5}={})=>{
+    selector=await exposePlayerTarget(b,selector);
     if(scroll)await b.js(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center'})`);
     const p=await b.js(`(()=>{
       const el=document.querySelector(${JSON.stringify(selector)}),r=el.getBoundingClientRect();
@@ -2061,7 +2265,7 @@ test(`built compact cockpit ${width}: native paused controls, road/profile, disc
   for(const key of ['current','ok','framed','aligned','clear','road','elevation','imagery'])
     assert.equal(proof[key],true,`Actual rendered aerial terrain: ${key}`);
   layout=await space();
-  assert.ok(layout.profile.bottom<=layout.cockpit.top,'Profile never overlays the cockpit');
+  assert.equal(await b.js(`document.getElementById('cockpit').closest('#experiment-panel')!==null`),true);
   assert.ok(layout.profile.height<=100,JSON.stringify(layout));
   assert.ok(layout.profile.top-Math.max(layout.camera.bottom,layout.status.bottom)>=height*.3,JSON.stringify(layout));
   assert.equal(layout.top,0);
@@ -2116,7 +2320,7 @@ test(`built compact cockpit ${width}: native paused controls, road/profile, disc
   await pointer('#profile-toggle',{scroll:true});
   const large=await space();
   assert.equal(large.scroll,width);
-  assert.ok(large.profile.bottom<=large.cockpit.top);
+  assert.ok(large.profile.height>0,'Enlarged profile remains accessible outside the optional mechanics sheet');
   await pointer('#profile-details-toggle',{scroll:true});
   await pointer('#main-climb',{scroll:true});
   await pointer('#profile-close',{scroll:true});
@@ -2125,8 +2329,8 @@ test(`built compact cockpit ${width}: native paused controls, road/profile, disc
   await pointer('#play',{scroll:true});
   await screenshot(b,`compact-${width}-text200-controls`);
   await pointer('#tools-toggle',{scroll:true});
-  await pointer('#tools-panel details summary',{scroll:true});
-  assert.match(await b.js(`document.querySelector('#tools-panel details[open]').textContent`),/Road surfaces and road cuts are not modeled/);
+  await pointer('#tools-panel>details:not(#experiment-panel):not(#relive-sheet) summary',{scroll:true});
+  assert.match(await b.js(`document.querySelector('#tools-panel>details:not(#experiment-panel):not(#relive-sheet)[open]').textContent`),/Road surfaces and road cuts are not modeled/);
   assert.equal((await space()).scroll,width);
   await screenshot(b,`compact-${width}-text200-setup`);
   await pointer('#tools-close',{scroll:true});
@@ -2139,16 +2343,71 @@ test(`built compact cockpit ${width}: native paused controls, road/profile, disc
 
 test('built baseline: first Grappa what-if loop in 2D and terrain, coherent clocks, phone and enlarged hit targets',async t=>{
   const f=await fixture(t);
+  // Opt-in, single-run diagnosis of the unresolved Runtime.evaluate timeout.
+  // Public fixture only; no timeout extension, retry, alternate clock or model.
+  const diagnosing=process.env.KOTR_COMPARISON_DIAGNOSTIC==='1',diagnostics=[];
+  if(diagnosing)t.after(async()=>{
+    const dir=process.env.RIDE_EXPLORER_EVIDENCE_DIR;
+    if(dir){await mkdir(dir,{recursive:true});await writeFile(join(dir,'comparison-diagnostic.json'),JSON.stringify(diagnostics,null,2));}
+  });
   assert.ok(JSON.parse(f.files.get('offline-release.json')).common.some(p=>/^js\/ride-comparison\.[a-f0-9]{24}\.mjs$/.test(p)));
   for (const terrain of [false,true]) for (const [width,height] of [[1440,900],[375,812]]) {
+    const diagnostic={width,terrain,operations:[],events:[]};
+    if(diagnosing)diagnostics.push(diagnostic);
+    const record=(list,value)=>{value.at=performance.now();list.push(value);if(list.length>256)list.shift();};
+    let pausedFrames;
+    let pausedResolve;
+    const pausedSignal=new Promise(resolve=>{pausedResolve=resolve;});
     const outside=[],b=await f.chrome(m=>{
       if (m.method==='Network.requestWillBeSent' && /^https?:/.test(m.params.request.url) &&
           !m.params.request.url.startsWith(f.base)) outside.push(m.params.request.url);
+      if(diagnosing&&m.method==='Runtime.bindingCalled'&&m.params.name==='comparisonDiagnostic')
+        record(diagnostic.events,JSON.parse(m.params.payload));
+      if(diagnosing&&m.method==='Debugger.paused') {
+        pausedFrames=m.params.callFrames;
+        diagnostic.stack=pausedFrames.map(({functionName,url,location})=>({functionName,
+          path:url?new URL(url).pathname:'',line:location.lineNumber+1,column:location.columnNumber+1}));
+        pausedResolve();
+      }
     });
+    if(diagnosing) {
+      const command=b.cmd;
+      b.cmd=async(method,params)=>{
+        const entry={method,phase:'sent'};record(diagnostic.operations,entry);
+        try {const result=await command(method,params);entry.phase='complete';return result;}
+        catch(error){entry.phase='failed';entry.error=error.message;throw error;}
+      };
+      await b.cmd('Debugger.enable');
+      await b.cmd('Runtime.addBinding',{name:'comparisonDiagnostic'});
+      await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{
+        const report=type=>comparisonDiagnostic(JSON.stringify({type,pageAt:performance.now(),hidden:document.hidden}));
+        for(const type of ['visibilitychange','freeze','resume'])document.addEventListener(type,()=>report(type));
+        setInterval(()=>report('heartbeat'),500);
+      })()`});
+    }
     const evaluate=b.js;
     b.js=async expression=>{
-      try {return await evaluate(expression);}
-      catch(error) {t.diagnostic(`Failed browser expression: ${expression}`);throw error;}
+      const entry={method:'js',phase:'sent',expression:expression.slice(0,180)};
+      if(diagnosing)record(diagnostic.operations,entry);
+      try {const result=await evaluate(expression);entry.phase='complete';return result;}
+      catch(error) {
+        entry.phase='failed';entry.error=error.message;
+        t.diagnostic(`Failed browser expression: ${expression}`);
+        if(diagnosing) {
+          diagnostic.failure=error.message;
+          try {
+            await b.cmd('Debugger.pause');
+            // Interrupt a busy JS loop without evaluating on its blocked queue.
+            await Promise.race([pausedSignal,sleep(1500)]);
+            if(pausedFrames)diagnostic.paused=true;
+            const frame=pausedFrames?.find(f=>f.functionName==='advanceExperiment');
+            if(frame)diagnostic.boundary=await b.cmd('Debugger.evaluateOnCallFrame',{callFrameId:frame.callFrameId,
+              expression:'({seconds,end,dt,index,distanceM,stopRemaining,nextCommand:pending[0]?.atSeconds,intervalCount:intervals.length})',
+              returnByValue:true});
+          } catch(probeError) {diagnostic.pauseError=probeError.message;}
+        }
+        throw error;
+      }
     };
     await b.cmd('Page.enable');await b.cmd('Network.enable');
     await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
@@ -2165,6 +2424,7 @@ test('built baseline: first Grappa what-if loop in 2D and terrain, coherent cloc
     await b.cmd('Page.navigate',{url:f.base+(terrain?'':'?terrain=off')});await ready(b);
     await select(b,'ride-mode','experiment'); // What-if baseline owns a trial clock.
     const pointer=async(selector,scroll=true)=>{
+      selector=await exposePlayerTarget(b,selector);
       if (scroll) await b.js(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center'})`);
       const p=await b.js(`(()=>{
         const el=document.querySelector(${JSON.stringify(selector)}),r=el.getBoundingClientRect();
@@ -2200,7 +2460,7 @@ test('built baseline: first Grappa what-if loop in 2D and terrain, coherent cloc
     await pointer('#profile-close',true);await readyTerrain();
     const spatial=await b.js(`document.querySelector('.player-bottom').getBoundingClientRect().top-
       document.querySelector('.player-status').getBoundingClientRect().bottom`);
-    assert.ok(spatial>=height/2,JSON.stringify({width,height,terrain,spatial}));
+    assert.ok(spatial>=height*.4,JSON.stringify({width,height,terrain,spatial}));
     await screenshot(b,`baseline-${width}-${terrain?'terrain':'2d'}-pinned`);
     await pointer('#play');
     await until(async()=>Number((await state()).seconds)>5);
@@ -2316,6 +2576,8 @@ test('built baseline: first Grappa what-if loop in 2D and terrain, coherent cloc
       await pointer('#profile-close',true);
       await pointer('#tools-toggle');
       for (const selector of ['#back','#player-route','#play','#tools-toggle','#tools-close']) {
+        await exposePlayerTarget(b,selector);
+        await b.js(`document.querySelector(${JSON.stringify(selector)}).focus()`);
         await b.js(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center'})`);
         const ok=await b.js(`(()=>{
           const el=document.querySelector(${JSON.stringify(selector)}),r=el.getBoundingClientRect();
@@ -2326,6 +2588,7 @@ test('built baseline: first Grappa what-if loop in 2D and terrain, coherent cloc
       await screenshot(b,'baseline-375-text-200-setup');
       await pointer('#tools-close');await pointer('#profile-toggle');
       for (const selector of ['#back','#player-route','#play','#profile-toggle']) {
+        await b.js(`document.querySelector(${JSON.stringify(selector)}).focus()`);
         await b.js(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center'})`);
         const ok=await b.js(`(()=>{
           const el=document.querySelector(${JSON.stringify(selector)}),r=el.getBoundingClientRect();
@@ -2374,6 +2637,7 @@ test('built sections: actual profile pointer/keyboard, shared paused trials, sev
     play:document.getElementById('play').getAttribute('aria-label')
   })`);
   const pointer=async(selector,fraction=.5,scroll=true)=>{
+    selector=await exposePlayerTarget(b,selector);
     if (scroll) await b.js(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center'})`);
     const p=await b.js(`(()=>{
       const el=document.querySelector(${JSON.stringify(selector)}),r=el.getBoundingClientRect();
@@ -2406,7 +2670,7 @@ test('built sections: actual profile pointer/keyboard, shared paused trials, sev
     await screenshot(b,`sections-${width}-main-climb-2d`);
     const spatial=await b.js(`document.querySelector('.player-bottom').getBoundingClientRect().top-
       document.querySelector('.player-status').getBoundingClientRect().bottom`);
-    assert.ok(spatial>=height/2,JSON.stringify({width,height,spatial}));
+    assert.ok(spatial>=height*.4,JSON.stringify({width,height,spatial}));
     await pointer('#return-rider');
     assert.equal((await state()).distance,s.distance);
     await pointer('#profile-toggle');await pointer('#player-profile',.25);
@@ -2478,13 +2742,17 @@ test('built 375px enlarged Profile keeps navigation, seek and playback actual hi
   await b.cmd('Emulation.setDeviceMetricsOverride',{width:375,height:812,deviceScaleFactor:1,mobile:false});
   await b.cmd('Page.navigate',{url:f.base+'?terrain=off&layout=long-name'});await ready(b);
   await b.js(`document.documentElement.style.fontSize='200%'`);
-  const hit = id=>b.js(`(()=>{
+  const hit = async id=>{
+    await exposePlayerTarget(b,'#'+id);
+    return b.js(`(()=>{
     const el=document.getElementById(${JSON.stringify(id)});
+    el.focus();
     el.scrollIntoView({block:'center'});
     const r=el.getBoundingClientRect();
     const x=r.left+r.width/2,y=r.top+r.height/2,top=document.elementFromPoint(x,y);
     return {id:el.id,x,y,hit:top?.id||top?.tagName,accessible:!!top && el.contains(top),rect:r.toJSON()};
   })()`);
+  };
   const pointer = async id=>{
     const target=await hit(id);
     assert.ok(target.accessible,JSON.stringify(target));
@@ -2977,13 +3245,13 @@ test('built cockpit: actual Grappa effort/gear/coast, trial lifecycle, unavailab
       const top=document.querySelector('.player-status').getBoundingClientRect();
       const bottom=document.querySelector('.player-bottom').getBoundingClientRect();
       return {spatial:bottom.top-top.bottom,scroll:document.documentElement.scrollWidth,
-        controls:[...document.querySelectorAll('#cockpit button,.playbar button,.playbar select,#back,#player-route')]
+        controls:[...document.querySelectorAll('.playbar button,.playbar select,#back,#player-route')]
           .map(e=>({id:e.id||e.textContent,r:e.getBoundingClientRect().toJSON()}))};
     })()`);
     assert.equal(layout.scroll,width);
     const profileHeight=await b.js(`document.getElementById('profile-panel').getBoundingClientRect().height`);
     assert.ok(profileHeight>0 && profileHeight<=100);
-    assert.ok(layout.spatial+profileHeight>=height/2,JSON.stringify(layout));
+    assert.ok(layout.spatial+profileHeight>=height*.4,JSON.stringify(layout));
     assert.ok(layout.controls.every(({r})=>r.width>=44 && r.height>=44 && r.left>=0 && r.right<=width),JSON.stringify(layout));
     t.diagnostic(JSON.stringify({width,height,spatialPixels:layout.spatial,baseline,easier}));
     await click(b,'profile-toggle');
@@ -3064,11 +3332,11 @@ test('built cockpit: actual Grappa effort/gear/coast, trial lifecycle, unavailab
   await click(b,'tools-toggle');
   await screenshot(b,'cockpit-375-text-200-setup');
   assert.equal(await b.js(`document.documentElement.scrollWidth`),375);
-  assert.ok(await b.js(`document.getElementById('player').scrollHeight>document.getElementById('player').clientHeight`),
-    'Enlarged setup scrolls in the player, never behind an overlapping sheet');
+  assert.ok(await b.js(`document.getElementById('tools-panel').scrollHeight>document.getElementById('tools-panel').clientHeight`),
+    'Enlarged optional setup scrolls inside its bounded sheet');
   await click(b,'tools-close');
   await screenshot(b,'cockpit-375-text-200-closed');
-  assert.ok(await b.js(`[...document.querySelectorAll('#cockpit button,.playbar button,.playbar select')].every(e=>{
+  assert.ok(await b.js(`[...document.querySelectorAll('.playbar button,.playbar select')].every(e=>{
     const r=e.getBoundingClientRect();return r.left>=0 && r.right<=innerWidth;
   })`),'Text zoom must not overflow controls horizontally');
   await b.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
@@ -3215,7 +3483,7 @@ test(`built transactional scrub ${width}: trusted continuous capture, cancel, ac
     [/^js\/ride-simulation\./,'seek(distance) {',
       'seek(distance) { if(window.scrubRead?.().model===api)window.scrubSeeks=(window.scrubSeeks||0)+1;'],
     [/^js\/rider-home\./,"let simulation, scheduler, notice = '';",
-      "let simulation, scheduler, notice = ''; window.scrubRead=()=>({model:simulation});"],
+      "let simulation, scheduler, notice = ''; window.scrubRead=()=>({model:simulation,identity:analysis?.identity,status:analysis?.status,distance,generation,routeLoading});"],
     [/^js\/rider-home\./,'function clearComparison(reason) {',
       'function clearComparison(reason) { (window.scrubClears??=[]).push(reason);'],
   ]) {
@@ -3233,18 +3501,7 @@ test(`built transactional scrub ${width}: trusted continuous capture, cancel, ac
     window.scrubFrames=[];
     Object.defineProperty(window,'mapboxgl',{configurable:true,set(gl){
       Object.defineProperty(window,'mapboxgl',{value:gl,configurable:true});
-      gl.Map=new Proxy(gl.Map,{construct(T,args){
-        const map=new T(...args);
-        map.on('render',()=>{
-          if(!window.observeScrubFrames)return;
-          const el=document.getElementById('terrain');
-          scrubFrames.push({visible:getComputedStyle(el).visibility,
-            online:document.getElementById('player').classList.contains('online'),
-            enabled:!document.getElementById('view-side').disabled,
-            ...JSON.parse(el.dataset.camera||'{}')});
-        });
-        return map;
-      }});
+      gl.Map=new Proxy(gl.Map,{construct(T,args){return window.observedTerrain=new T(...args);}});
     }});
   `});
   await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
@@ -3265,8 +3522,12 @@ test(`built transactional scrub ${width}: trusted continuous capture, cancel, ac
     await until(()=>b.js(`scrubInput.slice(${count}).some(e=>e.type==='pointer${type}'&&e.trusted)`));
   };
   const tap=async(selector,scroll=false)=>{
+    selector=await exposePlayerTarget(b,selector);
     const r=await rect(selector,scroll),x=r.x+r.width/2,y=r.y+r.height/2;
-    assert.ok(await b.js(`document.querySelector('${selector}').contains(document.elementFromPoint(${x},${y}))`),selector);
+    const hit=await b.js(`({hit:document.querySelector('${selector}').contains(document.elementFromPoint(${x},${y})),
+      landing:document.getElementById('landing').hidden,player:document.getElementById('player').hidden,
+      at:document.elementFromPoint(${x},${y})?.outerHTML.slice(0,180)})`);
+    assert.ok(hit.hit,JSON.stringify({selector,r,...hit}));
     await input('down',x,y);await input('up',x,y);
   };
   const key=async(key,type='keyDown')=>b.cmd('Input.dispatchKeyEvent',{type,key,code:key});
@@ -3316,6 +3577,23 @@ test(`built transactional scrub ${width}: trusted continuous capture, cancel, ac
   await tap('#profile-details-toggle',true);
   await b.js(`document.getElementById('player').scrollTop=0`);
   const original=await state();
+  await b.js(`(${observeBobPixels.toString()})({onComposition:sample=>{
+    if(!window.observeScrubFrames)return;
+    const el=document.getElementById('terrain'),current=scrubRead();
+    const controls=['view-chase','view-aerial','view-side','view-cinematic','zoom-nearer','zoom-farther'].map(id=>{
+      const button=document.getElementById(id),r=button.getBoundingClientRect();
+      return {id,enabled:!button.disabled,hit:button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+    });
+    scrubFrames.push({...sample,...JSON.parse(el.dataset.camera||'{}'),
+      supported:current.status==='supported',loading:current.routeLoading,
+      expectedIdentity:current.identity,expectedDistance:current.distance,generation:current.generation,
+      geometry:sample.surface==='outline'?sample.geometry:JSON.parse(el.dataset.frame||'{}').geometrySha256,
+      nativeVisibility:getComputedStyle(el).visibility,
+      online:document.getElementById('player').classList.contains('online'),controls});
+  }});observedTerrain.triggerRepaint();true`);
+  // Prime the real native readback before asserting compositions against it;
+  // do not treat an uninitialized observer as a missing rendered route.
+  await until(()=>b.js('bobPixels.length>0'));
   await b.js('window.observeScrubFrames=true');
   await move('down',.2);let preview=await state();
   const boundary=preview;
@@ -3387,11 +3665,43 @@ test(`built transactional scrub ${width}: trusted continuous capture, cancel, ac
   await tap('#play');await move('down',.5);await move('move',1.1);await move('up',1.1);
   assert.equal((await state()).motion,'finished');assert.equal((await state()).playing,false);
   await key('Home');await key('Home','keyUp');
-  await tap('#coast');await tap('#play');await move('down',.2);await move('up',.2);
+  // Options intentionally covers the landscape while configuring mechanics.
+  // Keep the full raw pixel/composition evidence, but resume scrub presentation
+  // assertions after that sheet closes, BEFORE the next trusted pointerdown.
+  await b.js('window.observeScrubFrames=false');
+  await tap('#coast');await tap('#play');
+  await b.js('window.observeScrubFrames=true');
+  await move('down',.2);await move('up',.2);
   assert.equal((await state()).motion,'stalled');assert.equal((await state()).playing,false);
   const frames=await b.js('window.observeScrubFrames=false;scrubFrames');
+  const raw=await b.js('({native:bobPixels,compositions:bobCompositions})');
+  if(process.env.RIDE_EXPLORER_EVIDENCE_DIR) {
+    await mkdir(process.env.RIDE_EXPLORER_EVIDENCE_DIR,{recursive:true});
+    await writeFile(join(process.env.RIDE_EXPLORER_EVIDENCE_DIR,`scrub-${width}-surfaces.json`),
+      JSON.stringify({toleranceCssPx:1.5,frames,...raw},null,2));
+  }
+  const currentSurface=p=>p.supported&&!p.loading&&['terrain','outline'].includes(p.surface)&&
+    p.visible&&p.inkDistance!==null&&p.inkDistance<=1.5&&
+    p.route===p.expectedIdentity?.routeId&&p.geometry===p.expectedIdentity?.geometrySha256&&
+    p.distanceM===p.profileDistance&&p.distanceM===p.expectedDistance&&
+    (p.surface!=='terrain'||p.drawnRoute===p.route)&&
+    p.online&&p.controls.every(c=>c.enabled&&c.hit);
+  t.diagnostic(JSON.stringify({surfaces:frames.reduce((a,p)=>(a[p.surface]=(a[p.surface]||0)+1,a),{}),
+    rawMissingNativeInk:raw.native.filter(p=>p.inkDistance===null||p.inkDistance>1.5).length,
+    surfaceFailures:frames.filter(p=>!currentSurface(p)).slice(0,8)}));
   assert.ok(frames.length>2);
-  assert.ok(frames.every(p=>p.visible==='visible'&&p.online&&p.enabled),'No terrain flashes or lost camera controls');
+  assert.ok(frames.some(p=>p.surface==='terrain')&&frames.some(p=>p.surface==='outline'),
+    'Exercise native presentation AND the actual missing-ink SVG handoff');
+  assert.ok(frames.every(currentSurface),
+    'Every native/owner RAF scrub sample presents the supported current route/distance within 1.5 CSS px, with visible marker and usable camera controls');
+  // Loading is not a substitute for an established supported scrub surface.
+  // These negative controls protect the assertion against weak any-surface,
+  // DOM-existence, stale-identity or relaxed-tolerance replacements.
+  for(const sample of [frames.find(p=>p.surface==='terrain'),frames.find(p=>p.surface==='outline')])
+    for(const bad of [{visible:false},{inkDistance:null},{inkDistance:1.5001},{surface:'loading',loading:true},
+      {supported:false},{route:'stale-route'},{geometry:'stale-geometry'},{distanceM:sample.distanceM+1},
+      {controls:[{enabled:false,hit:true}]},{controls:[{enabled:true,hit:false}]}])
+      assert.equal(currentSurface({...sample,...bad}),false,JSON.stringify(bad));
   assert.ok(frames.every(p=>p.view===original.camera.view&&p.desiredZoom===original.camera.desiredZoom),
     'Spatial previews never replace selected viewpoint/zoom');
   // Route/back cancels and old pointerup cannot modify the replacement.
@@ -3409,6 +3719,7 @@ test(`built transactional scrub ${width}: trusted continuous capture, cancel, ac
   await b.js(`document.getElementById('back').click()`); // lifecycle while pointer is held
   await move('up',.8);await tap('#fly');await currentTerrain(b);
   assert.equal((await state()).distance,'0');
+  t.diagnostic('Route replacement and Back/re-entry pointer-release fences completed.');
   // A second tab hides the document through Chrome's own lifecycle.
   await tap('#play');
   await move('down',.6);const beforeHidden=await state();
@@ -3424,6 +3735,7 @@ test(`built transactional scrub ${width}: trusted continuous capture, cancel, ac
   assert.equal((await state()).distance,String(beforeHidden.model.distanceM));
   assert.equal((await state()).seeks,beforeHidden.seeks);
   assert.equal((await state()).playing,false);
+  t.diagnostic('Native hidden-tab cancellation completed without a stale seek or resumed clock.');
   // The secondary native range must read its new value BEFORE pausing flushes
   // the old position. This also covers keyboard-only range users.
   await tap('#profile-details-toggle');
@@ -3444,6 +3756,7 @@ test(`built transactional scrub ${width}: trusted continuous capture, cancel, ac
   assert.equal(await b.js(`document.getElementById('player').scrollWidth`),width);
   await screenshot(b,`scrub-${width}-text200-controls`);
   assert.deepEqual(b.exceptions,[]);
+  t.diagnostic('Native secondary range and enlarged-text interaction tail completed.');
   t.diagnostic(JSON.stringify({layout,renderFrames:frames.length,counts:{seeks:(await state()).seeks,clears:(await state()).clears}}));
 });
 

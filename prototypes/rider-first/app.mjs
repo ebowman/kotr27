@@ -25,8 +25,11 @@ const names = {
 const params = new URLSearchParams(location.search);
 document.body.classList.toggle('long-name',params.get('layout') === 'long-name');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-// The compact profile is in flow above the cockpit, never on top of it.
-// Expanded details/setup deliberately use more space, with accessible scrolling.
+// One copy of each mechanic, disclosed in Options rather than on the landscape.
+$('experiment-panel').append($('ride-mode').closest('label'),$('cockpit'));
+const trialClock = document.createElement('p');
+trialClock.append($('ride-elapsed'),document.createTextNode(' · '),$('ride-remaining'));
+$('experiment-panel').append(trialClock);
 const credit = document.querySelector('.player-credit');
 function layoutSheets() {
   $('player').style.setProperty('--terrain-controls-top',
@@ -34,7 +37,7 @@ function layoutSheets() {
       document.querySelector('.player-status').getBoundingClientRect().bottom)+$('player').scrollTop+8}px`);
 }
 const sheetLayout = new ResizeObserver(layoutSheets);
-for (const el of [document.querySelector('.player-header'),document.querySelector('.player-status'),document.querySelector('.camera-distance'),$('player')])
+for (const el of [document.querySelector('.player-header'),document.querySelector('.player-status'),document.querySelector('.camera-distance'),$('journey-hud'),$('player')])
   sheetLayout.observe(el);
 let pack, selected, analysis, inPlayer = false, playing = false, distance = 0;
 let generation = 0, routeController, terrainController, terrainHandle, terrainDeadline, frame, projection;
@@ -42,6 +45,15 @@ let simulation, scheduler, notice = '';
 let routeLoading = false;
 $('play').setAttribute('aria-describedby','ride-notice');
 let scrub, scrubSnapshot;
+// A cancelled captured gesture can release over a newly exposed button (Back
+// reveals Fly). Fence its compatibility click, not the next deliberate press.
+let cancelledPointerId;
+document.addEventListener('pointerdown',()=>{cancelledPointerId = undefined;},true);
+document.addEventListener('click',event=>{
+  if (Number.isFinite(cancelledPointerId) && event.pointerId === cancelledPointerId) {
+    event.preventDefault();event.stopImmediatePropagation();cancelledPointerId = undefined;
+  }
+},true);
 let comparison, comparisonSample, comparisonHistory, presentedSeconds, comparisonNotice = '';
 let selectedChapterId, highlightedChapterId, insights, lastHUD = -Infinity;
 let mode = 'explore';
@@ -119,8 +131,14 @@ function profile(svg, height) {
     node('path',{d:line,class:'profile-line'}),
   );
   if (svg.id === 'player-profile') {
+    const clip = node('clipPath',{id:'profile-completed-clip'});
+    clip.append(node('rect',{id:'profile-completed',x:0,y:0,width:0,height}));
+    const defs = node('defs',{});defs.append(clip);svg.prepend(defs);
+    svg.append(node('path',{d:line+` L640,${height} L0,${height} Z`,class:'profile-completed','clip-path':'url(#profile-completed-clip)'}));
     svg.prepend(node('rect',{id:'profile-range',class:'profile-range',x:0,y:0,width:0,height}));
     svg.append(node('line',{id:'profile-cursor',x1:0,x2:0,y1:0,y2:height,stroke:'#f2efe5','stroke-width':2}));
+    svg.append(node('ellipse',{id:'profile-dot',cx:0,cy:height-5,rx:4,ry:7,fill:'#fff'}));
+    svg.dataset.low = low;svg.dataset.high = high;
   }
 }
 function drawMap(svg, rider = false) {
@@ -318,13 +336,40 @@ function selectSection(id) {
   const chapter = analysis?.chapters.find(c=>c.id === id);
   if (chapter) seekTo(chapter.startM,id);
 }
-// Read-only projection for the upcoming HUD; no new clock or persisted state.
+// Read-only projection for the HUD; no new clock or persisted state.
 export function currentRouteProgress() {
   return routeProgress(analysis,distance,{mode,estimate:simulation?.routeTime,
     trial:simulation?.status === 'available' ? simulation.snapshot() : null,
     recorded:mode === 'relive' ? relive.actual() : null});
 }
+function renderJourney() {
+  const p = currentRouteProgress();
+  const value = (n, digits = 0) => Number.isFinite(n) ? n.toLocaleString('en-GB',{
+    minimumFractionDigits:digits,maximumFractionDigits:digits,useGrouping:false}) : '—';
+  const time = n => Number.isFinite(n) ? duration(n).slice(0,-3) : '—';
+  text('journey-distance',value(p.distance.coveredKm,1));
+  text('journey-distance-left',value(p.distance.remainingKm,1));
+  text('journey-ascent',value(p.ascent.completedM));
+  text('journey-ascent-left',value(p.ascent.remainingM));
+  text('journey-time',time(p.time.elapsedSeconds));
+  text('journey-time-left',time(p.time.remainingSeconds));
+  text('journey-time-label',mode === 'relive' ? 'Recorded time' : 'Ride time · est.');
+  text('journey-time-in',mode === 'relive' ? 'source · h:mm' : 'time in · h:mm');
+  text('journey-time-remaining',mode === 'relive' ? 'recorded left' : 'left');
+  text('journey-basis',mode === 'relive' ? 'Recording · whole-route distance & ascent unavailable' :
+    mode === 'experiment' ? 'Whole route · time unknown with live choices' :
+    p.time.status !== 'available' ? 'Whole route · time estimate unavailable' :
+    'Whole route · steady estimate');
+  if (p.ascent.status === 'uncertain') text('journey-basis',$('journey-basis').textContent+' · ascent uncertain');
+  const climb = mode !== 'relive' && insights?.status === 'available' && !insights.finished &&
+    insights.current.kind === 'ascent' && analysis.climbs.some(c=>c.chapterId === insights.current.id);
+  $('current-climb').hidden = !climb;
+  if (climb) text('current-climb',insights.remaining.inputAnomaly ? 'Current climb · elevation uncertain ↗' :
+    `Current climb · ${km(insights.remaining.distanceM)} · ${format(insights.remaining.ascentM)} m ascent remaining ↗`);
+  $('journey-hud').dataset.mode = mode;
+}
 function renderCockpit() {
+  renderJourney();
   $('player').classList.toggle('reliving',mode === 'relive');
   if (mode === 'relive') {
     delete $('ride-notice').dataset.state;
@@ -560,6 +605,11 @@ function updatePosition(force = false) {
   $('seek').value = Math.round(ratio*1000);
   $('profile-cursor')?.setAttribute('x1',ratio*640);
   $('profile-cursor')?.setAttribute('x2',ratio*640);
+  $('profile-completed')?.setAttribute('width',ratio*640);
+  $('profile-dot')?.setAttribute('cx',ratio*640);
+  $('profile-dot')?.setAttribute('rx',3*640/Math.max(1,$('player-profile').clientWidth));
+  const profileLow = Number($('player-profile').dataset.low), profileHigh = Number($('player-profile').dataset.high);
+  $('profile-dot')?.setAttribute('cy',95-(p.rawElevationM-profileLow)/(profileHigh-profileLow || 1)*88);
   $('position').value = `${(distance/1000).toFixed(1)} km`;
   $('height').value = `${format(p.rawElevationM)} m`;
   $('progress').textContent = `${(distance/1000).toFixed(1)} km`;
@@ -951,6 +1001,7 @@ function finishScrub() {
 }
 function cancelScrub(restorePlayback = true) {
   if (!scrub) return;
+  cancelledPointerId = scrub.pointerId;
   const valid = currentScrub(), saved = releaseScrub();
   if (!valid) return;
   distance = saved.distance;notice = saved.notice;
@@ -1028,11 +1079,27 @@ $('profile-close').addEventListener('click',()=>{
   cancelScrub(false);
   $('profile-panel').hidden = true;$('profile-toggle').setAttribute('aria-expanded','false');$('profile-toggle').focus();
 });
+let profileDetailsOpener = $('profile-details-toggle');
 $('profile-details-toggle').addEventListener('click',()=>{
   const details = $('profile-details');
   details.hidden = !details.hidden;
   $('profile-details-toggle').setAttribute('aria-expanded',String(!details.hidden));
-  if (!details.hidden) $('profile-details-toggle').scrollIntoView({block:'nearest'});
+  if (!details.hidden) {
+    profileDetailsOpener = $('profile-details-toggle');
+    $('profile-details-close').focus();
+  }
+});
+$('profile-details-close').addEventListener('click',()=>{
+  $('profile-details').hidden = true;$('profile-details-toggle').setAttribute('aria-expanded','false');
+  (profileDetailsOpener.hidden ? $('profile-details-toggle') : profileDetailsOpener).focus();
+});
+$('current-climb').addEventListener('click',()=>{
+  profileDetailsOpener = $('current-climb');
+  $('profile-panel').hidden = false;$('profile-toggle').setAttribute('aria-expanded','true');
+  $('profile-details').hidden = false;$('profile-details-toggle').setAttribute('aria-expanded','true');
+  // Inspect the actual current climb without seeking or resetting a trial.
+  selectedChapterId = insights.current.id;renderInsights();
+  $('section-detail').tabIndex = -1;$('section-detail').focus();
 });
 for (const button of document.querySelectorAll('[data-frame]'))
   button.addEventListener('click',()=>{pause();frameRoute(button.dataset.frame);});
@@ -1048,6 +1115,15 @@ for (const [button,panel] of [
 });
 $('tools-close').addEventListener('click',()=>{
   $('tools-panel').hidden = true;$('tools-toggle').setAttribute('aria-expanded','false');$('tools-toggle').focus();
+});
+// Non-modal sheets must not obscure keyboard focus when the reader leaves
+// them. Preserve that new focus; only explicit Close returns it to the opener.
+$('player').addEventListener('focusin',event=>{
+  for (const [panel,toggle] of [['tools-panel','tools-toggle'],['profile-details','profile-details-toggle']]) {
+    if (!$(panel).hidden && !$(panel).contains(event.target) && event.target !== $(toggle)) {
+      $(panel).hidden = true;$(toggle).setAttribute('aria-expanded','false');
+    }
+  }
 });
 $('camera').addEventListener('change',e=>{pause();frameRoute(e.target.value);});
 $('offline').checked = params.get('terrain') === 'off';
@@ -1128,6 +1204,9 @@ reduced.addEventListener('change',()=>pause());
 document.addEventListener('keydown',e=>{
   if (e.key !== 'Escape' || !inPlayer) return;
   if (scrub) {e.preventDefault();cancelScrub();return;}
+  if (!$('profile-details').hidden && !$('profile-panel').hidden) {
+    e.preventDefault();$('profile-details-close').click();return;
+  }
   for (const [panel,toggle] of [['tools-panel','tools-toggle'],['profile-panel','profile-toggle']]) {
     if (!$(panel).hidden) {
       $(panel).hidden = true;$(toggle).setAttribute('aria-expanded','false');$(toggle).focus();return;
@@ -1210,6 +1289,8 @@ const relive = installRideRelive({
   },
 });
 $('ride-mode').add(new Option('Relive · recorded source time','relive'));
+// Replay is a sibling option, not nested under the Experiment disclosure.
+$('experiment-panel').after($('relive-sheet'));
 relive.root.addEventListener('toggle',()=>{
   if(relive.root.open && !privateView)beginPrivate();
 });

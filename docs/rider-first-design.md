@@ -1,4 +1,314 @@
-# Rider-first preview · kotr27-n00.1 / n00.10 correction
+# Journey-progress HUD · kotr27-nvn.11
+
+## Current disposition and scrub integration correction (2026-12-01)
+
+**Uncommitted, awaiting another fresh independent review.** At 11:49Z the user
+approved treating only the historical unreproduced comparison timeout as a
+**disclosed limitation**, rather than requiring its root cause before release.
+Its cause is still unknown; no repair is claimed, and the failures below remain
+evidence. Fresh independent review and integration must pass; every new failure
+still blocks. Recovery remains **2/2 plus the one approved extra diagnostic
+consumed**, not reset. This correction addresses a new demonstrated integration
+gap, not another historical-timeout diagnostic.
+
+Fresh reviewer `e3dceb81` reported **99 passes / 2 failures**: both desktop and
+phone transactional scrub cases stopped at the obsolete assertion requiring
+visible native terrain on every render. That rejected the independently accepted
+`.9` truthful current-SVG handoff during missing native route ink. The reviewer
+also observed the comparison journey pass once in 68.32s; this is not a timeout
+root-cause finding. Independent review evidence:
+`/tmp/kotr27-nvn11-review-20261201-fresh/`.
+
+The correction changes only `tests/rider-home.mjs` and this document:
+
+- Reuses `observeBobPixels`, with an optional read-only composition callback;
+  its existing WebGL pixel readback, actual SVG path/CTM rasterization and
+  composed marker hit testing are unchanged. Existing marker tests keep their
+  default behavior. Accepted application/renderer/camera source is untouched.
+- Checks every observed native-render and owner-RAF scrub composition: supported
+  current route identity/geometry, exact presented/profile/map distance, visible
+  marker, actual route ink within the unchanged **1.5 CSS px**, and enabled,
+  hit-testable viewpoint/zoom controls. Native drawn-route identity must match.
+  Loading/unsupported/blank/stale/occluded samples cannot pass as a fallback.
+  Both native and SVG surfaces must actually occur. Negative controls reject
+  wrong identity/distance, hidden/missing ink, loading, unusable controls and
+  1.5001px error. Existing viewpoint/zoom and accounting assertions remain.
+- Raw failed-native draws are retained, not discarded or relabelled successes.
+  Pixel readback is primed before arming assertions. The scrub observation window
+  pauses only while the deliberately opened optional Experiment sheet configures
+  coast, resuming after its dismissal **before** the next pointerdown. Full raw
+  pixel/composition evidence includes that sheet interval; an intentionally
+  covering secondary sheet is not misrepresented as a presented scrub surface.
+- No route/back, seek/cancel, hidden-tab, native-range or enlarged-text tail was
+  removed. Both complete tests now reached and passed all those formerly
+  unexecuted tails, including stale pointer-release fences and clock cancellation.
+
+One focused execution after the meaningful correction, no retry:
+
+```sh
+node --check tests/rider-home.mjs
+git --no-pager diff --check -- tests/rider-home.mjs
+RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-nvn11-scrub-surfaces-20261201-correction node --test --test-name-pattern='^built transactional scrub (1440|375):' tests/rider-home.mjs
+# 2 passed / 0 failed; desktop 9.95s, phone 7.81s, suite 17.92s.
+```
+
+Desktop: **129** checked compositions (93 native / 36 SVG), with **15** raw native
+missing/misaligned-ink draws retained. Phone: **178** (149 native / 29 SVG), with
+**12** such raw native draws retained. Every checked composition matched current
+geometry/distance, had usable controls, and was within **0.708px** of route ink.
+Both tails ended at 9 seeks / 14 comparison clears, with no browser JS exception.
+The evidence directory contains `scrub-{1440,375}-surfaces.json` and new initial,
+preview and 200%-text screenshots. Desktop/phone preview and enlarged-phone
+controls screenshots were inspected: the visible marker is above the compact
+HUD; enlarged paired values and controls remain readable in the scrolling flow.
+
+No new concrete failure was observed in this focused run; this is implementer
+evidence, **not** independent PASS or complete integration qualification. The
+historical half-screen proxy remains false (343.67 < 406); current 40% section
+checks and actual visual evidence support usability, not a claim that the old
+threshold passed. No offline test resolution, Safari/physical-device qualification
+or new replay-suite result is claimed. No task/index/commit/closure writes.
+
+## Historical approved paired diagnostic (2026-12-01, before disposition)
+
+**Outcome at that time: BLOCKED, uncommitted; timeout cause unknown.** The
+explicitly approved extra diagnostic was consumed once, with one pre-HUD run
+and one candidate run. Both passed; neither reproduced the historical failure,
+so neither establishes a fix. No implementation or harness change is justified
+by this result. The Details keyboard correction remains the one resolved review
+blocker; comparison reliability remains the one unresolved blocker. Historical
+nonprogress recovery remains **2/2 consumed**, plus this one authorized extra
+attempt. No further browser run or speculative correction followed it.
+
+### Reproducible source and execution evidence
+
+Evidence root: `/tmp/kotr27-nvn11-paired-20261201-C0vzw1/`.
+Temporary diagnostic tools: `/tmp/kotr27-nvn11-pair-tools-20261201/`.
+`provenance.json`, per-member `source-hashes.json` / `build-hashes.json`, original
+and instrumented harness copies, `test-output.txt`, and `analysis.json` retain
+the exact inputs and observations. Each of eight `browser-N/` directories has
+CDP command/response records, lifecycle/network/resource records, a CPU profile,
+timeline trace, browser version and completion summary.
+
+- Baseline: accepted HEAD `bf561e7ac735fc24dcdc7acbe90e2a3a691226a8`,
+  including accepted renderer/cache/marker changes, **not** historical `2dcac7a`.
+  Candidate: current pending HUD against that HEAD. Incoming full diff SHA-256
+  `f7ac6f418c2073d84f238e6981402c2bb1b464118fb3b6234ec2b7424c2109b4`.
+- Separate public-source snapshots and each snapshot's unchanged repository
+  `build()` produced isolated actual built roots. Only copied browser harnesses
+  were instrumented. No source overwrite, new Git worktree, private intake,
+  user-browser connection, command-timeout increase or assertion edit occurred.
+  Corresponding comparison tests retain their existing UI-navigation/layout
+  differences; these are not claimed to be byte-identical workloads.
+- Pre-HUD source/output graph SHA-256:
+  `4bae0f63f6cba41586230bad543709d4fde473b930392b6e83a9fd04c78b06b1` /
+  `5f8dd30aef760314ff6128d48ace21d6e5d54fbc2be336e02fd66707f285997f`.
+  Candidate source/output:
+  `b29e52a89274c6c1575f4f9c859edfa5bd991e55f00057dcdbfa36059a94c611` /
+  `ec881b22383732fba019ec9888a6ec25190d33e3be065c43aabf1e418767add6`.
+- Node `v26.10.0`, isolated Chrome `158.0.8127.88`, Darwin. All four terrain
+  instances loaded pinned Mapbox GL JS `v2.15.0`, 985,978 bytes, SHA-256
+  `302ee91531bc123693caa52eb74f71a2fb9ff61311f54d59ec3c04325dc5b2f7`.
+
+```sh
+node --check /tmp/kotr27-nvn11-pair-tools-20261201/observe.mjs
+node --check /tmp/kotr27-nvn11-pair-tools-20261201/run.mjs
+node /tmp/kotr27-nvn11-pair-tools-20261201/run.mjs
+# Exactly once per member:
+# node --test --test-name-pattern=^built baseline: <snapshot>/tests/rider-home.mjs
+# KOTR_INTEGRATION_BUILD=<member-build>; isolated evidence/observer enabled.
+# Pre-HUD: 1 passed, 56.97s test / 59.15s suite.
+# Candidate: 1 passed, 57.51s test / 60.18s suite. Neither retried.
+```
+
+### What the capture does and does not establish
+
+All 2,628 sent CDP commands received responses with live matching owners; no
+timeouts, orphan responses, unanswered commands, CDP errors, JS exceptions or
+browser crashes were recorded. Comparison-state evaluations peaked at 100.78ms
+pre-HUD and 127.84ms candidate (candidate phone 2D command 157). The longest
+evaluation was a deliberate terrain-readiness promise, 1,381.72ms. Heartbeat
+gaps stayed below 906ms. All traces completed (431,387 events total); the longest
+captured FunctionCall/Layout/Paint/UpdateLayoutTree/EvaluateScript event was
+89.18ms pre-HUD and 65.38ms candidate. Profiles do not show a sustained stall in
+these successful runs. Two pre-HUD and three candidate satellite requests were
+explicitly cancelled (`net::ERR_ABORTED`); no causal link to the missing failure
+is established. High host swap use (~24,808MB of 25,600MB) was observed throughout,
+also without evidence that it caused the historical timeout. Instrumentation
+itself can affect timing. No failing call or failure stack was captured.
+
+The four cases per member exercised desktop/phone × 2D/terrain comparison,
+pause/rate/coast/stall/resume, repin/remove/restart and invalidation. Candidate
+motion samples: 119/120 2D frames, 720/721 terrain frames, p95 18.5/18.4/18.1/17.8ms,
+zero hidden-map samples and zero status changes during those sample windows.
+New built-root desktop/phone terrain hard-gap screenshots and the phone 200%
+Details screenshot were inspected: the marker is above the bounded HUD, paired
+values remain readable, and enlarged Details uses its scrollable sheet. These
+are observations, not a fresh independent marker-alignment or keyboard PASS.
+Candidate phone clear-landscape measurement was 353.67px of 812px. Historical
+landscape-height/offline-elapsed failures are not waived by this narrower run;
+offline, Safari, physical devices and native GUI fullscreen were not rerun here.
+
+Only this durable evidence section changed in the project during this attempt.
+Accepted `js/`, `tools/`, `tests/browser.mjs` and `docs/route-flyover.md` remained
+clean against HEAD; index stayed empty and Beads JSONL retained SHA-256
+`a9c65d3f3eed44d0f268a1f228d64b336255c2e09e8612c3fb1813bfea6a5ff8`.
+No Beads write, claim, commit, close, branch switch, push or release occurred.
+The November sections below are historical: `.9` is now accepted at this HEAD,
+not parked. Fresh independent review remains required before finalization.
+
+## Historical corrective pass after independent FAIL (2026-11-30)
+
+**Status at that time: stopped uncommitted, one blocker resolved, one remains. Fresh independent
+review is required; the earlier implementer test passes below are not acceptance.**
+
+1. **Details keyboard entry corrected.** The opener now transfers focus into
+   the sheet, so Space → Tab reaches its seek control rather than dismissing
+   the sheet at `profile-close`. Escape closes Details, leaves the profile open,
+   and returns to the opener. Explicit Close also returns there; Shift+Tab out
+   still dismisses the non-modal sheet without stealing the new focus. A current
+   climb opener is retained for return, with a Details fallback if it disappears.
+   The new regression uses actual CDP Space/Tab/ArrowRight/Escape/Shift+Tab, never
+   programmatic focus inside the sheet. It failed at all three sizes before the
+   fix and now passes at 1440px, 375px and 375px/200%. Screenshots were inspected.
+2. **Comparison completion was BLOCKED at that time.** Independent review observed the
+   15-second `Runtime.evaluate` timeout again. One opt-in diagnostic execution
+   recorded bounded command/lifecycle/heartbeat rings and was prepared to capture
+   a debugger stack on failure, without changing the timeout, model or clock.
+   All four journeys completed in 44.6s, so no failure stack was captured.
+   Both 2D instances recorded hidden/visible transitions; no freeze/resume event
+   or failed command was recorded. This does **not** establish the prior timeout's
+   cause or demonstrate a repair. No second probe, speculative comparison fix,
+   timeout increase or repeated-until-green run was performed.
+
+Commands and actual results:
+
+```sh
+node --test --test-name-pattern='built Details keyboard entry' tests/rider-home.mjs
+# Before fix: all three size subtests failed on retained opener focus.
+RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-nvn11-correction-20261130-keyboard node --test --test-name-pattern='built Details keyboard entry|built journey HUD|built 375px enlarged|built sections:' tests/rider-home.mjs
+# After fix: 7/7 passed, including the three keyboard size subtests.
+KOTR_COMPARISON_DIAGNOSTIC=1 RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-nvn11-correction-20261130-comparison-probe node --test --test-name-pattern='built baseline:' tests/rider-home.mjs
+# One diagnostic run passed; causality and reliable completion remain unresolved.
+```
+
+Keyboard screenshots: `/tmp/kotr27-nvn11-correction-20261130-keyboard/`.
+Bounded probe records:
+`/tmp/kotr27-nvn11-correction-20261130-comparison-probe/comparison-diagnostic.json`.
+The diagnostic is opt-in and captures only this public built fixture. Its failure
+stack path was not exercised in the successful probe. Recovery remains **2/2
+consumed**, not reset. This pass changes only the app, focused home tests and this
+evidence summary; no camera, physics, cache, Beads, index or commit changes.
+
+## Current built-home design and evidence (2026-11-30)
+
+This section supersedes the historical prototype description below. The current
+shared homepage uses the accepted `.10` steady model, not a 90-second animation.
+Implementation is uncommitted pending independent review.
+
+- One 680px-bounded, bottom-centred surface groups **Distance / Ride time · est. /
+  Climbing** into three paired columns. Values come exclusively from
+  `currentRouteProgress()`: whole-route km covered/left, h:mm in/left, and
+  cumulative positive-window metres climbed/left. Tabular text updates at the
+  existing HUD cadence; there is no number tween or new estimator.
+- Experiment keeps whole-route distance/ascent but displays unknown whole-route
+  time, rather than substituting its trial clock. The trial clock, watts,
+  cadence, gear and effort/coast controls live once under **Options → Experiment
+  · optional**. Replay is a sibling option, uses a recorded-time heading, and
+  leaves unavailable whole-route distance/ascent as dashes. Uncertain ascent and
+  unavailable estimates are explicitly labelled, not zero-filled.
+- The integrated 44px elevation scrub has a muted completed fill and a current
+  dot using the same presented distance as the map. Pointer/touch capture,
+  keyboard seek, Escape cancellation, reduced motion and the existing one-clock
+  accounting remain. Cancelling a captured gesture also fences its compatibility
+  click: releasing over newly revealed Fly after Back must not reopen the player.
+- Only an actual detected climb gets the quiet **Current climb** line. Remaining
+  climb distance/ascent comes from existing insights; no verified name is
+  available, so no algorithmic section number or summit claim is promoted.
+  The line opens current-section details without seeking or changing the six
+  values' scope. Flat/descent/finished states remove the line.
+- Route details and Options are bounded scrollable sheets, not a second stack
+  of panels. Explicit Close restores opener focus; keyboard focus leaving a
+  non-modal sheet dismisses it without moving that focus. Enlarged text/short
+  viewports use a font-relative container query to place the landscape in flow
+  before the HUD instead of covering its marker. All controls remain reachable
+  by scrolling; simultaneous visibility of every disclosure is not promised.
+  Attribution stays with the map. Camera/physics/cache source files are unchanged.
+
+### Actual browser observations
+
+New, isolated Chrome/CDP built `/kotr27/` evidence:
+
+- `/tmp/kotr27-nvn11-20261130-final/`: `nvn11-{1440,375,320}-playing.png`,
+  `-moving-later.png`, `-text200.png`, `-text200-options.png`, plus comparison,
+  unavailable, seek and landing captures.
+- `/tmp/kotr27-nvn11-20261130-final-corrections/`: enlarged navigation/sections.
+- `/tmp/kotr27-nvn11-20261130-final-views/`: four presets, playback and compact
+  disclosure controls. Earlier `journey-a` through `journey-g` directories are
+  development evidence, not overwritten historical captures.
+
+Inspected actual desktop 1440×900, phone 375×812 and narrow 320×740 images, plus
+200% CSS text. The paired baselines stay aligned; 320px enlarged labels no longer
+split their words or collide. Enlarged controls wrap and scroll rather than
+clipping. Default desktop/375 terrain remains the dominant background; the
+presented marker was above the HUD (bottom 460 vs HUD top 553.6 desktop; bottom
+416 vs HUD top 443.9 phone). This is **not** a marker-to-road alignment claim:
+the parked `.9` regression remains unchanged and excluded.
+
+During real 16× playback the new HUD run advanced about 49m desktop / 43m phone
+over its first 1.4s observation, with unchanged playbar coordinates. Paused API
+values, profile dot and completed-fill position reconciled exactly. The full
+comparison loop observed 720 rendered frames per 12s terrain interval on both
+sizes, p95 intervals 18.7/18.3ms, zero hidden-map samples, zero distance mismatches
+and zero repeated status announcements. All four presets, moving zoom, route
+reset, actual mouse/keyboard/touch seek and cancellation passed.
+
+### Validation and limits
+
+Pre-review implementer coverage: **85 distinct tests passed across the groups below**.
+The 14-case home run first passed 12; the two stale layout/navigation assertions
+were corrected for the new disclosed-sheet workflow and separately passed.
+Old half-screen cockpit assertions now reserve 40% for the clear landscape plus
+profile where whole-route pairs add persistent content; native hit checks and
+mechanics/accounting requirements remain, rather than testing hidden controls.
+
+```sh
+node --test tests/ride-insights.mjs tests/ride-simulation.mjs tests/route-time.mjs tests/ride-comparison.mjs
+# 49 passed
+node --test tests/release.mjs tests/site-shell.mjs
+# 8 passed; 74 offline resources, seven identities and all 15 pack files retained
+node --test --test-name-pattern='built journey HUD|built baseline:|built sections:|built 375px enlarged|built cockpit:|built route progress|built unavailable UX|built transactional scrub|built playback continuity|built camera layout|built root:' tests/rider-home.mjs
+# 12 passed initially; the two corrected cases below complete these 14
+node --test --test-name-pattern='built sections:|built 375px enlarged' tests/rider-home.mjs
+# 2 passed
+node --test --test-name-pattern='built four viewpoints|built compact cockpit' tests/rider-home.mjs
+# 4 passed
+node --test tests/ride-relive-browser.mjs
+# 10 passed; synthetic recordings only
+```
+
+Browser evidence commands set `RIDE_EXPLORER_EVIDENCE_DIR` to the unique
+directories above. Syntax checks and scoped `git diff --check` pass.
+The comparison test's final run took 70.3s; an earlier development run had a
+15s Runtime.evaluate timeout of unresolved cause. It was not presumed unrelated
+or accepted as a pass; subsequent runs followed concrete layout/navigation fixes.
+
+Nonprogress recovery consumed **2/2**: bounded details removed invalid oversized
+section framing; gesture-click fencing resolved the reproducible touch
+Back/re-entry failure after scrolling alone did not. Both restored measurable
+progress. No Beads writes, commit, branch change, model/configuration change,
+private intake, or sibling checkout access occurred. A preservation probe found
+`python` unavailable; the equivalent read-only Node probe succeeded.
+
+Safari, physical devices and native GUI fullscreen were **not tested here**;
+fullscreen controls/code were not removed. This is finite Chrome interaction
+and screenshot evidence, not universal smoothness or device qualification.
+Independent review remains required. The parked 127-line rendered-bob addition
+and `docs/route-flyover.md` retain their incoming bytes.
+
+---
+
+# Historical rider-first preview · kotr27-n00.1 / n00.10 correction
 
 **Owner approval is pending.** This is an isolated design prototype, not a
 production redesign, itinerary assignment or deployment. Independent review

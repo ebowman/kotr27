@@ -306,7 +306,12 @@ for(const width of [1440,375])test(`built Relive ${width}: source samples, pause
   const spatial=await f.js(`document.querySelector('.player-bottom').getBoundingClientRect().top-document.querySelector('.player-status').getBoundingClientRect().bottom`);
   const compactProfile=await f.js(`document.getElementById('profile-panel').getBoundingClientRect().height`);
   assert.ok(compactProfile>0 && compactProfile<=100,'Profile is now persistent by default');
-  assert.ok(spatial+compactProfile>=(width===375?812:900)/2,JSON.stringify({width,spatial,compactProfile}));
+  // Whole-route pairs now remain visible instead of the old mechanics row.
+  // Retain a substantial landscape strip plus the compact profile, not the
+  // retired cockpit's exact half-screen budget.
+  assert.ok(spatial+compactProfile>=(width===375?812:900)*.4,JSON.stringify({width,spatial,compactProfile}));
+  assert.equal(await f.js(`document.getElementById('journey-time-label').textContent`),'Recorded time');
+  assert.equal(await f.js(`document.getElementById('journey-distance').textContent`),'—');
   await f.screenshot(`relive-${width}-sample`);
   await f.pointer('#play');await until(async()=>Number((await f.state()).seconds)>2.25);await f.pointer('#play');
   s=await f.state();assert.equal(s.power,'— W');assert.ok(Number(s.seconds)<4,'1× source clock, not movie fraction');

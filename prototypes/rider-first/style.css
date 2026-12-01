@@ -322,3 +322,79 @@ dialog p{margin:18px 0 24px}
 .reliving #section-detail,.reliving #road-transition,.reliving #retry-section,
 .reliving #profile-panel>p:not(#profile-help){display:none}
 .reliving #player-map{padding-bottom:210px}
+
+/* Journey HUD: paired typography, one surface, no competing gauges. */
+#journey-hud{background:#102e29f5;border-color:#91aa9670;border-radius:12px;box-shadow:0 10px 40px #081c1940;overflow:visible}
+.player-bottom{width:min(680px,calc(100% - 48px))}
+.journey-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:12px 20px 0;gap:3px 20px;font-variant-numeric:tabular-nums}
+.journey-metrics>div{min-width:0;display:grid;grid-template-rows:subgrid;grid-row:span 3;grid-template-columns:max-content minmax(0,1fr);column-gap:6px;align-items:baseline}
+.journey-metrics>div>h2,.journey-metrics>div>p{grid-column:1/-1}
+.journey-metrics>div>strong{grid-row:2;grid-column:1}
+.journey-metrics>div>small{grid-row:2;grid-column:2}
+.journey-metrics h2{font-size:.65rem;letter-spacing:.1em;text-transform:uppercase;font-weight:500;color:#c2d0c7;margin:0 0 3px;overflow-wrap:anywhere}
+.journey-metrics strong{display:block;font-size:clamp(1rem,2.8vw,1.8rem);font-weight:500;line-height:1.15;letter-spacing:-.025em;white-space:nowrap}
+.journey-metrics small{display:block;font-size:.7rem;color:#ced9d1;margin:3px 0}
+.journey-metrics p{font-size:.8rem;margin:6px 0 0;color:#e0e8e1}
+.journey-metrics p span:first-child{font-weight:600}
+.journey-context{padding:4px 20px 0;height:4rem;display:flex;flex-direction:column;justify-content:start}
+#journey-basis{font-size:.65rem;color:#bfcec5}
+#current-climb{padding:2px 0;min-height:44px;text-align:left;font-size:.75rem;color:#edcf93;text-decoration:underline;text-decoration-color:#edcf9360;text-underline-offset:4px}
+#journey-hud #profile-panel{background:transparent;border:0;box-shadow:none;padding:0 20px;margin:0;border-radius:0}
+#journey-hud .playbar{background:transparent;border:0;box-shadow:none;padding:8px 12px;border-top:1px solid #91aa9633;border-radius:0 0 12px 12px;gap:4px}
+#journey-hud .playbar .primary{border-radius:6px;min-width:100px}
+#player-profile{height:44px;overflow:visible}
+#player-profile .profile-line{stroke:#c7d3c9;stroke-width:1.5}
+#player-profile .profile-fill{fill:#c7d3c91c}
+.profile-completed{fill:#b39b6455}
+#profile-cursor{stroke:#e3ca93;stroke-width:1}
+#profile-dot{stroke:#102e29;stroke-width:1.5}
+#profile-range{visibility:hidden}
+#profile-panel:has(#profile-details:not([hidden])) #profile-range{visibility:visible}
+#profile-details{position:fixed;z-index:3;right:16px;bottom:170px;width:min(480px,calc(100vw - 32px));max-height:calc(100dvh - 210px);padding:12px;background:#102e29;border:1px solid #91aa9670;border-radius:12px;box-shadow:0 12px 50px #061d1c99;overscroll-behavior:contain}
+#experiment-panel{border-bottom:1px solid #91aa9640;margin-bottom:12px}
+#experiment-panel summary{font-weight:600;color:#edcf93}
+#experiment-panel #cockpit{padding:8px 0;border:0;background:transparent;box-shadow:none}
+#experiment-panel .ride-actions{display:flex;flex-wrap:wrap}
+#experiment-panel .efforts{flex:1;min-width:min(100%,16rem)}
+#tools-panel{position:fixed;z-index:4;right:16px;bottom:90px;width:min(440px,calc(100vw - 32px));max-height:calc(100dvh - 120px);overflow-y:auto;overscroll-behavior:contain;border-radius:12px;box-shadow:0 12px 50px #061d1c99}
+/* Fixed positioning must be relative to the viewport, not the old transform. */
+.player-bottom{transform:none}
+.player-status{margin-bottom:24px;max-width:min(560px,calc(100% - 48px))}
+.player-credit{margin-top:6px}
+@media(max-width:800px){
+  .player-bottom,.online .player-bottom{width:calc(100% - 24px);margin-bottom:30px}
+  .journey-metrics{padding:12px 12px 0;gap:8px}
+  .journey-metrics strong{font-size:clamp(1rem,5.5vw,1.4rem)}
+  .journey-metrics h2{font-size:.6rem;letter-spacing:0}
+  .journey-metrics small{font-size:.65rem}
+  .journey-metrics p{font-size:.7rem}
+  .journey-context{padding:4px 12px 0;height:4rem}
+  #journey-hud #profile-panel{padding:0 12px}
+  #journey-hud .playbar{padding:6px;gap:0}
+  #journey-hud .playbar .primary{min-width:70px}
+  #journey-hud .playback-rate{font-size:.65rem}
+  .player-status{max-width:calc(100% - 24px);margin-bottom:24px}
+  #tools-panel{right:12px;bottom:90px;width:calc(100vw - 24px)}
+  .player-bottom:has(#comparison-hud:not([hidden])),.online .player-bottom:has(#comparison-hud:not([hidden])){margin-bottom:30px}
+}
+/* Font-relative container queries reflow synchronously at enlarged text.
+   No observer-driven focus jump, and disclosure never resizes the terrain. */
+#player{container:ride-viewport / size}
+@container ride-viewport (max-height:40rem){
+  #player-surface{position:relative;inset:auto;height:100dvh;flex-shrink:0;order:3;margin:0 0 16px;overflow:hidden}
+  .player-header{order:0}
+  .camera-distance{order:1}
+  .player-status{order:2}
+  .player-bottom{order:4}
+  #player-map{padding:8px}
+  #player .mapboxgl-ctrl-top-right{top:8px!important}
+  .journey-context{height:auto;min-height:4rem}
+  .journey-metrics>div{grid-row:span 4;grid-template-columns:minmax(0,1fr)}
+  .journey-metrics>div>strong,.journey-metrics>div>small{grid-column:1;grid-row:auto}
+}
+#profile-details,#tools-panel{scroll-padding-block:5rem 1rem}
+@media(max-width:360px){
+  @container ride-viewport (max-height:40rem){
+    .journey-metrics h2{font-size:.55rem;letter-spacing:-.025em}
+  }
+}

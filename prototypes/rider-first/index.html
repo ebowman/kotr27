@@ -89,10 +89,18 @@
       <span id="ride-notice" role="status">Paused</span>
     </div>
     <div class="player-bottom">
+      <div id="journey-hud" class="glass">
+      <section class="journey-metrics" aria-label="Whole-route progress" aria-live="off">
+        <div><h2>Distance</h2><strong id="journey-distance">—</strong><small>km covered</small><p><span id="journey-distance-left">—</span> km left</p></div>
+        <div><h2 id="journey-time-label">Ride time · est.</h2><strong id="journey-time">—</strong><small id="journey-time-in">time in</small><p><span id="journey-time-left">—</span> <span id="journey-time-remaining">left</span></p></div>
+        <div><h2>Climbing</h2><strong id="journey-ascent">—</strong><small>m climbed</small><p><span id="journey-ascent-left">—</span> m left</p></div>
+      </section>
+      <div class="journey-context"><span id="journey-basis">Whole route · steady estimate</span><button id="current-climb" hidden aria-controls="profile-details">Current climb</button></div>
       <section id="profile-panel" class="glass" aria-label="Elevation profile">
         <div class="profile-heading"><span>Drag elevation <output id="height" aria-live="off"></output></span><button id="profile-details-toggle" aria-expanded="false" aria-controls="profile-details">Details</button><button id="profile-close" aria-label="Collapse elevation profile">−</button></div>
         <svg id="player-profile" viewBox="0 0 640 100" preserveAspectRatio="none" role="slider" tabindex="0" aria-label="Seek on elevation profile" aria-valuemin="0" aria-valuemax="1000" aria-valuenow="0" aria-describedby="profile-help"></svg>
         <div id="profile-details" hidden>
+        <div class="sheet-heading"><h2>Route details</h2><button id="profile-details-close" aria-label="Close route details">Close ×</button></div>
         <label for="seek" class="sr-only">Position along route</label>
         <input id="seek" type="range" min="0" max="1000" value="0">
         <div class="profile-scale"><span>Start</span><output id="position" aria-live="off"></output><span>Finish</span></div>
@@ -149,10 +157,12 @@
         <button id="play" class="primary" aria-label="Play route preview">▶ <span>Play</span></button>
         <label class="playback-rate">Playback<select id="playback-rate" aria-label="Playback rate, not riding speed"><option value="1">1×</option><option value="4">4×</option><option value="16" selected>16×</option><option value="60">60×</option></select></label>
         <button id="profile-toggle" aria-expanded="true" aria-controls="profile-panel">Profile <span aria-hidden="true">⌃</span></button>
-        <button id="tools-toggle" aria-expanded="false" aria-controls="tools-panel" aria-label="Rider setup and player options">Setup</button>
+        <button id="tools-toggle" aria-expanded="false" aria-controls="tools-panel" aria-label="Rider setup and player options">Options</button>
+      </div>
       </div>
       <section id="tools-panel" class="glass" aria-label="Player options" hidden>
-        <div class="sheet-heading"><h2>Ride setup</h2><button id="tools-close" aria-label="Close ride setup">Close ×</button></div>
+        <div class="sheet-heading"><h2>Options</h2><button id="tools-close" aria-label="Close ride setup">Close ×</button></div>
+        <details id="experiment-panel"><summary>Experiment · optional</summary><p>Try live effort and gearing. Route distance and climbing stay whole-route; time below is this trial, not an arrival forecast.</p></details>
         <details><summary>About the camera approximation</summary><p>Chase, Birds-eye, Side and Cinematic show satellite imagery and approximate terrain, not Street View. Birds-eye is the default; unsupported or retired camera selections fall back to Birds-eye. Road surfaces and road cuts are not modeled. Zoom changes viewing distance, not terrain detail or riding speed. A new route resets the view and viewing distance.</p></details>
         <label>Mode <select id="ride-mode"><option value="explore">Steady ride · 75%</option><option value="experiment">Experiment · live choices</option></select></label>
         <p>Live ride: seeking starts here with elapsed time and work reset. Restart returns here. Steady ride: seeking shows estimated arrival time. Changes pause.</p>
