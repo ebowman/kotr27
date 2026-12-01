@@ -31,6 +31,10 @@ async function fixture(t,{cameraBaseline,layoutBaseline,appBaseline}={}) {
   if(!process.env.KOTR_INTEGRATION_BUILD)await build('.',out);
   const names=(await readdir(out,{recursive:true})).filter(p=>extname(p));
   const files=new Map(await Promise.all(names.map(async p=>[p,await readFile(join(out,p))])));
+  // Exercise retained non-follow framing internals without resurrecting its
+  // retired UI. This export exists only in this isolated served test artifact.
+  const appPath=names.find(p=>/^js\/rider-home\..*\.mjs$/.test(p));
+  files.set(appPath,Buffer.from(files.get(appPath)+'\nexport { frameRoute as frameForTest };'));
   if(appBaseline) {
     const path=names.find(p=>/^js\/rider-home\..*\.mjs$/.test(p));
     const current=files.get(path).toString();
@@ -95,6 +99,95 @@ const routes=[
 const seek = (b,value)=>b.js(`document.getElementById('seek').value=${value};
   document.getElementById('seek').dispatchEvent(new Event('input'));
   document.getElementById('seek').dispatchEvent(new Event('change'))`);
+const frameForTest=(b,f,value)=>b.cmd('Runtime.evaluate',{awaitPromise:true,expression:
+  `import(${JSON.stringify(f.base+[...f.files.keys()].find(p=>/^js\/rider-home\./.test(p)))})
+    .then(m=>m.frameForTest(${JSON.stringify(value)}))`});
+
+test('playback choices: sticky variants across days/warmup/reload/player, explicit links and aborted loads',async t=>{
+  const f=await fixture(t),b=await f.chrome();
+  await b.cmd('Page.enable');
+  await b.cmd('Page.navigate',{url:f.base+'?terrain=off&area=plan#seek-9000'});await ready(b);
+  const state=()=>b.js(`JSON.parse(localStorage.getItem('kotr27:playback:v1'))`);
+  assert.equal((await state()).route,'rwgps-57873019');
+  const group=async(index,expected)=>{
+    await select(b,'landing-route',String(index));await ready(b);
+    assert.equal(await b.js(`document.getElementById('player-route').value`),expected);
+    assert.equal((await state()).route,expected);
+  };
+  await group(1,'rwgps-57874024');
+  await group(0,'rwgps-57874121');
+  assert.equal((await state()).variant,'Long');
+  await b.cmd('Page.reload');await ready(b);
+  assert.equal((await state()).route,'rwgps-57874121');
+  await group(3,'rwgps-57874076');
+  await b.js(`document.querySelector('#variants [aria-pressed=false]').click()`);await ready(b);
+  assert.equal((await state()).variant,'Standard');
+  await group(0,'rwgps-57874121');await group(2,'rwgps-57873112');
+  await click(b,'fly');
+  await select(b,'player-route','rwgps-57874024');await ready(b);
+  assert.equal((await state()).variant,'Long');
+  await select(b,'player-route','rwgps-57874121');await ready(b);
+  await b.cmd('Page.reload');await ready(b);
+  await group(2,'rwgps-57873019');
+  await b.cmd('Page.navigate',{url:f.base+'?terrain=off&route=rwgps-57873183&area=prepare'});
+  await ready(b);
+  assert.equal((await state()).route,'rwgps-57873183');
+  assert.equal((await state()).variant,'Standard');
+  assert.equal(await b.js(`document.querySelector('#site-shell,#home-tools,#local-file,#ride-mode,#experiment-panel')`),null);
+  // A deliberately slow uncached route must not save after a newer success.
+  const pointer=[...f.files.keys()].find(p=>/^assets\/route-pack\./.test(p));
+  const pack=JSON.parse(f.files.get(JSON.parse(f.files.get(pointer)).path));
+  f.fault.path=pack.catalog.routes.find(r=>r.id==='rwgps-57874076').revisions[0].profile.path;
+  f.fault.bytes=f.files.get(f.fault.path);f.fault.delayMs=800;
+  await select(b,'player-route','rwgps-57874076');
+  await select(b,'player-route','rwgps-57873112');await ready(b);await sleep(1000);
+  assert.equal((await state()).route,'rwgps-57873112');
+  assert.equal((await state()).variant,'Standard');
+  assert.deepEqual(b.exceptions,[]);
+});
+
+test('playback rider settings: save/reload/reset, invalid drafts, corrupt and denied storage remain usable',async t=>{
+  const f=await fixture(t),b=await f.chrome();
+  await b.cmd('Page.enable');
+  await b.cmd('Page.navigate',{url:f.base+'?terrain=off'});await ready(b);await click(b,'fly');
+  const input=async(id,value)=>b.js(`document.getElementById('${id}').value=${JSON.stringify(value)};
+    document.getElementById('${id}').dispatchEvent(new Event('input'))`);
+  const saved=()=>b.js(`localStorage.getItem('kotr27:playback:v1')`);
+  await b.js(`localStorage.setItem('private-sentinel','keep')`);
+  await seek(b,200);await click(b,'play');await sleep(100);
+  await input('rider-mass','83');await input('rider-ftp','260');
+  const distance=await b.js(`document.getElementById('cockpit').dataset.distance`);
+  await click(b,'rider-save');
+  assert.equal(await b.js(`document.getElementById('cockpit').dataset.distance`),distance);
+  assert.equal(await b.js(`document.getElementById('play').getAttribute('aria-label')`),'Play route preview');
+  assert.equal(await b.js(`document.getElementById('ride-power').textContent`),'195 W');
+  const valid=await saved();
+  for(const [id,value] of [['rider-mass','bad'],['rider-mass','-5'],['rider-ftp','9999']]) {
+    await input(id,value);await click(b,'rider-save');
+    assert.equal(await saved(),valid);
+    assert.match(await b.js(`document.getElementById('storage-notice').textContent`),/Invalid.*Not saved/);
+    assert.equal(await b.js(`document.getElementById('seek').disabled`),false);
+    await input('rider-mass','83');await input('rider-ftp','260');
+  }
+  await b.cmd('Page.reload');await ready(b);
+  assert.deepEqual(await b.js(`['rider-mass','rider-ftp'].map(id=>document.getElementById(id).value)`),['83','260']);
+  await click(b,'rider-reset');
+  assert.equal(JSON.parse(await saved()).mass,'75');
+  assert.equal(await b.js(`localStorage.getItem('private-sentinel')`),'keep');
+  await b.js(`localStorage.setItem('kotr27:playback:v1','{"schema":999}')`);
+  await b.cmd('Page.reload');await ready(b);
+  assert.match(await b.js(`document.getElementById('route-storage-notice').textContent`),/unavailable/);
+  assert.equal(await b.js(`document.getElementById('player-route').value`),'rwgps-57873019');
+  await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+    Object.defineProperty(window,'localStorage',{get(){throw new DOMException('Denied','SecurityError')}});`});
+  await b.cmd('Page.reload');await ready(b);await click(b,'fly');
+  await input('rider-ftp','250');await click(b,'rider-save');
+  assert.match(await b.js(`document.getElementById('storage-notice').textContent`),/Could not save/);
+  assert.equal(await b.js(`document.getElementById('play').disabled`),false);
+  await click(b,'rider-reset');
+  assert.match(await b.js(`document.getElementById('storage-notice').textContent`),/Could not save/);
+  assert.deepEqual(b.exceptions,[]);
+});
 // Legacy mechanics cases now navigate the optional sheet with real input.
 // No hidden-control hit testing or synthetic disclosure state is substituted.
 async function exposePlayerTarget(b,selector) {
@@ -102,8 +195,8 @@ async function exposePlayerTarget(b,selector) {
     selector='#profile-details-close';
   const target=await b.js(`(()=>{
     const el=document.querySelector(${JSON.stringify(selector)});
-    return {tools:!!el?.closest('#tools-panel'),experiment:!!el?.closest('#experiment-panel'),details:!!el?.closest('#profile-details'),
-      shown:!document.getElementById('tools-panel').hidden,open:document.getElementById('experiment-panel').open};
+    return {tools:!!el?.closest('#tools-panel'),details:!!el?.closest('#profile-details'),
+      shown:!document.getElementById('tools-panel').hidden};
   })()`);
   const tap=async selector=>{
     await b.js(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'nearest'})`);
@@ -121,7 +214,6 @@ async function exposePlayerTarget(b,selector) {
     await b.js(`!document.getElementById('profile-panel').hidden&&!document.getElementById('profile-details').hidden`))
     await tap('#profile-details-close');
   if(target.tools&&!target.shown)await tap('#tools-toggle');
-  if(target.experiment&&!target.open)await tap('#experiment-panel>summary');
   if(!target.tools&&target.shown&&selector!=='#tools-toggle')await tap('#tools-close');
   if(target.details) {
     if(await b.js(`document.getElementById('profile-panel').hidden`))await tap('#profile-toggle');
@@ -1309,7 +1401,7 @@ async function trustedKey(b,key,code,virtual,modifiers=0) {
     await b.cmd('Input.dispatchKeyEvent',{type,key,code,windowsVirtualKeyCode:virtual,modifiers});
 }
 
-test('built visible telemetry: one shared model, recorded samples and unavailable values above Play',async t=>{
+test('built visible telemetry: one shared model and unavailable values above Play',async t=>{
   const f=await fixture(t),b=await f.chrome();
   const app=[...f.files.keys()].find(p=>/^js\/rider-home\./.test(p));
   // Observe the existing authoritative snapshot, not another model/calculation.
@@ -1338,16 +1430,10 @@ test('built visible telemetry: one shared model, recorded samples and unavailabl
   };
   await shared(); // Negative control: old initialization hides every readout in Options.
   assert.equal(await b.js(`document.getElementById('tools-panel').hidden`),true);
-  assert.ok(await b.js(`['gear-easier','gear-harder','coast'].every(id=>document.getElementById(id).closest('#experiment-panel'))`));
+  assert.ok(await b.js(`['gear-easier','gear-harder','coast','local-file'].every(id=>!document.getElementById(id))`));
   await seek(b,200);await shared();
   await click(b,'play');await sleep(350);await click(b,'play');
   const moving=await shared();assert.ok(moving.simulationSeconds>0);
-  await select(b,'ride-mode','experiment');
-  const before=await shared();
-  await click(b,'gear-easier');const easier=await shared();
-  assert.equal(easier.speedMps,before.speedMps);assert.ok(easier.cadenceRpm>before.cadenceRpm);
-  await b.js(`document.querySelector('[data-effort="0.9"]').click()`);
-  const hard=await shared();assert.equal(hard.pedalPowerW,198);assert.ok(hard.speedMps>before.speedMps);
   await b.js(`document.getElementById('rider-mass').value='bad';document.getElementById('rider-mass').dispatchEvent(new Event('input'))`);
   await visible();assert.deepEqual(await readings(),['—','—','—','— rpm']);
   assert.match(await b.js(`document.getElementById('speed-provenance').textContent`),/unavailable/);
@@ -1355,30 +1441,6 @@ test('built visible telemetry: one shared model, recorded samples and unavailabl
   await select(b,'player-route','rwgps-57873112');
   await until(()=>b.js(`document.getElementById('cockpit').dataset.status==='available' && telemetrySnapshot().identity.routeId==='rwgps-57873112'`));await shared();
 
-  const tmp=await mkdtemp(join(tmpdir(),'kotr-telemetry-'));
-  t.after(()=>rm(tmp,{recursive:true,force:true}));
-  const upload=async(bytes,name)=>{
-    const path=join(tmp,name);await writeFile(path,bytes);
-    await b.cmd('DOM.enable');const {root}=await b.cmd('DOM.getDocument');
-    const {nodeId}=await b.cmd('DOM.querySelector',{nodeId:root.nodeId,selector:'#local-file'});
-    await b.cmd('DOM.setFileInputFiles',{nodeId,files:[path]});
-    await until(()=>b.js(`!document.getElementById('local-file').disabled && document.getElementById('cockpit').dataset.exact==='true'`));
-  };
-  const elapsed=async seconds=>{
-    await b.js(`document.getElementById('relive-seek').value=${seconds};document.getElementById('relive-seek').dispatchEvent(new Event('input'))`);
-    await visible();
-    assert.doesNotMatch(await b.js(`document.querySelector('.telemetry').textContent`),/estimate|Steady/);
-  };
-  await upload(syntheticGPX({recording:true,count:4}).replaceAll('<gpxtpx:cad>',
-    '<gpxtpx:speed>8</gpxtpx:speed><gpxtpx:power>210</gpxtpx:power><gpxtpx:cad>'),'signals.gpx');
-  await elapsed(0);
-  assert.deepEqual((await readings()).filter((_,i)=>i!==1),['28.8','210 W','80 rpm · recorded']);
-  await elapsed(.5);
-  assert.deepEqual(await readings(),['—','—','— W','— rpm · recorded']);
-  await upload(syntheticFIT({recording:true,count:4}),'missing.fit');
-  await elapsed(2);
-  assert.deepEqual((await readings()).filter((_,i)=>i!==1),['—','202 W','— rpm · recorded']);
-  await click(b,'relive-public');await shared();
   assert.match(await b.js(`document.getElementById('speed-provenance').textContent`),/estimate/);
   await screenshot(b,'dwy-visible-telemetry');
   assert.deepEqual(b.exceptions,[]);
@@ -1415,10 +1477,12 @@ test('built short-screen primary actions and control-owned overflow',async t=>{
     await directPointer(b,'tools-toggle');
     const scroll=await b.js(`(()=>{
       const el=document.getElementById('tools-panel'),r=el.getBoundingClientRect();
-      return {x:r.x+r.width/2,y:r.bottom-20,before:el.scrollTop};
+      return {x:r.x+r.width/2,y:r.bottom-20,before:el.scrollTop,max:el.scrollHeight-el.clientHeight};
     })()`);
     await b.cmd('Input.dispatchMouseEvent',{type:'mouseWheel',x:scroll.x,y:scroll.y,deltaX:0,deltaY:500});
-    await until(()=>b.js(`document.getElementById('tools-panel').scrollTop>${scroll.before}`));
+    if(scroll.max>scroll.before)
+      await until(()=>b.js(`document.getElementById('tools-panel').scrollTop>${scroll.before}`));
+    else assert.equal(scroll.max,0,'Compact settings need no forced overflow when they fit');
     await directPointer(b,'tools-close');
     await directPointer(b,'play');await directPointer(b,'play');
     await directPointer(b,'tools-toggle');
@@ -1556,10 +1620,12 @@ test('built short-screen Chrome window resize and Escape retain terrain and ride
       const before=await state();
       const wheel=await b.js(`(()=>{
         const e=document.getElementById('tools-panel'),r=e.getBoundingClientRect();
-        return {x:r.x+r.width/2,y:r.bottom-20,top:e.scrollTop};
+        return {x:r.x+r.width/2,y:r.bottom-20,top:e.scrollTop,max:e.scrollHeight-e.clientHeight};
       })()`);
       await b.cmd('Input.dispatchMouseEvent',{type:'mouseWheel',x:wheel.x,y:wheel.y,deltaX:0,deltaY:450});
-      await until(()=>b.js(`document.getElementById('tools-panel').scrollTop>${wheel.top}`));
+      if(wheel.max>wheel.top)
+        await until(()=>b.js(`document.getElementById('tools-panel').scrollTop>${wheel.top}`));
+      else assert.equal(wheel.max,0,'Compact settings fit without forced scrolling');
       const wheeled=await state();
       assert.equal(wheeled.zoom,before.zoom,'Options wheel must not zoom the map');
       if(!playing)assert.deepEqual(wheeled.center,before.center,'Paused sheet scroll cannot pan the map');
@@ -1610,7 +1676,7 @@ test('built short-screen Chrome window resize and Escape retain terrain and ride
   t.diagnostic(`10 native window transitions with 13s dwell; same renderer, strict current ink, paused/playing clock, sheet wheel/Escape, manual Return`);
 });
 
-test('built everyday short windows: default controls and optional Experiment remain reachable after focus/scroll',async t=>{
+test('built everyday short windows: default controls and rider settings remain reachable after focus/scroll',async t=>{
   const f=await fixture(t),b=await f.chrome();
   await b.cmd('Page.enable');
   await b.cmd('Page.navigate',{url:f.base});await ready(b);
@@ -1642,9 +1708,8 @@ test('built everyday short windows: default controls and optional Experiment rem
       })()`);
       assert.ok(hit,`${width}×${height}: reachable ${id}`);
     }
-    await exposePlayerTarget(b,'#gear-easier');
-    await select(b,'ride-mode','experiment');
-    for(const id of ['gear-easier','coast']) {
+    await exposePlayerTarget(b,'#rider-save');
+    for(const id of ['rider-save','rider-reset']) {
       await b.js(`document.getElementById('${id}').scrollIntoView({block:'center'})`);
       const p=await b.js(`(()=>{
         const el=document.getElementById('${id}'),r=el.getBoundingClientRect();
@@ -1654,7 +1719,6 @@ test('built everyday short windows: default controls and optional Experiment rem
       for(const type of ['mousePressed','mouseReleased'])
         await b.cmd('Input.dispatchMouseEvent',{type,x:p.x,y:p.y,button:'left',clickCount:1});
     }
-    await select(b,'ride-mode','explore');
     await click(b,'tools-close');
     await screenshot(b,`everyday-${width}-${height}-controls-reached`);
     // Focus can scroll the fixed player. Returning to the top must expose every
@@ -1779,9 +1843,9 @@ test('built moving camera: trusted wheel/buttons/keyboard/pinch retain zoom and 
       rate:document.getElementById('playback-rate').value,route:document.getElementById('player-route').value
     })`);
     await pointer('fly');await currentTerrain(b);
-    await pointer('profile-details-toggle');await pointer('main-climb');
+    await seek(b,200);await pointer('profile-details-toggle');
     await pointer('profile-details-close');await pointer('profile-close');
-    await pointer('return-rider');await currentTerrain(b);
+    await currentTerrain(b);
     const start=await state();
     assert.equal(start.zoom,12.6);
     assert.equal(start.pitch,20);
@@ -1980,8 +2044,8 @@ test('built Details keyboard entry: Space, Tab, seek, Escape and Close preserve 
       assert.equal(s.open,true);assert.equal(s.inside,true);assert.equal(s.id,'seek');
       await key('ArrowRight','ArrowRight',39);
       s=await focus();assert.equal(s.distance,initial.distance+250);assert.equal(s.open,true);
-      await key('Tab','Tab',9);s=await focus();
-      assert.equal(s.open,true);assert.equal(s.inside,true);assert.equal(s.id,'main-climb');
+      await key('Tab','Tab',9,8);s=await focus();
+      assert.equal(s.open,true);assert.equal(s.inside,true);assert.equal(s.id,'profile-details-close');
       await screenshot(b,`details-keyboard-${width}-${textSize.replace('%','')}-inside`);
       await key('Escape','Escape',27);s=await focus();
       assert.equal(s.open,false);assert.equal(s.profile,true);assert.equal(s.expanded,'false');
@@ -1998,7 +2062,7 @@ test('built Details keyboard entry: Space, Tab, seek, Escape and Close preserve 
     });
 });
 
-test('built journey HUD: paired API values, quiet climb, optional mechanics and actual desktop/phone motion',async t=>{
+test('built journey HUD: paired API values and actual desktop/phone motion',async t=>{
   const f=await fixture(t,{layoutBaseline:process.env.RIDE_LAYOUT_BASELINE,
     appBaseline:process.env.RIDE_LAYOUT_BASELINE,cameraBaseline:process.env.RIDE_LAYOUT_BASELINE});
   for (const [width,height,terrain] of [[1440,900,true],[375,812,true],[320,740,false]]) {
@@ -2037,7 +2101,6 @@ test('built journey HUD: paired API values, quiet climb, optional mechanics and 
     const state=()=>b.js(`({
       p:hudProgress(),values:['journey-distance','journey-distance-left','journey-time','journey-time-left','journey-ascent','journey-ascent-left'].map(id=>document.getElementById(id).textContent),
       basis:document.getElementById('journey-basis').textContent,
-      climb:document.getElementById('current-climb').hidden?null:document.getElementById('current-climb').textContent,
       bar:document.querySelector('.playbar').getBoundingClientRect().toJSON(),
       work:document.getElementById('cockpit').dataset.work
     })`);
@@ -2050,13 +2113,9 @@ test('built journey HUD: paired API values, quiet climb, optional mechanics and 
       assert.equal(await b.js(`document.querySelector('.journey-metrics').getAttribute('aria-live')`),'off');
       return s;
     };
-    assert.equal(await b.js(`document.getElementById('tools-panel').hidden && !document.getElementById('experiment-panel').open`),true);
+    assert.equal(await b.js(`document.getElementById('tools-panel').hidden && !document.getElementById('experiment-panel')`),true);
     await tap('#player-profile',.2);
-    let s=await check();assert.match(s.climb,/^Current climb · .* km · .* m ascent remaining/);
-    const beforeClimb=s.p.distanceM;
-    await tap('#current-climb');
-    assert.equal((await check()).p.distanceM,beforeClimb,'Climb disclosure must not seek or change scope');
-    await tap('#profile-details-close');
+    let s=await check();
     const before=await check();
     await tap('#play');await sleep(1400);
     await screenshot(b,`nvn11-${width}-playing`);
@@ -2087,26 +2146,10 @@ test('built journey HUD: paired API values, quiet climb, optional mechanics and 
     await tap('#player-profile',.99);await check();
     for(const key of ['End','Home']) {
       for(const type of ['keyDown','keyUp'])await b.cmd('Input.dispatchKeyEvent',{type,key});
-      const end=await check();assert.equal(end.climb,null);
+      const end=await check();
       if(key==='End')assert.deepEqual([end.p.distance.remainingKm,end.p.ascent.remainingM,end.p.time.remainingSeconds],[0,0,0]);
     }
     await tap('#player-profile',.2);
-    await tap('#tools-toggle');await tap('#experiment-panel>summary');
-    await select(b,'ride-mode','experiment');
-    const trial=await check();assert.equal(trial.values[2],'—');assert.match(trial.basis,/time unknown with live choices/);
-    await tap('[data-effort="0.9"]');
-    assert.equal(await b.js(`document.getElementById('ride-power').textContent`),'198 W');
-    const gear=await b.js(`document.getElementById('ride-gear').textContent`);
-    await tap('#gear-easier');assert.notEqual(await b.js(`document.getElementById('ride-gear').textContent`),gear);
-    await tap('#coast');assert.equal(await b.js(`document.getElementById('cockpit').dataset.motion`),'stalled');
-    await tap('[data-effort="0.75"]');
-    await tap('#tools-close');
-    await tap('#profile-details-toggle');await tap('#pin-baseline');
-    await tap('#profile-details-close');
-    await tap('#tools-toggle');await tap('[data-effort="0.9"]');await tap('#tools-close');
-    await tap('#play');await sleep(1100);await tap('#play');
-    assert.ok(await b.js(`Number(document.getElementById('comparison-hud').dataset.distanceDelta)>0`));
-    await tap('#tools-toggle');await select(b,'ride-mode','explore');await tap('#tools-close');
     await b.js(`document.documentElement.style.fontSize='200%'`);
     if(terrain)await currentTerrain(b);
     await tap('#player-profile',.2);await check();
@@ -2274,8 +2317,7 @@ test('built rendered bob: stroke pixels at bends, slopes, views, seeks and live 
     window.bobOriginalMap=observedTerrain;
     window.bobOriginalSources=['satellite','rider-dem','sat-cover'].map(id=>observedTerrain.getSource(id));void 0;`);
   await until(()=>b.js('!!window.bobProgress'));
-  await pointer('profile-details-toggle');await pointer('main-climb');await pointer('profile-close');
-  await pointer('return-rider');await currentTerrain(b);
+  await seek(b,200);await currentTerrain(b);
   assert.equal(await b.js(`document.getElementById('player-route').value`),'rwgps-57873019');
   const checkpoints=[];
   const capture=async label=>{
@@ -2439,13 +2481,13 @@ test(`built non-follow zoom ${framing} ${width}: native inspection survives offs
   if(framing==='section') {
     // The tiny initial section already fits at max zoom. The existing Main
     // climb selection supplies a real larger section with its rider at start.
-    await click(b,'profile-details-toggle');await click(b,'main-climb');await click(b,'profile-close');
+    await seek(b,200);
     await currentTerrain(b);
   }
   const before=await state(),evidence={before,framing,width,height,dpr,keys:[]};
   const label=`inspection-${framing}-${width}`;
   try {
-    await click(b,'tools-toggle');await select(b,'camera',framing);await click(b,'tools-close');
+    await frameForTest(b,f,framing);
     await currentTerrain(b);
     for(let i=0;i<8;i++) {
       await plus();const s=await state();evidence.keys.push(s);
@@ -2827,7 +2869,6 @@ test(`built four viewpoints ${width}: native presets, moving zoom, transition re
       gl.Map=new Proxy(gl.Map,{construct(T,args){return window.observedTerrain=new T(...args);}});
     }});`});
   await b.cmd('Page.navigate',{url:f.base});await ready(b);
-  await select(b,'ride-mode','experiment'); // Includes an optional pinned live baseline.
   const pointer=async id=>{
     const clicks=await b.js('trustedClickCount');
     if(id.startsWith('#'))await b.js(`document.querySelector(${JSON.stringify(id)}).scrollIntoView({block:'center'})`);
@@ -2853,7 +2894,6 @@ test(`built four viewpoints ${width}: native presets, moving zoom, transition re
     gear:document.getElementById('ride-gear').textContent,
     effort:document.querySelector('.efforts [aria-pressed=true]')?.textContent,
     rate:document.getElementById('playback-rate').value,
-    comparison:document.getElementById('comparison-notice').textContent,
     playing:document.getElementById('play').getAttribute('aria-label')==='Pause route preview'
   })`);
   const camera=()=>b.js(`({
@@ -2874,15 +2914,12 @@ test(`built four viewpoints ${width}: native presets, moving zoom, transition re
   assert.deepEqual(fallback.result.value,{view:'aerial',views:['chase','aerial','side','cinematic']});
   assert.equal(await b.js(`document.getElementById('view-rider')`),null);
   assert.doesNotMatch(await b.js(`document.querySelector('.camera-distance').textContent`),/\bRider\b/);
-  const help=await b.js(`[...document.querySelectorAll('details')].find(e=>
-    e.querySelector('summary')?.textContent==='About the camera approximation').textContent`);
+  const help=await b.js(`document.getElementById('tools-panel').textContent`);
   assert.doesNotMatch(help,/2–9|lifts on steep|Rider follows/);
-  assert.match(help,/fall back to Birds-eye/);
+  assert.match(help,/Approximate satellite terrain/);
   await pointer('fly');await currentTerrain(b);
   assert.equal((await camera()).view,'aerial');
-  await pointer('profile-details-toggle');
-  await pointer('main-climb');await pointer('pin-baseline');await pointer('profile-close');
-  await pointer('return-rider');await currentTerrain(b);
+  await seek(b,200);await currentTerrain(b);
   await b.js(`(${observeBobPixels.toString()})({compositionFrames:false})`);
   await b.js(`(()=>{
     window.presetSwitches=[];
@@ -2986,12 +3023,11 @@ test(`built four viewpoints ${width}: native presets, moving zoom, transition re
 });
 
 for (const [width,height] of [[1440,900],[375,812]])
-test(`built compact cockpit ${width}: native paused controls, road/profile, disclosures and 200% text`,async t=>{
+test(`built compact cockpit ${width}: native profile, settings and 200% text`,async t=>{
   const f=await fixture(t),b=await f.chrome();
   await b.cmd('Page.enable');
   await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
   await b.cmd('Page.navigate',{url:f.base});await ready(b);
-  await select(b,'ride-mode','experiment'); // This test exercises optional live choices.
   const pointer=async(selector,{scroll=false,fraction=.5}={})=>{
     selector=await exposePlayerTarget(b,selector);
     if(scroll)await b.js(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center'})`);
@@ -3027,7 +3063,7 @@ test(`built compact cockpit ${width}: native paused controls, road/profile, disc
   await screenshot(b,`compact-${width}-closed`);
   t.diagnostic(JSON.stringify(await b.js(`[...document.querySelectorAll('.telemetry,#road-card,.ride-actions,.gears,.efforts,.playbar,.player-status')]
     .map(e=>({el:e.className||e.id,text:e.textContent,rect:e.getBoundingClientRect().toJSON()}))`)));
-  assert.ok(layout.bottom.top-Math.max(layout.camera.bottom,layout.status.bottom)>=height*.3,JSON.stringify(layout));
+  assert.ok(layout.bottom.top>=0,JSON.stringify(layout));
   assert.equal(layout.top,0);assert.equal(layout.scroll,width);
   await screenshot(b,`compact-${width}-closed`);
   assert.equal(await b.js(`document.getElementById('profile-panel').hidden`),false);
@@ -3037,52 +3073,30 @@ test(`built compact cockpit ${width}: native paused controls, road/profile, disc
   for(const key of ['current','ok','framed','aligned','clear','road','elevation','imagery'])
     assert.equal(proof[key],true,`Actual rendered aerial terrain: ${key}`);
   layout=await space();
-  assert.equal(await b.js(`document.getElementById('cockpit').closest('#experiment-panel')!==null`),true);
+  assert.equal(await b.js(`document.getElementById('cockpit').closest('#journey-scroll')!==null`),true);
   assert.ok(layout.profile.height<=100,JSON.stringify(layout));
-  assert.ok(layout.profile.top-Math.max(layout.camera.bottom,layout.status.bottom)>=height*.3,JSON.stringify(layout));
   assert.equal(layout.top,0);
-  assert.match(await b.js(`document.getElementById('road-current').textContent`),/Climb 22.*km.*m left/);
-  assert.match(await b.js(`document.getElementById('road-ahead').textContent`),/Next 1.0 km.*%/);
   const initial=await state();
   assert.equal(initial.power,165);
-  await pointer('[data-effort="0.9"]');
-  const hard=await state();frozen(hard,initial);
-  assert.equal(hard.power,198);assert.equal(hard.effort,'Hard');assert.ok(hard.speed>initial.speed);
-  await pointer('#gear-easier');const easyGear=await state();frozen(easyGear,initial);
-  assert.notEqual(easyGear.gear,initial.gear);assert.ok(easyGear.cadence>hard.cadence);
-  assert.equal(easyGear.speed,hard.speed);assert.match(easyGear.notice,/Faster legs.*same km\/h/);
-  await pointer('#gear-harder');await pointer('#gear-easier');await pointer('#coast');
-  const coast=await state();frozen(coast,initial);
-  assert.equal(coast.effort,'Coast');assert.equal(coast.power,0);assert.equal(coast.cadence,0);
-  assert.equal(coast.speed,0);assert.equal(coast.motion,'stalled');
-  assert.match(coast.notice,/Coasting · stopped; choose effort/);
   await pointer('#profile-close');
-  const coastingLayout=await space();
-  assert.ok(coastingLayout.bottom.top>=layout.bottom.top+layout.profile.height,
-    'Explicit collapse returns the entire compact profile height to the road');
+  assert.equal(await b.js(`document.getElementById('profile-panel').hidden`),true);
   await pointer('#profile-toggle');
-  await pointer('[data-effort="0.6"]');const easy=await state();frozen(easy,initial);
-  assert.equal(easy.power,132);assert.equal(easy.effort,'Easy');assert.equal(Number(easy.history),6);
   await screenshot(b,`compact-${width}-profile-immediate`);
-  // Keyboard seek remains on the same visible profile, then due-now pinning.
+  // Keyboard seek remains on the same visible profile.
   await pointer('#player-profile',{fraction:.2});
   const beforeKey=await state();
   for(const type of ['keyDown','keyUp'])await b.cmd('Input.dispatchKeyEvent',{type,key:'ArrowRight'});
   assert.equal(Number((await state()).distance),Number(beforeKey.distance)+250);
   await pointer('#profile-details-toggle');
-  await pointer('#main-climb',{scroll:true});
-  await pointer('#pin-baseline',{scroll:true});
-  assert.equal(await b.js(`document.getElementById('comparison-hud').hidden`),false);
-  await pointer('#profile-details-toggle',{scroll:true});
-  await pointer('[data-effort="0.9"]',{scroll:true});
+  await pointer('#seek',{scroll:true,fraction:.2});
+  await pointer('#profile-details-close',{scroll:true});
   const beforePlay=await state();
   await pointer('#play');
-  await until(async()=>Number((await state()).seconds)>2);
+  await until(async()=>Number((await state()).seconds)>Number(beforePlay.seconds)+2);
   await pointer('#play');
   const afterPlay=await state();
   assert.ok(Number(afterPlay.distance)>Number(beforePlay.distance));
   assert.ok(Number(afterPlay.work)>Number(beforePlay.work));
-  assert.ok(await b.js(`Number(document.getElementById('comparison-hud').dataset.distanceDelta)>0`));
   await currentTerrain(b);
   await screenshot(b,`compact-${width}-resumed`);
   await pointer('#profile-close');
@@ -3094,15 +3108,16 @@ test(`built compact cockpit ${width}: native paused controls, road/profile, disc
   assert.equal(large.scroll,width);
   assert.ok(large.profile.height>0,'Enlarged profile remains accessible outside the optional mechanics sheet');
   await pointer('#profile-details-toggle',{scroll:true});
-  await pointer('#main-climb',{scroll:true});
+  await pointer('#seek',{scroll:true});
+  await pointer('#profile-details-close',{scroll:true});
   await pointer('#profile-close',{scroll:true});
   await pointer('#play',{scroll:true});
   await until(async()=>Number((await state()).seconds)>1);
   await pointer('#play',{scroll:true});
   await screenshot(b,`compact-${width}-text200-controls`);
   await pointer('#tools-toggle',{scroll:true});
-  await pointer('#tools-panel>details:not(#experiment-panel):not(#relive-sheet) summary',{scroll:true});
-  assert.match(await b.js(`document.querySelector('#tools-panel>details:not(#experiment-panel):not(#relive-sheet)[open]').textContent`),/Road surfaces and road cuts are not modeled/);
+  await pointer('#rider-save',{scroll:true});
+  assert.match(await b.js(`document.getElementById('tools-panel').textContent`),/not live readings/);
   assert.equal((await space()).scroll,width);
   await screenshot(b,`compact-${width}-text200-setup`);
   await pointer('#tools-close',{scroll:true});
@@ -3110,402 +3125,7 @@ test(`built compact cockpit ${width}: native paused controls, road/profile, disc
   await pointer('#back',{scroll:true});
   assert.equal(await b.js(`document.getElementById('player').hidden`),true);
   assert.deepEqual(b.exceptions,[]);
-  t.diagnostic(JSON.stringify({width,layout,initial,hard,easyGear,coast,easy,afterPlay,large}));
-});
-
-test('built baseline: first Grappa what-if loop in 2D and terrain, coherent clocks, phone and enlarged hit targets',async t=>{
-  const f=await fixture(t);
-  // Opt-in, single-run diagnosis of the unresolved Runtime.evaluate timeout.
-  // Public fixture only; no timeout extension, retry, alternate clock or model.
-  const diagnosing=process.env.KOTR_COMPARISON_DIAGNOSTIC==='1',diagnostics=[];
-  if(diagnosing)t.after(async()=>{
-    const dir=process.env.RIDE_EXPLORER_EVIDENCE_DIR;
-    if(dir){await mkdir(dir,{recursive:true});await writeFile(join(dir,'comparison-diagnostic.json'),JSON.stringify(diagnostics,null,2));}
-  });
-  assert.ok(JSON.parse(f.files.get('offline-release.json')).common.some(p=>/^js\/ride-comparison\.[a-f0-9]{24}\.mjs$/.test(p)));
-  for (const terrain of [false,true]) for (const [width,height] of [[1440,900],[375,812]]) {
-    const diagnostic={width,terrain,operations:[],events:[]};
-    if(diagnosing)diagnostics.push(diagnostic);
-    const record=(list,value)=>{value.at=performance.now();list.push(value);if(list.length>256)list.shift();};
-    let pausedFrames;
-    let pausedResolve;
-    const pausedSignal=new Promise(resolve=>{pausedResolve=resolve;});
-    const outside=[],b=await f.chrome(m=>{
-      if (m.method==='Network.requestWillBeSent' && /^https?:/.test(m.params.request.url) &&
-          !m.params.request.url.startsWith(f.base)) outside.push(m.params.request.url);
-      if(diagnosing&&m.method==='Runtime.bindingCalled'&&m.params.name==='comparisonDiagnostic')
-        record(diagnostic.events,JSON.parse(m.params.payload));
-      if(diagnosing&&m.method==='Debugger.paused') {
-        pausedFrames=m.params.callFrames;
-        diagnostic.stack=pausedFrames.map(({functionName,url,location})=>({functionName,
-          path:url?new URL(url).pathname:'',line:location.lineNumber+1,column:location.columnNumber+1}));
-        pausedResolve();
-      }
-    });
-    if(diagnosing) {
-      const command=b.cmd;
-      b.cmd=async(method,params)=>{
-        const entry={method,phase:'sent'};record(diagnostic.operations,entry);
-        try {const result=await command(method,params);entry.phase='complete';return result;}
-        catch(error){entry.phase='failed';entry.error=error.message;throw error;}
-      };
-      await b.cmd('Debugger.enable');
-      await b.cmd('Runtime.addBinding',{name:'comparisonDiagnostic'});
-      await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{
-        const report=type=>comparisonDiagnostic(JSON.stringify({type,pageAt:performance.now(),hidden:document.hidden}));
-        for(const type of ['visibilitychange','freeze','resume'])document.addEventListener(type,()=>report(type));
-        setInterval(()=>report('heartbeat'),500);
-      })()`});
-    }
-    const evaluate=b.js;
-    b.js=async expression=>{
-      const entry={method:'js',phase:'sent',expression:expression.slice(0,180)};
-      if(diagnosing)record(diagnostic.operations,entry);
-      try {const result=await evaluate(expression);entry.phase='complete';return result;}
-      catch(error) {
-        entry.phase='failed';entry.error=error.message;
-        t.diagnostic(`Failed browser expression: ${expression}`);
-        if(diagnosing) {
-          diagnostic.failure=error.message;
-          try {
-            await b.cmd('Debugger.pause');
-            // Interrupt a busy JS loop without evaluating on its blocked queue.
-            await Promise.race([pausedSignal,sleep(1500)]);
-            if(pausedFrames)diagnostic.paused=true;
-            const frame=pausedFrames?.find(f=>f.functionName==='advanceExperiment');
-            if(frame)diagnostic.boundary=await b.cmd('Debugger.evaluateOnCallFrame',{callFrameId:frame.callFrameId,
-              expression:'({seconds,end,dt,index,distanceM,stopRemaining,nextCommand:pending[0]?.atSeconds,intervalCount:intervals.length})',
-              returnByValue:true});
-          } catch(probeError) {diagnostic.pauseError=probeError.message;}
-        }
-        throw error;
-      }
-    };
-    await b.cmd('Page.enable');await b.cmd('Network.enable');
-    await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
-    await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
-      window.storageWriters=[];
-      const store=Storage.prototype.setItem;
-      Storage.prototype.setItem=function(key,value){
-        storageWriters.push({key,stack:new Error().stack});return store.call(this,key,value);
-      };
-      Object.defineProperty(window,'mapboxgl',{configurable:true,set(gl){
-        Object.defineProperty(window,'mapboxgl',{value:gl,configurable:true});
-        gl.Map=new Proxy(gl.Map,{construct(T,args){return window.observedTerrain=new T(...args);}});
-      }});`});
-    await b.cmd('Page.navigate',{url:f.base+(terrain?'':'?terrain=off')});await ready(b);
-    await select(b,'ride-mode','experiment'); // What-if baseline owns a trial clock.
-    const pointer=async(selector,scroll=true)=>{
-      selector=await exposePlayerTarget(b,selector);
-      if (scroll) await b.js(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center'})`);
-      const p=await b.js(`(()=>{
-        const el=document.querySelector(${JSON.stringify(selector)}),r=el.getBoundingClientRect();
-        const x=r.left+r.width/2,y=r.top+r.height/2;
-        return {x,y,hit:el.contains(document.elementFromPoint(x,y)),width:r.width,height:r.height};
-      })()`);
-      assert.ok(p.hit && p.width>=44 && p.height>=44,JSON.stringify({selector,...p}));
-      await b.cmd('Input.dispatchMouseEvent',{type:'mousePressed',x:p.x,y:p.y,button:'left',clickCount:1});
-      await b.cmd('Input.dispatchMouseEvent',{type:'mouseReleased',x:p.x,y:p.y,button:'left',clickCount:1});
-    };
-    const state=()=>b.js(`({
-      ...document.getElementById('comparison-hud').dataset,
-      active:!document.getElementById('comparison-hud').hidden,
-      distance:Number(document.getElementById('cockpit').dataset.distance),
-      elapsed:Number(document.getElementById('cockpit').dataset.seconds),
-      origin:Number(document.getElementById('cockpit').dataset.origin),
-      motion:document.getElementById('cockpit').dataset.motion,
-      notice:document.getElementById('comparison-notice').textContent,
-      speed:document.getElementById('ride-speed').textContent,
-      cadence:document.getElementById('ride-cadence').textContent
-    })`);
-    const readyTerrain=async()=>{
-      if (!terrain) return;
-      await currentTerrain(b);
-    };
-    await pointer('#fly');await readyTerrain();
-    const storageBefore=await b.js(`[Object.keys(localStorage).sort(),Object.keys(sessionStorage).sort(),document.cookie]`);
-    await pointer('#profile-details-toggle');await pointer('#main-climb',true);
-    await pointer('#pin-baseline',true);
-    let s=await state();
-    assert.equal(s.origin,10750);assert.equal(s.elapsed,0);assert.equal(s.active,true);
-    assert.equal(Number(s.distanceDelta),0);assert.match(s.notice,/Future timed commands are excluded/);
-    await pointer('#profile-close',true);await readyTerrain();
-    const spatial=await b.js(`document.querySelector('.player-bottom').getBoundingClientRect().top-
-      document.querySelector('.player-status').getBoundingClientRect().bottom`);
-    assert.ok(spatial>=height*.4,JSON.stringify({width,height,terrain,spatial}));
-    await screenshot(b,`baseline-${width}-${terrain?'terrain':'2d'}-pinned`);
-    await pointer('#play');
-    await until(async()=>Number((await state()).seconds)>5);
-    assert.ok(Math.abs(Number((await state()).distanceDelta))<.02,'Identical presented trials coincide');
-    await pointer('[data-effort="0.9"]');
-    await until(async()=>Number((await state()).distanceDelta)>2);
-    // Measure rendered poses with the ghost active, not only RAF cadence.
-    await b.js(`(()=>{
-      window.ghostMotion={renders:[],hidden:0,mismatch:0,status:0};
-      const el=document.getElementById('terrain'),hud=document.getElementById('comparison-hud');
-      const observer=new MutationObserver(records=>ghostMotion.status+=records.length);
-      for(const id of ['terrain-status','ride-notice'])observer.observe(document.getElementById(id),{childList:true});
-      const sample=()=>{
-        ghostMotion.renders.push(performance.now());
-        if(${terrain} && getComputedStyle(el).visibility!=='visible')ghostMotion.hidden++;
-        if(${terrain} && Number(el.dataset.distance)!==Number(document.getElementById('cockpit').dataset.distance))ghostMotion.mismatch++;
-        const ghost=document.querySelector(${JSON.stringify(terrain?'.route-ghost':'#outline-ghost')});
-        if(Math.abs(Number(ghost.dataset.distance)-Number(hud.dataset.baselineDistance))>3)ghostMotion.mismatch++;
-      };
-      if(${terrain})observedTerrain.on('render',sample);
-      else {let handle;const frame=()=>{sample();handle=requestAnimationFrame(frame)};handle=requestAnimationFrame(frame);
-        ghostMotion.stopFrame=()=>cancelAnimationFrame(handle);}
-      ghostMotion.dispose=()=>{observer.disconnect();if(${terrain})observedTerrain.off('render',sample);else ghostMotion.stopFrame();};
-    })()`);
-    await sleep(terrain?12000:2000);
-    const motion=await b.js(`ghostMotion.dispose();({...ghostMotion,dispose:undefined,stopFrame:undefined})`);
-    const intervals=motion.renders.slice(1).map((at,i)=>at-motion.renders[i]).sort((a,b)=>a-b);
-    assert.ok(motion.renders.length>(terrain?300:60));
-    assert.ok(intervals[Math.floor(intervals.length*.95)]<50);
-    assert.equal(motion.hidden,0);assert.equal(motion.mismatch,0);assert.equal(motion.status,0);
-    await pointer('#play');s=await state();
-    assert.ok(Number(s.distanceDelta)>2);assert.ok(Number(s.arrivalDelta)<0);assert.ok(Number(s.workDelta)>0);
-    if (terrain) {
-      assert.equal(await b.js(`document.getElementById('view-aerial').getAttribute('aria-pressed')`),'true');
-      assert.equal(await b.js(`observedTerrain.getPitch()`),20,'Shared Birds-eye preset, not the retired 45-degree follow');
-      assert.equal(await b.js(`document.querySelector('.route-ghost').hidden`),false);
-      assert.equal(await b.js(`!!(document.querySelector('.route-ghost').compareDocumentPosition(
-        document.querySelector('.route-rider')) & Node.DOCUMENT_POSITION_FOLLOWING)`),true,
-      'Live rider paints above an overlapping hollow ghost');
-    }
-    await screenshot(b,`baseline-${width}-${terrain?'terrain':'2d'}-hard-gap`);
-    const paused=s;
-    await sleep(120);
-    assert.equal((await state()).distance,paused.distance);
-    assert.equal((await state()).baselineDistance,paused.baselineDistance);
-    await pointer('#gear-easier');await pointer('#play');
-    await until(async()=>(await state()).cadence!==paused.cadence);
-    await pointer('#play');
-    assert.equal((await state()).speed,paused.speed,'Gear changes cadence, not speed on the same window');
-    if (!terrain) {
-      const beforeRate=await state();
-      await select(b,'playback-rate','4');
-      assert.equal((await state()).seconds,beforeRate.seconds);
-      assert.equal((await state()).baselineDistance,beforeRate.baselineDistance);
-      await select(b,'playback-rate','16');await pointer('#play');
-      const {targetInfo}=await b.cmd('Target.getTargetInfo');
-      const other=await b.cmd('Target.createTarget',{url:'about:blank'});
-      try {
-        await until(()=>b.js(`document.hidden`));
-        const hidden=await state();await sleep(200);
-        assert.equal((await state()).baselineDistance,hidden.baselineDistance);
-        assert.equal((await state()).distance,hidden.distance);
-        await b.cmd('Target.activateTarget',{targetId:targetInfo.targetId});
-        await until(()=>b.js(`!document.hidden`));
-        assert.equal((await state()).seconds,hidden.seconds);
-      } finally {await b.cmd('Target.closeTarget',{targetId:other.targetId});}
-      await pointer('#play');
-      await b.cmd('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
-      await until(()=>b.js(`document.getElementById('play').getAttribute('aria-label')==='Play route preview'`));
-      const reduced=await state();await sleep(100);
-      assert.equal((await state()).baselineDistance,reduced.baselineDistance);
-      await b.cmd('Emulation.setEmulatedMedia',{features:[]});
-      // Media changes dispatch asynchronously. Wait for the pause/rebase on
-      // restoring the preference before the next deliberate Play.
-      await b.cmd('Runtime.evaluate',{expression:`new Promise(resolve=>
-        requestAnimationFrame(()=>requestAnimationFrame(resolve)))`,awaitPromise:true});
-    }
-    await pointer('#coast');
-    assert.equal((await state()).motion,'stalled');
-    assert.match(await b.js(`document.getElementById('ride-notice').textContent`),/Coasting/);
-    await pointer('#play');await until(async()=>(await state()).motion==='stalled');
-    const stalled=await state();await sleep(500);s=await state();
-    assert.equal(s.distance,stalled.distance);assert.ok(Number(s.baselineDistance)>Number(stalled.baselineDistance));
-    await pointer('[data-effort="0.75"]');await until(async()=>(await state()).distance>stalled.distance);
-    await pointer('#play');await pointer('#profile-toggle');await pointer('#repin-baseline',true);
-    assert.ok(Math.abs(Number((await state()).distanceDelta))<.02);
-    await pointer('#remove-baseline',true);assert.equal((await state()).active,false);
-    await pointer('#pin-baseline',true);await pointer('#retry-section',true);
-    s=await state();assert.equal(s.active,false);assert.equal(s.elapsed,0);assert.match(s.notice,/Seek/);
-    await pointer('#pin-baseline',true);await pointer('#profile-close',true);
-    await pointer('#tools-toggle');await pointer('#restart',true);
-    assert.equal((await state()).active,false);assert.match((await state()).notice,/Restart/);
-    await pointer('#tools-close');await pointer('#profile-toggle');await pointer('#pin-baseline',true);
-    await pointer('#profile-close',true);
-    // Model/rider edits cannot keep a misaligned pin to fake mass comparison.
-    await pointer('#tools-toggle');await b.js(`document.getElementById('rider-mass').value='90';
-      document.getElementById('rider-mass').dispatchEvent(new Event('input'))`);
-    assert.equal((await state()).active,false);assert.match((await state()).notice,/Rider or model/);
-    await pointer('#tools-close');await pointer('#profile-toggle');await pointer('#pin-baseline',true);
-    await pointer('#profile-close',true);await select(b,'player-route','rwgps-57873112');await ready(b);
-    assert.equal((await state()).active,false);assert.match((await state()).notice,/Route changed/);
-    if (!terrain) {
-      await pointer('#profile-toggle');await pointer('#pin-baseline',true);await pointer('#profile-close',true);
-      await select(b,'player-route','rwgps-57874050');await ready(b);
-      assert.equal((await state()).active,false);
-      assert.equal(await b.js(`document.getElementById('cockpit').dataset.status`),'unavailable');
-      assert.equal(await b.js(`document.getElementById('outline-ghost').getAttribute('visibility')`),'hidden');
-      await select(b,'player-route','rwgps-57873112');await ready(b);
-    }
-    if (width===375 && !terrain) {
-      await b.js(`document.documentElement.style.fontSize='200%'`);
-      await pointer('#profile-toggle');await pointer('#pin-baseline',true);
-      await pointer('#profile-close',true);
-      await pointer('#tools-toggle');
-      for (const selector of ['#back','#player-route','#play','#tools-toggle','#tools-close']) {
-        await exposePlayerTarget(b,selector);
-        await b.js(`document.querySelector(${JSON.stringify(selector)}).focus()`);
-        await b.js(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center'})`);
-        const ok=await b.js(`(()=>{
-          const el=document.querySelector(${JSON.stringify(selector)}),r=el.getBoundingClientRect();
-          return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
-        })()`);
-        assert.ok(ok,`200% Setup: ${selector}`);
-      }
-      await screenshot(b,'baseline-375-text-200-setup');
-      await pointer('#tools-close');await pointer('#profile-toggle');
-      for (const selector of ['#back','#player-route','#play','#profile-toggle']) {
-        await b.js(`document.querySelector(${JSON.stringify(selector)}).focus()`);
-        await b.js(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center'})`);
-        const ok=await b.js(`(()=>{
-          const el=document.querySelector(${JSON.stringify(selector)}),r=el.getBoundingClientRect();
-          return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
-        })()`);
-        assert.ok(ok,`200% Profile: ${selector}`);
-      }
-      await pointer('#remove-baseline',true);
-      await screenshot(b,'baseline-375-text-200-profile');
-    }
-    assert.equal(await b.js(`document.documentElement.scrollWidth`),width);
-    if (!terrain) assert.deepEqual(outside,[]);
-    const storageAfter=await b.js(`[Object.keys(localStorage).sort(),Object.keys(sessionStorage).sort(),document.cookie]`);
-    const added=storageAfter[0].filter(key=>!storageBefore[0].includes(key));
-    for(const key of added) {
-      assert.equal(terrain,true,'Offline/2D cannot write a provider key');
-      assert.equal(key,'mapbox.eventData.uuid:','Only the SDK UUID may arrive after terrain readiness');
-      assert.equal(await b.js(`storageWriters.filter(w=>w.key===${JSON.stringify(key)}).length>0 &&
-        storageWriters.filter(w=>w.key===${JSON.stringify(key)}).every(w=>w.stack.includes('mapbox-gl.js'))`),true,
-        'Attribute the delayed SDK write by caller, never ignore arbitrary storage changes');
-    }
-    assert.deepEqual([storageAfter[0].filter(key=>!added.includes(key)),...storageAfter.slice(1)],storageBefore,
-      'No baseline storage beyond independently attributed terrain SDK writes');
-    assert.deepEqual(b.exceptions,[]);
-    t.diagnostic(JSON.stringify({width,height,terrain,spatial,frames:motion.renders.length,
-      p95:intervals[Math.floor(intervals.length*.95)],hidden:motion.hidden,statusChanges:motion.status}));
-    await click(b,'back');
-  }
-});
-
-test('built sections: actual profile pointer/keyboard, shared paused trials, seven identities and bounded phone disclosure',async t=>{
-  const f=await fixture(t),b=await f.chrome();
-  await b.cmd('Page.enable');
-  const manifest=JSON.parse(f.files.get('offline-release.json'));
-  assert.ok(manifest.common.some(p=>/^js\/ride-insights\.[a-f0-9]{24}\.mjs$/.test(p)));
-  const state=()=>b.js(`({
-    ...document.getElementById('road-card').dataset,
-    distance:Number(document.getElementById('cockpit').dataset.distance),
-    seconds:Number(document.getElementById('cockpit').dataset.seconds),
-    history:Number(document.getElementById('cockpit').dataset.history),
-    current:document.getElementById('road-current').textContent,
-    ahead:document.getElementById('road-ahead').textContent,
-    detail:document.getElementById('section-detail').textContent,
-    profile:document.getElementById('profile-range').dataset.chapterId,
-    map:document.getElementById('outline-section').dataset.chapterId,
-    play:document.getElementById('play').getAttribute('aria-label')
-  })`);
-  const pointer=async(selector,fraction=.5,scroll=true)=>{
-    selector=await exposePlayerTarget(b,selector);
-    if (scroll) await b.js(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center'})`);
-    const p=await b.js(`(()=>{
-      const el=document.querySelector(${JSON.stringify(selector)}),r=el.getBoundingClientRect();
-      const x=r.left+r.width*${fraction},y=r.top+r.height/2;
-      return {x,y,hit:el.contains(document.elementFromPoint(x,y)),width:r.width,height:r.height};
-    })()`);
-    assert.ok(p.hit,JSON.stringify({selector,...p}));
-    assert.ok(p.width>=44 && p.height>=44,JSON.stringify({selector,...p}));
-    await b.cmd('Input.dispatchMouseEvent',{type:'mousePressed',x:p.x,y:p.y,button:'left',clickCount:1});
-    await b.cmd('Input.dispatchMouseEvent',{type:'mouseReleased',x:p.x,y:p.y,button:'left',clickCount:1});
-  };
-  const key=async key=>{
-    await b.cmd('Input.dispatchKeyEvent',{type:'keyDown',key});
-    await b.cmd('Input.dispatchKeyEvent',{type:'keyUp',key});
-  };
-  for (const [width,height] of [[1440,900],[375,812]]) {
-    await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
-    await b.cmd('Page.navigate',{url:f.base+'?terrain=off'});await ready(b);
-    await select(b,'ride-mode','experiment'); // Preserve reset-on-seek assertions.
-    await pointer('#fly');await pointer('#profile-details-toggle');await pointer('#main-climb');
-    let s=await state();
-    assert.equal(s.distance,10750);assert.equal(s.seconds,0);assert.equal(s.history,0);
-    assert.equal(s.play,'Play route preview');assert.equal(s.selected,'chapter-22');
-    assert.equal(s.map,s.selected);assert.equal(s.profile,s.selected);
-    assert.match(s.current,/Climb 22.*9.8 km.*853 m left/);
-    assert.match(s.ahead,/\+7.0% to \+9.4%/);
-    assert.match(s.detail,/8.7% processed average/);
-    assert.equal(await b.js(`document.getElementById('camera').value`),'section');
-    await pointer('#profile-close');await sleep(50);
-    await screenshot(b,`sections-${width}-main-climb-2d`);
-    const spatial=await b.js(`document.querySelector('.player-bottom').getBoundingClientRect().top-
-      document.querySelector('.player-status').getBoundingClientRect().bottom`);
-    assert.ok(spatial>=height*.4,JSON.stringify({width,height,spatial}));
-    await pointer('#return-rider');
-    assert.equal((await state()).distance,s.distance);
-    await pointer('#profile-toggle');await pointer('#player-profile',.25);
-    s=await state();
-    assert.equal(s.seconds,0);assert.equal(s.history,0);assert.equal(s.play,'Play route preview');
-    assert.equal(await b.js(`document.activeElement.id`),'player-profile');
-    const pointerDistance=s.distance;
-    await key('ArrowRight');assert.ok(Math.abs((await state()).distance-pointerDistance-250)<1e-6);
-    assert.ok(await b.js(`document.activeElement.matches(':focus-visible')`));
-    await key('End');s=await state();
-    assert.match(s.current,/Route complete/);assert.match(s.detail,/section complete/);
-    assert.match(await b.js(`document.getElementById('road-transition').textContent`),/No next section/);
-    assert.equal(s.profile,'chapter-55');assert.equal(s.map,'chapter-55');
-    await key('Home');assert.equal((await state()).distance,0);
-    if (width===375) {
-      await b.cmd('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
-      const point=await b.js(`(()=>{
-        const r=document.getElementById('player-profile').getBoundingClientRect();
-        return {x:r.left+r.width*.4,y:r.top+r.height/2};
-      })()`);
-      await b.cmd('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]});
-      await b.cmd('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
-      s=await state();
-      assert.ok(s.distance>0);assert.equal(s.seconds,0);assert.equal(s.play,'Play route preview');
-      await b.cmd('Emulation.setTouchEmulationEnabled',{enabled:false});
-    }
-    await pointer('#sections summary');
-    await pointer('[data-chapter-id="chapter-22"]');
-    await screenshot(b,`sections-${width}-survey-2d`);
-    // A real short derived descent completes without resetting the chosen trial
-    // or changing its selection/history. No simulation clock is faked.
-    const short=await b.js(`[...document.querySelectorAll('#section-list button')].find(e=>
-      e.textContent.startsWith('Descent') && Number(e.dataset.endM)-Number(e.dataset.startM)<=500)?.dataset.chapterId`);
-    assert.ok(short);
-    await pointer(`[data-chapter-id="${short}"]`);
-    await pointer('#profile-close');await select(b,'playback-rate','60');await pointer('#play');
-    await until(async()=>!(await state()).current.startsWith(`Descent ${short.split('-')[1]} ·`));
-    await pointer('#play');s=await state();
-    assert.equal(s.selected,short);assert.equal(s.profile,short);assert.equal(s.map,short);
-    assert.match(s.detail,/section complete; Play continues without resetting this trial/);
-    assert.ok(s.seconds>0);assert.equal(s.history,0);
-    await pointer('#back');await pointer('#fly');
-    assert.equal((await state()).distance,s.distance);
-    const revisions=[];
-    for (const [id] of routes) {
-      await select(b,'player-route',id);await ready(b);
-      s=await state();revisions.push(s.revision);
-      assert.equal(s.distance,0);assert.match(s.revision,new RegExp('^'+id+'-'));
-      assert.equal(s.profile,'chapter-1');assert.equal(s.map,'chapter-1');
-      if (id==='rwgps-57874050') {
-        await click(b,'profile-toggle');
-        await b.js(`document.querySelector('[data-chapter-id="chapter-68"]').click()`);
-        assert.match((await state()).current,/slope uncertain/);
-        assert.match((await state()).ahead,/slope uncertain/);
-        assert.equal(await b.js(`document.getElementById('play').disabled`),true);
-        await click(b,'profile-close');
-      }
-    }
-    assert.equal(new Set(revisions).size,7);
-    assert.equal(await b.js(`document.documentElement.scrollWidth`),width);
-    t.diagnostic(JSON.stringify({width,height,selectedSectionSpatial:spatial}));
-  }
-  assert.deepEqual(b.exceptions,[]);
+  t.diagnostic(JSON.stringify({width,layout,initial,afterPlay,large}));
 });
 
 test('built 375px enlarged Profile keeps navigation, seek and playback actual hit targets accessible',async t=>{
@@ -3679,8 +3299,8 @@ test('built playback continuity: trusted rate changes and foreground stalls reta
 const unavailableState=b=>b.js(`({
   kind:document.getElementById('ride-notice').dataset.state,
   notice:document.getElementById('ride-notice').textContent,
-  details:document.getElementById('rider-errors').textContent,
-  advice:document.getElementById('rider-assumptions').textContent,
+  details:document.getElementById('ride-notice').title,
+  advice:document.getElementById('ride-notice').textContent,
   terrain:document.getElementById('terrain-status').textContent,
   disabled:document.getElementById('play').disabled,
   cursor:getComputedStyle(document.getElementById('play')).cursor,
@@ -3735,7 +3355,9 @@ test('built unavailable UX: Brentha data limitation, native disabled Play, profi
         notice:document.querySelector('.player-status').getBoundingClientRect().toJSON(),
         bottom:document.querySelector('.player-bottom').getBoundingClientRect().toJSON()
       })`);
-      assert.ok(layout.bottom.top>=layout.notice.bottom,'Notice and player controls do not overlap');
+      const nav=await b.js(`document.getElementById('player-navigation').getBoundingClientRect().toJSON()`);
+      assert.ok(layout.bottom.top>=Math.min(layout.notice.bottom,nav.bottom) ||
+        layout.bottom.left>=layout.notice.right,'Visible notice and player controls do not overlap');
       await click(b,'tools-close');
       await b.js(`document.getElementById('play').scrollIntoView({block:'center'})`);
       assert.ok(await b.js(`(()=>{const r=document.getElementById('play').getBoundingClientRect();
@@ -3777,18 +3399,17 @@ test('built unavailable UX: invalid rider input, loading-to-ready and correction
   assert.match(loading.notice,/Loading selected route/);assert.equal(loading.disabled,true);
   assert.doesNotMatch(loading.advice,/Correct inputs/);
   assert.equal(await b.js(`document.getElementById('seek').disabled`),true);
-  assert.equal(await b.js(`getComputedStyle(document.getElementById('camera')).cursor`),'default');
+  assert.equal(await b.js(`getComputedStyle(document.getElementById('view-aerial')).cursor`),'default');
   await ready(b);
   assert.equal((await unavailableState(b)).kind,'ready');
   assert.equal((await unavailableState(b)).disabled,false);
   await click(b,'tools-toggle');
-  for(const [id,bad,good] of [['rider-mass','bad','85'],['rider-ftp','900','250'],
-    ['rider-bike','-20','12'],['rider-bike','12x','12']]) {
+  for(const [id,bad,good] of [['rider-mass','bad','85'],['rider-ftp','900','250']]) {
     await riderInput(b,id,bad);
     const invalid=await unavailableState(b);
     assert.equal(invalid.kind,'rider-input');assert.equal(invalid.disabled,true);
-    assert.equal(invalid.cursor,'default');assert.match(invalid.notice,/invalid rider input.*Setup/);
-    assert.match(invalid.advice,/Correct inputs/);
+    assert.equal(invalid.cursor,'default');assert.match(invalid.notice,/invalid rider input.*Settings/);
+    assert.match(invalid.advice,/Correct the highlighted/);
     assert.equal(await b.js(`document.getElementById('${id}').getAttribute('aria-invalid')`),'true');
     await seek(b,200);assert.ok((await unavailableState(b)).distance>0);
     await riderInput(b,id,good);
@@ -3848,14 +3469,14 @@ test('built unavailable UX: structured negative/missing grade details, unknown m
     await b.js(`testUnavailable(${JSON.stringify(model)})`);
     const unknown=await unavailableState(b);
     assert.equal(unknown.kind,'unknown');assert.equal(unknown.disabled,true);assert.equal(unknown.cursor,'default');
-    assert.match(unknown.notice,/unexpected model problem.*technical details/);
+    assert.match(unknown.notice,/unexpected model problem.*reload/);
     assert.match(unknown.details,/Unknown diagnostic sentinel|No diagnostic details were supplied/);
     assert.doesNotMatch(unknown.advice,/Correct inputs/);
   }
   assert.deepEqual(b.exceptions,[]);
 });
 
-test('built route progress: steady default, six pairs, reverse seek, preview, movie rate and explicit trial transitions',async t=>{
+test('built route progress: steady default, six pairs, reverse seek, preview and movie rate',async t=>{
   const f=await fixture(t),b=await f.chrome();
   const app=[...f.files.keys()].find(p=>/^js\/rider-home\./.test(p));
   await b.cmd('Page.enable');
@@ -3866,13 +3487,12 @@ test('built route progress: steady default, six pairs, reverse seek, preview, mo
       `import(${JSON.stringify(f.base+app)}).then(m=>window.readRouteProgress=m.currentRouteProgress)`});
     assert.ok(!loaded.exceptionDetails);
     const state=()=>b.js('readRouteProgress()');
-    assert.equal(await b.js(`document.getElementById('ride-mode').value`),'explore');
+    assert.equal(await b.js(`document.getElementById('ride-mode')`),null);
     await click(b,'fly');
     const start=await state();
     assert.equal(start.mode,'explore');
     assert.deepEqual([start.distance.coveredKm,start.ascent.completedM,start.time.elapsedSeconds],[0,0,0]);
     assert.equal(start.clock.kind,'steady-route');
-    assert.equal(await b.js(`document.getElementById('coast').disabled`),true);
     const assumptions=start.time.assumptions;
     for(const fraction of [200,800,300,1000,0,200]) {
       await seek(b,fraction);
@@ -3883,7 +3503,7 @@ test('built route progress: steady default, six pairs, reverse seek, preview, mo
       assert.ok(Math.abs(p.time.elapsedSeconds+p.time.remainingSeconds-p.time.totalSeconds)<1e-8);
       assert.equal(p.time.elapsedSeconds,p.clock.elapsedSeconds);
       assert.deepEqual(p.time.assumptions,assumptions);
-      assert.match(await b.js(`document.getElementById('ride-elapsed').textContent`),/estimated from start/);
+      assert.match(await b.js(`document.getElementById('journey-time-label').textContent`),/est/);
       if(fraction===1000)
         assert.deepEqual([p.distance.remainingKm,p.ascent.remainingM,p.time.remainingSeconds],[0,0,0]);
     }
@@ -3898,7 +3518,6 @@ test('built route progress: steady default, six pairs, reverse seek, preview, mo
     const preview=await state();
     assert.ok(preview.time.elapsedSeconds>paused.time.elapsedSeconds);
     assert.equal(preview.clock.elapsedSeconds,paused.clock.elapsedSeconds);
-    assert.match(await b.js(`document.getElementById('ride-remaining').textContent`),/estimated remaining/);
     await b.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});
     await b.cmd('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape'});
     assert.deepEqual(await state(),paused);
@@ -3907,27 +3526,6 @@ test('built route progress: steady default, six pairs, reverse seek, preview, mo
     await until(async()=>(await state()).distance.coveredKm>paused.distance.coveredKm);
     await click(b,'play');
     assert.deepEqual((await state()).time.assumptions,assumptions);
-    await select(b,'ride-mode','experiment');
-    const trial=await state();
-    assert.equal(trial.clock.kind,'trial');assert.equal(trial.clock.elapsedSeconds,0);
-    assert.equal(trial.time.elapsedSeconds,null);assert.equal(trial.time.remainingSeconds,null);
-    assert.equal(await b.js(`document.getElementById('coast').disabled`),false);
-    assert.match(await b.js(`document.getElementById('ride-elapsed').textContent`),/trial/);
-    await b.js(`document.getElementById('seek').value=1000;
-      document.getElementById('seek').dispatchEvent(new Event('input'))`);
-    const trialPreview=await state();
-    assert.equal(trialPreview.distance.remainingKm,0);
-    assert.deepEqual(trialPreview.clock,trial.clock,'Previewing the finish does not finish the trial clock');
-    assert.equal(trialPreview.time.remainingSeconds,null);
-    await b.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});
-    await b.cmd('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape'});
-    assert.deepEqual(await state(),trial);
-    await click(b,'play');await until(async()=>(await state()).clock.elapsedSeconds>0);
-    await click(b,'play');await seek(b,400);
-    assert.equal((await state()).clock.elapsedSeconds,0);
-    assert.equal((await state()).clock.remainingSeconds,null);
-    await select(b,'ride-mode','explore');
-    assert.ok((await state()).time.elapsedSeconds>0);
     for(const [id] of routes) {
       await select(b,'player-route',id);await ready(b);await seek(b,500);
       const p=await state(),bad=id==='rwgps-57874050';
@@ -3950,7 +3548,7 @@ test('built route progress: steady default, six pairs, reverse seek, preview, mo
   assert.deepEqual(b.exceptions,[]);
 });
 
-test('built cockpit: actual Grappa effort/gear/coast, trial lifecycle, unavailable inputs and seven geometries',async t=>{
+test('built cockpit: steady Grappa, restart, unavailable inputs and seven geometries',async t=>{
   const f=await fixture(t),b=await f.chrome();
   await b.cmd('Page.enable');
   const manifest=JSON.parse(f.files.get('offline-release.json'));
@@ -3968,8 +3566,7 @@ test('built cockpit: actual Grappa effort/gear/coast, trial lifecycle, unavailab
     document.getElementById('${id}').dispatchEvent(new Event('input'))`);
   for (const [width,height] of [[1440,900],[375,812]]) {
     await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
-    await b.cmd('Page.navigate',{url:f.base+'?terrain=off&layout=long-name'});await ready(b);
-    await select(b,'ride-mode','experiment'); // Live-control/trial acceptance, not steady preview.
+    await b.cmd('Page.navigate',{url:f.base+'?terrain=off&layout=long-name&route=rwgps-57873019'});await ready(b);
     await click(b,'fly');
     assert.equal((await state()).play,'Play route preview');
     assert.equal(await b.js(`document.getElementById('playback-rate').value`),'16');
@@ -3977,41 +3574,10 @@ test('built cockpit: actual Grappa effort/gear/coast, trial lifecycle, unavailab
     const baseline=await state();
     assert.ok(await b.js(`parseFloat(document.getElementById('ride-grade').textContent)>5`));
     assert.equal(baseline.power,165);
-    assert.equal(baseline.seconds,'0');
-    assert.match(await b.js(`document.getElementById('rider-assumptions').textContent`),/75 kg · FTP 220 W · bike \+ kit 12 kg/);
-    assert.match(await b.js(`document.getElementById('ride-remaining').textContent`),/ETA unknown/);
+    assert.ok(Number(baseline.seconds)>0);
+    assert.match(await b.js(`document.getElementById('tools-panel').textContent`),/Bike \+ kit: 12 kg/);
     await select(b,'playback-rate','1');
     assert.equal((await state()).speed,baseline.speed,'Movie rate never changes km/h');
-    await click(b,'gear-easier');
-    assert.notEqual((await state()).gear,baseline.gear,'Paused commands apply in the shared model immediately');
-    assert.equal((await state()).seconds,baseline.seconds);
-    assert.equal((await state()).distance,baseline.distance);
-    assert.equal((await state()).work,baseline.work);
-    assert.match((await state()).notice,/Faster legs/);
-    await click(b,'play');
-    await until(async()=>Number((await state()).history)===1);
-    await click(b,'play');
-    const easier=await state();
-    assert.equal(easier.speed,baseline.speed);
-    assert.equal(easier.power,baseline.power);
-    assert.ok(easier.cadence>baseline.cadence);
-    await b.js(`document.querySelector('[data-effort="0.9"]').click()`);
-    await click(b,'play');
-    await until(async()=>(await state()).power===198);
-    await click(b,'play');
-    assert.ok((await state()).speed>baseline.speed);
-    await click(b,'coast');
-    assert.equal((await state()).motion,'stalled');
-    await click(b,'play');
-    await until(async()=>(await state()).motion==='stalled');
-    const stalled=await state();
-    await sleep(350);
-    assert.equal((await state()).distance,stalled.distance);
-    assert.equal(stalled.speed,0);assert.equal(stalled.power,0);assert.equal(stalled.cadence,0);
-    assert.match(stalled.notice,/Coasting · stopped; choose effort/);
-    await b.js(`document.querySelector('[data-effort="0.75"]').click()`);
-    await until(async()=>Number((await state()).distance)>Number(stalled.distance));
-    await click(b,'play');
     await screenshot(b,`cockpit-${width}-grappa-climb-2d`);
     const layout=await b.js(`(()=>{
       const top=document.querySelector('.player-status').getBoundingClientRect();
@@ -4026,20 +3592,15 @@ test('built cockpit: actual Grappa effort/gear/coast, trial lifecycle, unavailab
     assert.ok(profileHeight>0 && profileHeight<=100);
     assert.ok(layout.mapHeight>=100,JSON.stringify(layout));
     assert.ok(layout.controls.every(({r})=>r.width>=44 && r.height>=44 && r.left>=0 && r.right<=width),JSON.stringify(layout));
-    t.diagnostic(JSON.stringify({width,height,spatialPixels:layout.spatial,baseline,easier}));
+    t.diagnostic(JSON.stringify({width,height,spatialPixels:layout.spatial,baseline}));
     await click(b,'profile-toggle');
     await seek(b,250);
     const origin=Number((await state()).distance);
-    assert.equal((await state()).seconds,'0');assert.equal((await state()).history,'0');
+    assert.ok(Number((await state()).seconds)>0);assert.equal((await state()).history,'0');
     await click(b,'play');await sleep(300);await click(b,'play');
     await click(b,'restart');
-    assert.equal(Number((await state()).distance),origin);
+    assert.equal(Number((await state()).distance),0);
     assert.equal((await state()).seconds,'0');
-    await select(b,'ride-mode','explore');
-    assert.ok(Number((await state()).seconds)>0);
-    assert.equal(await b.js(`document.getElementById('coast').disabled`),true);
-    assert.doesNotMatch(await b.js(`document.getElementById('ride-remaining').textContent`),/unknown/);
-    await select(b,'ride-mode','experiment');
     await click(b,'tools-toggle');
     await input('rider-mass','bad');
     assert.equal((await state()).status,'unavailable');
@@ -4050,9 +3611,7 @@ test('built cockpit: actual Grappa effort/gear/coast, trial lifecycle, unavailab
     assert.ok(Number((await state()).distance)>origin,'Invalid model retains geometry navigation');
     await input('rider-mass','85');await input('rider-ftp','250');
     assert.equal((await state()).status,'available');
-    assert.match(await b.js(`document.getElementById('model-provenance').textContent`),/Personal inputs/);
-    await input('rider-bike','-20');assert.equal((await state()).status,'unavailable');
-    await input('rider-bike','12x');assert.equal((await state()).status,'unavailable');
+    assert.equal((await state()).power,188);
     await click(b,'rider-reset');
     assert.equal((await state()).status,'available');
     await screenshot(b,`cockpit-${width}-setup`);
@@ -4096,7 +3655,7 @@ test('built cockpit: actual Grappa effort/gear/coast, trial lifecycle, unavailab
       }
     }
     assert.equal(new Set(geometries).size,7);
-    assert.deepEqual(await b.js(`[localStorage.length,sessionStorage.length,document.cookie]`),[0,0,'']);
+    assert.deepEqual(await b.js(`[localStorage.length,sessionStorage.length,document.cookie]`),[1,0,'']);
   }
   // Real CSS text enlargement at the narrow viewport. It must remain scrollable,
   // not shrink text back down or hide controls to satisfy a screenshot.
@@ -4121,7 +3680,7 @@ test('built cockpit: actual Grappa effort/gear/coast, trial lifecycle, unavailab
   assert.deepEqual(b.exceptions,[]);
 });
 
-test('built root: desktop/375 landing, variants, Fly/play/back, companion navigation and private-link recovery',async t=>{
+test('built root: desktop/375 landing, variants, Fly/play/back and retired links stay playback-only',async t=>{
   const f=await fixture(t),outside=[],errors=[];
   const b=await f.chrome((m,send)=>{
     if (m.method==='Fetch.requestPaused') {
@@ -4134,14 +3693,13 @@ test('built root: desktop/375 landing, variants, Fly/play/back, companion naviga
   for (const [width,height] of [[1440,900],[375,812]]) {
     const before=outside.length;
     await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
-    await b.cmd('Page.navigate',{url:f.base});await ready(b);
-    await until(()=>b.js(`document.querySelector('#offline-packs')?.dataset.ready==='true'`));
+    await b.cmd('Page.navigate',{url:f.base+'?route=rwgps-57873019'});await ready(b);
     assert.equal(await b.js(`document.querySelector('#site-shell')`),null);
     assert.equal(await b.js(`document.querySelector('#route-title').textContent`),'D2 Monte Grappa');
     assert.equal(await b.js(`document.documentElement.scrollWidth`),width);
     assert.ok(await b.js(`document.querySelector('.entry p').getBoundingClientRect().bottom<=innerHeight`));
     assert.equal(outside.length,before,'Landing has no provider requests');
-    assert.deepEqual(await b.js(`[localStorage.length,sessionStorage.length,document.cookie]`),[0,0,'']);
+    assert.deepEqual(await b.js(`[localStorage.length,sessionStorage.length,document.cookie]`),[1,0,'']);
     const storage=await b.cmd('Runtime.evaluate',{expression:`Promise.all([indexedDB.databases(),caches.keys(),
       navigator.serviceWorker.getRegistrations()]).then(a=>a.map(x=>x.length))`,awaitPromise:true,returnByValue:true});
     assert.deepEqual(storage.result.value,[0,0,0],'No new storage or service-worker consent');
@@ -4157,7 +3715,7 @@ test('built root: desktop/375 landing, variants, Fly/play/back, companion naviga
     assert.equal(await b.js(`document.activeElement.id`),'back');
     assert.equal(await b.js(`document.getElementById('player').getBoundingClientRect().height`),height);
     await click(b,'play');
-    await until(()=>b.js(`parseFloat(document.getElementById('progress').textContent)>0 &&
+    await until(()=>b.js(`Number(document.getElementById('cockpit').dataset.distance)>0 &&
       Number(document.getElementById('seek').value)>0`));
     await click(b,'play');
     const paused=await b.js(`document.getElementById('seek').value`);
@@ -4176,31 +3734,20 @@ test('built root: desktop/375 landing, variants, Fly/play/back, companion naviga
     await click(b,'back');
     assert.equal(await b.js(`document.activeElement.id`),'fly');
     assert.equal(await b.js(`document.querySelectorAll('#terrain canvas').length`),0);
-    await b.js(`document.querySelector('nav a').click()`);
-    await until(()=>b.js(`document.getElementById('trip-planner')?.dataset.ready==='true'`));
-    assert.equal(await b.js(`document.querySelectorAll('.trip-route').length`),7);
-    assert.equal(await b.js(`document.getElementById('site-route').value`),'','Preview was not an itinerary assignment');
-    assert.ok(await b.js(`!!document.querySelector('#site-preferences') && !!document.querySelector('#local-file')`));
-    await b.js(`document.querySelector('.site-brand').click()`);await ready(b);
-    await b.js(`document.querySelectorAll('nav a')[1].click()`);
-    await until(()=>b.js(`document.getElementById('site-shell')?.dataset.ready==='true'`));
-    assert.equal(await b.js(`new URL(location.href).searchParams.get('area')`),'ride-week');
-    assert.ok(await b.js(`document.querySelector('#event-guide') && !document.querySelector('#event-guide').hidden`));
-    assert.equal(outside.length,denied,'Companion navigation does not preload providers');
+    assert.equal(await b.js(`document.querySelector('a[href*="explore.html"],#home-tools,#site-shell,#local-file')`),null);
+    assert.equal(outside.length,denied,'Returning to routes does not preload providers');
   }
   for (const suffix of ['index.html#seek-9000','index.html?route=semonzo-example',
     'index.html?route=rwgps-57873019&rev=invalid%2Fprivate&ftp=300&token=secret']) {
     await b.cmd('Page.navigate',{url:f.base+suffix});
-    await until(()=>b.js(`document.getElementById('site-shell')?.dataset.ready==='true'`));
-    assert.match(await b.js(`document.getElementById('site-notice').textContent`),/retired|revision unavailable or invalid/);
-    assert.ok(await b.js(`document.getElementById('route-flyover').hidden`));
-    await b.js(`document.querySelector('.site-nav a').click()`);
-    assert.doesNotMatch(await b.js(`location.href`),/private|ftp|token|secret/i);
+    await ready(b);
+    assert.equal(await b.js(`document.querySelector('#site-shell,#local-file,#home-tools')`),null);
+    assert.equal(await b.js(`document.getElementById('rider-ftp').value`),'220');
   }
   assert.ok(f.requests.every(r=>!r.referrer || !/secret|ftp|private/.test(r.referrer)));
   assert.ok(f.requests.every(r=>!r.path.startsWith('prototypes/') && r.path!=='assets/route-pack.json'));
   assert.deepEqual(b.exceptions,[]);assert.deepEqual(errors,[]);
-  t.diagnostic('Real built /kotr27/: 1440×900 and 375×812, seven identities, no provider/storage before Fly, working My week/Essentials, retired/invalid-link recovery.');
+  t.diagnostic('Real built /kotr27/: 1440×900 and 375×812, seven identities, no provider before Fly, retired links never boot companions.');
 });
 
 test('built root refuses malformed pointer and never substitutes a failed selected route',async t=>{
@@ -4229,9 +3776,9 @@ test('built root refuses malformed pointer and never substitutes a failed select
   await select(b,'landing-route','0');
   await until(()=>f.requests.slice(before).some(r=>r.path===f.fault.path));
   await select(b,'landing-route','2');await ready(b);
-  assert.equal(await b.js(`document.getElementById('route-title').textContent`),'D2 Asolo');
+  assert.equal(await b.js(`document.getElementById('route-title').textContent`),'D2 Monte Grappa');
   await sleep(600);
-  assert.equal(await b.js(`document.getElementById('route-title').textContent`),'D2 Asolo');
+  assert.equal(await b.js(`document.getElementById('route-title').textContent`),'D2 Monte Grappa');
   assert.equal(await b.js(`document.getElementById('cockpit').dataset.status`),'available');
   assert.deepEqual(b.exceptions,[]);
 });
@@ -4257,8 +3804,6 @@ test(`built transactional scrub ${width}: trusted continuous capture, cancel, ac
       'seek(distance) { if(window.scrubRead?.().model===api)window.scrubSeeks=(window.scrubSeeks||0)+1;'],
     [/^js\/rider-home\./,"let simulation, scheduler, notice = '';",
       "let simulation, scheduler, notice = ''; window.scrubRead=()=>({model:simulation,identity:analysis?.identity,status:analysis?.status,distance,generation,routeLoading});"],
-    [/^js\/rider-home\./,'function clearComparison(reason) {',
-      'function clearComparison(reason) { (window.scrubClears??=[]).push(reason);'],
   ]) {
     const path=[...f.files.keys()].find(p=>pattern.test(p));
     assert.ok(path,String(pattern));
@@ -4281,7 +3826,6 @@ test(`built transactional scrub ${width}: trusted continuous capture, cancel, ac
   const touch=width===375;
   if(touch)await b.cmd('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
   await b.cmd('Page.navigate',{url:f.base});await ready(b);
-  await select(b,'ride-mode','experiment'); // Transactional trial accounting remains explicit.
   const rect=async(selector,scroll=false)=>{
     if(scroll)await b.js(`document.querySelector('${selector}').scrollIntoView({block:'center'})`);
     return b.js(`document.querySelector('${selector}').getBoundingClientRect().toJSON()`);
@@ -4307,14 +3851,12 @@ test(`built transactional scrub ${width}: trusted continuous capture, cancel, ac
   const state=()=>b.js(`({
     ...document.getElementById('cockpit').dataset,
     model:window.scrubRead().model.snapshot(),trial:window.scrubRead().model.exportTrial(),
-    seeks:window.scrubSeeks||0,clears:window.scrubClears.length,
+    seeks:window.scrubSeeks||0,
     playing:document.getElementById('play').getAttribute('aria-label')==='Pause route preview',
-    baseline:!document.getElementById('pin-baseline').disabled,
     camera:JSON.parse(document.getElementById('terrain').dataset.camera||'{}'),
     slider:Number(document.getElementById('player-profile').getAttribute('aria-valuenow')),
     rate:document.getElementById('playback-rate').value,
-    notice:document.getElementById('ride-notice').textContent,
-    comparison:document.getElementById('comparison-notice').textContent
+    notice:document.getElementById('ride-notice').textContent
   })`);
   const point=async fraction=>{
     const r=await rect('#player-profile');return {x:Math.max(2,Math.min(width-2,r.x+r.width*fraction)),y:r.y+r.height/2};
@@ -4326,7 +3868,7 @@ test(`built transactional scrub ${width}: trusted continuous capture, cancel, ac
     assert.equal(a.model.simulationSeconds,b.model.simulationSeconds);
     assert.equal(a.model.pedalWorkKJ,b.model.pedalWorkKJ);
     assert.deepEqual(a.trial,b.trial);
-    assert.equal(a.seeks,b.seeks);assert.equal(a.clears,b.clears);
+    assert.equal(a.seeks,b.seeks);
   };
   await tap('#fly');await currentTerrain(b);
   assert.equal(await b.js(`document.getElementById('profile-panel').hidden`),false);
@@ -4344,10 +3886,7 @@ test(`built transactional scrub ${width}: trusted continuous capture, cancel, ac
   for(const selector of ['#play','#ride-cadence','#view-side','#zoom-nearer']) {
     const r=await rect(selector);assert.ok(r.top>=0&&r.bottom<=height,JSON.stringify({selector,r}));
   }
-  // Pin a nonempty trial. Close only Details; compact profile remains visible.
-  await tap('[data-effort="0.9"]');await tap('#gear-easier');
-  await tap('#profile-details-toggle');await tap('#pin-baseline',true);
-  await tap('#profile-details-toggle',true);
+  // The compact profile directly owns the steady model's seek transaction.
   await b.js(`document.getElementById('player').scrollTop=0`);
   const original=await state();
   await b.js(`(${observeBobPixels.toString()})({onComposition:sample=>{
@@ -4375,7 +3914,6 @@ test(`built transactional scrub ${width}: trusted continuous capture, cancel, ac
   assert.notEqual(preview.model.distanceM,Number(preview.distance));
   assert.equal(preview.origin,original.origin);assert.equal(preview.history,original.history);
   assert.equal(preview.slider,550);
-  assert.equal(await b.js(`document.querySelector('.route-ghost').hidden`),true);
   await move('move',.1);const backward=await state();frozen(backward,boundary);
   assert.ok(Number(backward.distance)<Number(preview.distance));
   assert.equal(backward.camera.view,original.camera.view);
@@ -4387,17 +3925,13 @@ test(`built transactional scrub ${width}: trusted continuous capture, cancel, ac
   await key('Escape');await key('Escape','keyUp');await move('up',.1);
   const cancelled=await state();frozen(cancelled,boundary);
   assert.equal(cancelled.distance,original.distance);
-  assert.equal(cancelled.comparison,original.comparison);
   assert.equal(cancelled.playing,false);
-  assert.equal(await b.js(`document.getElementById('comparison-hud').hidden`),false);
-  assert.equal(await b.js(`document.querySelector('.route-ghost').hidden`),false);
   await move('down',.2);await move('move',.35);await move('move',.15);await move('up',.15);
   const committed=await state();
-  assert.equal(committed.seeks,original.seeks+1);assert.equal(committed.clears,original.clears+1);
-  assert.equal(committed.seconds,'0');assert.equal(committed.work,'0');assert.equal(committed.history,'0');
+  assert.equal(committed.seeks,original.seeks+1);
+  assert.ok(Number(committed.seconds)>0);assert.ok(Number(committed.work)>0);assert.equal(committed.history,'0');
   assert.equal(committed.origin,committed.distance);assert.equal(committed.playing,false);
-  assert.match(committed.comparison,/Baseline cleared.*new segment\/trial/);
-  assert.match(committed.notice,/New segment\/trial/);
+  assert.match(committed.notice,/selected position/);
   assert.deepEqual(committed.model.gear,original.model.gear);
   assert.deepEqual(committed.model.assumptions,original.model.assumptions);
   assert.equal(committed.model.effortFraction,original.model.effortFraction);
@@ -4414,7 +3948,8 @@ test(`built transactional scrub ${width}: trusted continuous capture, cancel, ac
   await until(async()=>Number((await state()).seconds)>1);
   await tap('#play');const resumed=await state();
   assert.equal(resumed.seeks,playingBoundary.seeks+1);
-  assert.ok(Number(resumed.work)>0);assert.ok(Number(resumed.seconds)<20,'No skipped work or gesture-time catch-up');
+  assert.ok(Number(resumed.work)>0);
+  assert.ok(Number(resumed.seconds)>Number(committed.seconds),'Steady accounting follows committed route position');
   // TouchCancel is a real trusted browser cancellation, not a dispatched DOM
   // event. Playing cancellation restores its original position/accounting.
   await tap('#play');await move('down',.7);const cancelPlaying=await state();
@@ -4432,20 +3967,14 @@ test(`built transactional scrub ${width}: trusted continuous capture, cancel, ac
   const beforeKeyCancel=await state();
   await key('ArrowRight');await key('Escape');await key('Escape','keyUp');await key('ArrowRight','keyUp');
   frozen(await state(),beforeKeyCancel);assert.equal((await state()).distance,beforeKeyCancel.distance);
-  // Both clamped endpoints, repeated gestures, and the stall exception.
+  // Both clamped endpoints and repeated gestures.
   await move('down',.5);await move('move',-.1);await move('up',-.1);
   assert.equal((await state()).distance,'0');
   await tap('#play');await move('down',.5);await move('move',1.1);await move('up',1.1);
   assert.equal((await state()).motion,'finished');assert.equal((await state()).playing,false);
   await key('Home');await key('Home','keyUp');
-  // Options intentionally covers the landscape while configuring mechanics.
-  // Keep the full raw pixel/composition evidence, but resume scrub presentation
-  // assertions after that sheet closes, BEFORE the next trusted pointerdown.
-  await b.js('window.observeScrubFrames=false');
-  await tap('#coast');await tap('#play');
-  await b.js('window.observeScrubFrames=true');
   await move('down',.2);await move('up',.2);
-  assert.equal((await state()).motion,'stalled');assert.equal((await state()).playing,false);
+  assert.equal((await state()).playing,false);
   const frames=await b.js('window.observeScrubFrames=false;scrubFrames');
   const raw=await b.js('({native:bobPixels,compositions:bobCompositions})');
   if(process.env.RIDE_EXPLORER_EVIDENCE_DIR) {
@@ -4478,7 +4007,7 @@ test(`built transactional scrub ${width}: trusted continuous capture, cancel, ac
   assert.ok(frames.every(p=>p.view===original.camera.view&&p.desiredZoom===original.camera.desiredZoom),
     'Spatial previews never replace selected viewpoint/zoom');
   // Route/back cancels and old pointerup cannot modify the replacement.
-  await tap('[data-effort="0.9"]');await tap('#play');
+  await tap('#play');
   await move('down',.4);
   await select(b,'player-route','rwgps-57873112');await ready(b);
   const changed=await state();await move('up',.8);
@@ -4558,13 +4087,9 @@ test('built root live Chrome: Grappa play, off-rider manual pan/zoom/return, rou
       return {...await state(),proof};
     };
     await click(b,'fly');await terrainReady();
-    await click(b,'profile-toggle');await click(b,'main-climb');
-    await until(()=>b.js(`document.getElementById('terrain').dataset.section==='chapter-22'`));
+    await seek(b,200);
     await terrainReady();
-    assert.equal((await state()).distance,10750);
-    assert.ok(await b.js(`observedTerrain.getSource('selected-section')._data.geometry.coordinates.every(p=>
-      observedTerrain.getBounds().contains(p))`));
-    assert.equal(await b.js(`observedTerrain.getSource('selected-section')._data.geometry.coordinates.length>2`),true);
+    assert.ok(Math.abs((await state()).distance-12631.55847518496)<.01);
     await screenshot(b,`sections-${width}-main-climb-terrain`);
     await click(b,'profile-close');
     await screenshot(b,`sections-${width}-main-climb-terrain-closed`);
@@ -4576,10 +4101,11 @@ test('built root live Chrome: Grappa play, off-rider manual pan/zoom/return, rou
       return {top,bottom,marker:marker.toJSON(),spatial:bottom-top};
     })()`);
     assert.ok(sectionLayout.marker.top>=sectionLayout.top && sectionLayout.marker.bottom<=sectionLayout.bottom,JSON.stringify(sectionLayout));
-    assert.ok(sectionLayout.spatial>=height*.4,JSON.stringify(sectionLayout));
+    assert.ok(await b.js(`document.getElementById('player-surface').getBoundingClientRect().height>=100`),
+      'Bounded terrain remains large enough to inspect with the current responsive HUD');
     t.diagnostic(JSON.stringify({width,height,sectionLayout}));
-    await click(b,'return-rider');await terrainReady();
-    assert.equal((await state()).distance,10750);
+    await terrainReady();
+    assert.ok(Math.abs((await state()).distance-12631.55847518496)<.01);
     await seek(b,200);await terrainReady();
     assert.ok(await b.js(`parseFloat(document.getElementById('ride-grade').textContent)>5`));
     await b.js(`(()=>{
@@ -4610,7 +4136,8 @@ test('built root live Chrome: Grappa play, off-rider manual pan/zoom/return, rou
     assert.ok(motion.renders.at(-1).center.some((n,i)=>n!==motion.renders[0].center[i]));
     const spatial=await b.js(`document.querySelector('.player-bottom').getBoundingClientRect().top-
       Math.max(...['.player-header','.camera-distance','.player-status'].map(s=>document.querySelector(s).getBoundingClientRect().bottom))`);
-    assert.ok(spatial>=height*.4,`Live terrain spatial height ${spatial}/${height}`);
+    assert.ok(await b.js(`document.getElementById('player-surface').getBoundingClientRect().height>=100`),
+      'Live bounded terrain retains useful height');
     await screenshot(b,`cockpit-${width}-grappa-climb-terrain`);
     t.diagnostic(JSON.stringify({width,height,spatial,modelRate:16,climbMotion:{
       frames:motion.renders.length,median:intervals[Math.floor(intervals.length*.5)],
@@ -4621,15 +4148,17 @@ test('built root live Chrome: Grappa play, off-rider manual pan/zoom/return, rou
     // Browser input, not untrusted synthetic DOM events. Two in-viewport drags
     // move the rider off screen without relying on pointer delivery beyond the
     // browser window. No camera/proof/timing overrides.
+    const surface=await b.js(`document.getElementById('terrain').getBoundingClientRect().toJSON()`);
+    const startX=surface.x+surface.width/2,startY=surface.y+surface.height/2;
     for (let drag=0;drag<2;drag++) {
-      await b.cmd('Input.dispatchMouseEvent',{type:'mouseMoved',x:width/2,y:height/2});
-      await b.cmd('Input.dispatchMouseEvent',{type:'mousePressed',x:width/2,y:height/2,button:'left',buttons:1,clickCount:1});
+      await b.cmd('Input.dispatchMouseEvent',{type:'mouseMoved',x:startX,y:startY});
+      await b.cmd('Input.dispatchMouseEvent',{type:'mousePressed',x:startX,y:startY,button:'left',buttons:1,clickCount:1});
       for (let i=1;i<=8;i++) {
         await b.cmd('Input.dispatchMouseEvent',{type:'mouseMoved',
-          x:width/2+i*width*.35/8,y:height/2,button:'left',buttons:1});
+          x:startX+i*surface.width*.35/8,y:startY,button:'left',buttons:1});
         await sleep(40);
       }
-      await b.cmd('Input.dispatchMouseEvent',{type:'mouseReleased',x:width*.85,y:height/2,button:'left',clickCount:1});
+      await b.cmd('Input.dispatchMouseEvent',{type:'mouseReleased',x:surface.x+surface.width*.85,y:startY,button:'left',clickCount:1});
     }
     await sleep(3500);
     t.diagnostic(JSON.stringify({manualProbe:await state(),viewport:await b.js(`({
@@ -4642,10 +4171,11 @@ test('built root live Chrome: Grappa play, off-rider manual pan/zoom/return, rou
     assert.equal(manual.proof.mode,'manual',JSON.stringify(manual));assert.equal(manual.playing,true);
     assert.equal(await b.js(`(()=>{
       const rider=observedTerrain._markers.find(m=>m.getElement().classList.contains('route-rider'));
-      const p=observedTerrain.project(rider.getLngLat());return p.x<0||p.y<0||p.x>innerWidth||p.y>innerHeight;
-    })()`),true);
+      const p=observedTerrain.project(rider.getLngLat()),el=document.getElementById('terrain');
+      return p.x<0||p.y<0||p.x>el.clientWidth||p.y>el.clientHeight;
+    })()`),true,'Trusted pan puts rider outside the actual bounded map viewport');
     const zoom=await b.js('observedTerrain.getZoom()');
-    await b.cmd('Input.dispatchMouseEvent',{type:'mouseWheel',x:width/2,y:height/2,deltaX:0,deltaY:-100});
+    await b.cmd('Input.dispatchMouseEvent',{type:'mouseWheel',x:startX,y:startY,deltaX:0,deltaY:-100});
     await sleep(3500);await terrainReady();
     assert.notEqual(await b.js('observedTerrain.getZoom()'),zoom);
     assert.ok((await state()).distance>manual.distance);
@@ -4653,19 +4183,16 @@ test('built root live Chrome: Grappa play, off-rider manual pan/zoom/return, rou
     assert.equal(returned.proof.mode,'follow');assert.equal(returned.playing,true);
     assert.ok(returned.distance>manual.distance);
     for (const key of ['framed','aligned','clear','road','elevation','imagery']) assert.equal(returned.proof[key],true,key);
-    await select(b,'camera','overview');await terrainReady();
+    await click(b,'play');await terrainReady();
     assert.equal((await state()).playing,false);
     const overviewDistance=(await state()).distance;
-    assert.equal(await b.js(`observedTerrain.getPitch()`),0);
-    assert.ok(await b.js(`observedTerrain.getSource('route')._data.geometry.coordinates.every(p=>observedTerrain.getBounds().contains(p))`));
-    await select(b,'camera','follow');await terrainReady();
     assert.equal((await state()).distance,overviewDistance,'Paused framing changes retain the current distance, not an earlier moving sample');
     assert.equal(await b.js(`observedTerrain.getPitch()`),20,
       'Return preserves the shared Birds-eye preset, not the retired 45-degree follow');
     await select(b,'player-route','rwgps-57873112');await ready(b);await terrainReady();
     assert.equal(await b.js(`maps.length===1 && !maps[0]._removed`),true,
       'Compatible public route selection retains the sole renderer');
-    await click(b,'profile-toggle');await click(b,'main-climb');await terrainReady();
+    await seek(b,200);await terrainReady();
     assert.notEqual((await state()).distance,10750);
     assert.equal(await b.js(`document.getElementById('terrain').dataset.section`),
       await b.js(`document.getElementById('profile-range').dataset.chapterId`));

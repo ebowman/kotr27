@@ -1,12 +1,37 @@
-# Publishing the public companion artifact
+# Publishing route playback
 
-Current progress-first explorer candidate:
+The playback-only build has one public HTML entry (`index.html`), seven
+unchanged approved routes and compact device-local weight/FTP settings.
+`explore.html`, companion navigation, experiments and private replay are no
+longer publication inputs. The local rider-first preview redirects to the
+same markup rather than maintaining a second UI.
+
+The versioned `kotr27:playback:v1` localStorage key owns only rider inputs,
+last successful public route and an independent Standard/Long preference.
+Reset rider preserves route choices and all other storage. Legacy private
+stores and consent values are neither migrated nor deleted.
+
+The stable `offline-worker.js` URL now serves a retirement worker: existing
+registrations stop serving pinned companion shells, old Explore navigation
+returns to playback, and new visitors are not registered automatically.
+No cache or database is deleted; normal HTTP and Mapbox caching remain.
+Network-unavailable navigation reports the need to reconnect rather than
+serving a retired UI. The release manifest still binds public bytes.
+
+Historical companion qualifications below are **not** playback-only acceptance.
+The current focused runners are `tests/playback-preferences.mjs`,
+`tests/ride-simulation.mjs`, `tests/ride-insights.mjs`, `tests/route-flyover.mjs`,
+`tests/release.mjs` and `tests/rider-home.mjs`. The release test includes a real
+installed predecessor-worker transition with private/tile-storage sentinels.
+Native Safari and native fullscreen require separate available platforms.
+
+Prior progress-first explorer candidate:
 [kotr27-nvn.7 integrated qualification](route-flyover.md#integrated-release-qualification--kotr27-nvn7-2026-12-01).
-This records the exact current release fingerprint, fresh Chrome interaction,
+This records that historical release fingerprint, fresh Chrome interaction,
 privacy/offline/cache evidence, retained failures and platform limits.
 Independent review and root acceptance remain required before publication.
 
-Current full-companion evidence and explicit publish/rollback handoff:
+Prior full-companion evidence and explicit publish/rollback handoff:
 [kotr27-800.21 qualification](final-qualification.md). The historical preview
 results later in this file are not full-site qualification. Chrome-only scope,
 deferred browsers/fullscreen and outstanding review/performance disposition
@@ -30,20 +55,18 @@ From the local project root, with Node 22+:
 stage=$(mktemp -d)
 node tools/build-release.mjs "$stage/kotr27"
 mkdir "$stage/shots"
-RIDE_PACKAGE="$stage/kotr27" RIDE_SHOTS="$stage/shots" \
-  node --test --test-concurrency=1 tests/ride-clock.mjs tests/rider-controls.mjs tests/release.mjs
+KOTR_INTEGRATION_BUILD="$stage/kotr27" \
+  node --test --test-concurrency=1 tests/playback-preferences.mjs tests/release.mjs tests/rider-home.mjs
 python3 -m http.server --bind 127.0.0.1 --directory "$stage" 8001
 ```
 
 Tests need Chrome (`CHROME` can specify its executable). The rider walkthrough
 uses the real package with external requests blocked. Open
 `http://127.0.0.1:8001/kotr27/` for the packaged preview.
-Follow **Try the ride clock** to `/kotr27/explore.html`. Scrub without inputs,
-compare the two markers at the same minute, tap a chapter for grade and moving
-time, or select **Use my FTP**. Under **Pace & stop**, add a café stop to Plan B
-at 9 km. The chapter links seek the flyover only when followed.
+Choose a day and variant, then **Fly this route**. Play, seek on the profile,
+change viewpoint, or open **Settings** to save weight/FTP or use 2D only.
 Stop the preview with Ctrl-C. Build into a **new** directory for each release.
-The current normal candidate contains **76 files**, including both entries,
+The playback-only candidate contains **38 files**, including one entry,
 `.nojekyll`, the fingerprinted first-party module/data graph, seven cleared
 route bundles and offline manifest/worker. Use the validated manifest rather
 than this count as the release authority. No fixture B/withdrawal revisions

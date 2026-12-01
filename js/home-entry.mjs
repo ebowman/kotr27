@@ -1,20 +1,18 @@
-// The ordinary root is Routes. Existing public index links still use the
-// original resolver in this document: no copied query, redirect or replacement
-// geometry, and no loss of revision / retired-placeholder recovery.
-const q = new URLSearchParams(location.search);
-const legacy = ['area','view','day','variant','route','rev','chapter','at','week','goal','cue']
-  .some(key=>q.has(key)) || /^#seek(?:-|$)/.test(location.hash) || location.hash === '#sensitivity';
-if (legacy) {
-  const css = document.createElement('link');
-  css.rel = 'stylesheet';css.href = new URL('../assets/site.css',import.meta.url);
-  document.querySelector('link[data-rider-style]')?.remove();
-  document.head.append(css);
-  document.body.innerHTML = '<a class="skip" href="#site-heading">Skip to main content</a><main id="main"><div id="site-shell"></div></main>';
-  await import('./site-shell.mjs');
-} else {
-  await import('../prototypes/rider-first/app.mjs');
-  // Keep the existing opt-in/update/withdrawal contract on the real homepage,
-  // below the hero, not a second cache implementation or automatic save.
-  const { installOffline } = await import('./offline-view.mjs');
-  installOffline(document.getElementById('home-tools'));
+// Old query/hash links stay in the public playback entry, never the companion.
+await import('../prototypes/rider-first/app.mjs');
+// Update only an existing registration at our exact former worker URL/scope.
+// No new offline product, unregister, origin-wide cache or private-data cleanup.
+if ('serviceWorker' in navigator) {
+  try {
+    const base = new URL('../',import.meta.url);
+    const registration = await navigator.serviceWorker.getRegistration(base.href);
+    if (registration?.scope === base.href &&
+        [registration.active,registration.waiting,registration.installing].some(worker=>
+          worker?.scriptURL === new URL('offline-worker.js',base).href))
+      await registration.update();
+  } catch {
+    for (const id of ['storage-notice','route-storage-notice','player-storage-notice'])
+      document.getElementById(id).textContent =
+        'Old offline playback could not be updated. Reconnect and reload.';
+  }
 }

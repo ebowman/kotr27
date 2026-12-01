@@ -30,7 +30,7 @@ export async function validateOfflineManifest(m,read) {
       Number.isSafeInteger(r.bytes) && r.bytes>0 && r.bytes<=packLimits.route, 'Invalid offline resource');
     paths.add(r.path);
   }
-  need(m.common.includes('index.html') && m.common.includes('explore.html') &&
+  need(m.common.includes('index.html') &&
     m.common.every(p=>paths.has(p)), 'Incomplete offline shell');
   need(/^assets\/route-manifest-[a-f0-9]{64}\.json$/.test(m.catalog) &&
     m.common.includes(m.catalog), 'Missing bound route catalog');

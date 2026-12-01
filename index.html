@@ -8,7 +8,7 @@
   <meta http-equiv="x-dns-prefetch-control" content="off">
   <meta name="referrer" content="no-referrer">
   <title>KOTR 2027 · Routes</title>
-  <meta name="description" content="Explore the seven event routes around Bassano del Grappa. Preview a route, fly it, then plan your week explicitly.">
+  <meta name="description" content="Explore and play the seven event routes around Bassano del Grappa.">
   <link rel="icon" href="data:,">
   <link rel="alternate" type="application/json" title="Approved route catalog" href="./assets/route-pack.json">
   <link data-rider-style rel="stylesheet" href="./prototypes/rider-first/style.css">
@@ -18,22 +18,13 @@
   <main id="landing">
     <header class="masthead">
       <a class="brand" href="./" aria-label="KOTR 2027 Routes">KOTR <span>2027</span></a>
-      <nav aria-label="Main navigation">
-        <button class="nav-active" id="routes-nav" aria-current="page">Routes</button>
-        <a href="./explore.html?area=plan">My week</a>
-        <a href="./explore.html?area=ride-week">Essentials</a>
-      </nav>
-      <span class="prototype-tag">Route preview</span>
+      <nav aria-label="Main navigation"><button class="nav-active" id="routes-nav" aria-current="page">Routes</button></nav>
     </header>
     <section class="hero" aria-labelledby="route-title">
       <div class="intro">
         <p class="eyebrow">Bassano del Grappa</p>
         <p class="dates">May 20–24, 2027</p>
-        <div class="route-heading">
-          <p class="eyebrow">Route preview</p>
-          <h1 id="route-title">D2 Monte<br>Grappa</h1>
-          <p class="preview-note">Route preview</p>
-        </div>
+        <div class="route-heading"><h1 id="route-title">D2 Monte<br>Grappa</h1></div>
         <div class="route-picker">
           <label class="sr-only" for="landing-route">Route group</label>
           <select id="landing-route" disabled></select>
@@ -46,7 +37,7 @@
         </div>
         <div class="entry">
           <button class="primary" id="fly" disabled>Fly this route <span aria-hidden="true">↗</span></button>
-          <p>Opens Mapbox terrain; shares map-area requests.</p>
+          <p>Mapbox receives map-area requests. 2D available in Settings.</p>
         </div>
       </div>
       <figure class="geography">
@@ -57,15 +48,9 @@
         <div class="map-footer"><span>Elevation</span><span id="peak-label"></span></div>
       </figure>
     </section>
-    <p id="load-status" role="status">Loading the cleared route…</p>
-    <details id="home-tools">
-      <summary>Companion &amp; offline tools</summary>
-      <p>Preview selection is not an itinerary. <a href="./explore.html?area=plan">Plan your week</a> explicitly.</p>
-      <p><a href="./explore.html">Explore: pace, comparisons, private imports &amp; replay</a> ·
-        <a href="./explore.html?area=prepare">Prepare</a> ·
-        <a href="./explore.html?area=ride-week">Event guide</a></p>
-    </details>
-    <noscript>JavaScript enables route previews and playback. The companion tools also require JavaScript.</noscript>
+    <p id="load-status" role="status">Loading route…</p>
+    <p id="route-storage-notice" role="status"></p>
+    <noscript>JavaScript enables route playback.</noscript>
   </main>
   <section id="player" aria-label="Route player" hidden>
     <div id="player-surface">
@@ -75,19 +60,12 @@
     <div id="player-navigation">
     <header class="player-header">
       <button id="back" class="glass" aria-label="Back to Routes">← <span>Routes</span></button>
-      <div class="player-route glass">
-        <label for="player-route">Explore the ride</label>
-        <select id="player-route"></select>
-      </div>
+      <div class="player-route glass"><label for="player-route">Ride</label><select id="player-route"></select></div>
     </header>
     <div class="camera-distance glass" role="group" aria-label="Camera viewpoint and distance" aria-describedby="zoom-help">
       <div class="camera-tools">
-        <span class="camera-label">Viewpoint</span>
-        <span class="camera-return"></span>
-        <span class="camera-zoom">
-          <button id="zoom-nearer" type="button" disabled aria-label="Zoom nearer">+</button>
-          <button id="zoom-farther" type="button" disabled aria-label="Zoom farther">−</button>
-        </span>
+        <span class="camera-label">Viewpoint</span><span class="camera-return"></span>
+        <span class="camera-zoom"><button id="zoom-nearer" type="button" disabled aria-label="Zoom nearer">+</button><button id="zoom-farther" type="button" disabled aria-label="Zoom farther">−</button></span>
       </div>
       <button id="view-chase" type="button" disabled aria-pressed="false">Chase</button>
       <button id="view-aerial" type="button" disabled aria-pressed="true">Birds-eye</button>
@@ -99,6 +77,7 @@
       <span class="status-dot" aria-hidden="true"></span>
       <span id="terrain-status" role="status">Route outline · 2D preview</span>
       <span id="ride-notice" role="status">Paused</span>
+      <span id="player-storage-notice" role="status"></span>
     </div>
     </div>
     <div class="player-bottom">
@@ -109,62 +88,23 @@
         <div><h2 id="journey-time-label">Ride time · est.</h2><strong id="journey-time">—</strong><small id="journey-time-in">time in</small><p><span id="journey-time-left">—</span> <span id="journey-time-remaining">left</span></p></div>
         <div><h2>Climbing</h2><strong id="journey-ascent">—</strong><small>m climbed</small><p><span id="journey-ascent-left">—</span> m left</p></div>
       </section>
-      <div class="journey-context"><span id="journey-basis">Whole route · steady estimate</span><button id="current-climb" hidden aria-controls="profile-details">Current climb</button></div>
+      <div class="journey-context"><span id="journey-basis">Whole route · steady estimate</span></div>
       <section id="profile-panel" class="glass" aria-label="Elevation profile">
-        <div class="profile-heading"><span>Drag elevation <output id="height" aria-live="off"></output></span><button id="profile-details-toggle" aria-expanded="false" aria-controls="profile-details">Details</button><button id="profile-close" aria-label="Collapse elevation profile">−</button></div>
+        <div class="profile-heading"><span>Drag elevation <output id="height" aria-live="off"></output></span><button id="profile-details-toggle" aria-expanded="false" aria-controls="profile-details">Help</button><button id="profile-close" aria-label="Collapse elevation profile">−</button></div>
         <svg id="player-profile" viewBox="0 0 640 100" preserveAspectRatio="none" role="slider" tabindex="0" aria-label="Seek on elevation profile" aria-valuemin="0" aria-valuemax="1000" aria-valuenow="0" aria-describedby="profile-help"></svg>
         <div id="profile-details" hidden>
-        <div class="sheet-heading"><h2>Route details</h2><button id="profile-details-close" aria-label="Close route details">Close ×</button></div>
-        <label for="seek" class="sr-only">Position along route</label>
-        <input id="seek" type="range" min="0" max="1000" value="0">
-        <div class="profile-scale"><span>Start</span><output id="position" aria-live="off"></output><span>Finish</span></div>
-        <p>Ride elapsed <span id="ride-elapsed">0:00:00</span> · <span id="progress">0.0 km</span></p>
-        <p id="profile-help">Drag to preview; release resumes only if previously playing. Escape cancels and restores the original ride. Arrow keys: 250 m; Page keys: 1 km; Home / End. Each committed Experiment seek starts a new segment/trial, resetting time and work and clearing the baseline. Explore shows steady arrival accounting. Elevation is from the source track.</p>
-        <div class="section-actions"><button id="main-climb">Try the main climb</button></div>
-        <div class="section-actions" role="group" aria-label="Baseline strategy">
-          <button id="pin-baseline">Pin baseline</button><button id="repin-baseline" disabled>Repin</button><button id="remove-baseline" disabled>Remove baseline</button>
-        </div>
-        <p id="comparison-notice" role="status"></p>
-        <p id="comparison-detail"></p>
-        <details><summary>About the diamond baseline</summary>
-          <p>◇ Hollow diamond = pinned strategy; ● solid circle = live rider. Distance is live minus baseline at equal elapsed time from this trial’s origin. Arrival seconds and mechanical pedal kJ are live minus baseline at the common distance both have reached, before any stop there. Negative seconds means live arrived sooner, not a ranking.</p>
-          <p>A pin freezes route revision, rider/model, origin, stops, initial controls and applied actions; then holds the last effort/gear/coast. Choices apply immediately, even paused. Future timed commands are excluded until their time arrives. Seek, restart, route or rider/model changes clear the pin with a reason; live effort/gear choices do not. Repin replaces it without seeking. Nothing is saved or fetched.</p>
-          <p>Estimates in constant conditions, no momentum or fatigue; uphill coasting stalls immediately. No future arrival is promised for a stalled baseline. Bounded to 24 ride hours, 1,024 applied actions, 2,048 windows and 8,192 indexed segments; beyond these limits start a shorter trial. Rider, drivetrain and still-air assumptions are in Setup.</p>
-        </details>
-        <div class="section-actions" role="group" aria-label="Route framing">
-          <button data-frame="overview">Overview</button><button data-frame="section">Section</button><button data-frame="follow">Follow</button>
-        </div>
-        <p id="section-detail"></p>
-        <p id="road-transition"></p>
-        <button id="retry-section">Retry selected section</button>
-        <details id="sections"><summary>Survey sections <span id="section-count"></span></summary><ol id="section-list"></ol></details>
-        <p>Algorithmic sections · processed averages from 250 m windows (the final window may be longer), not measured road gradients. Elevation errors can affect gain and grade. No surface, hazards or recovery guarantees.</p>
-        <div class="ride-context"><span id="model-provenance">Example model</span><span id="ride-remaining">ETA unknown · live choices</span></div>
+          <div class="sheet-heading"><h2>Seek</h2><button id="profile-details-close" aria-label="Close profile help">Close ×</button></div>
+          <label for="seek" class="sr-only">Position along route</label><input id="seek" type="range" min="0" max="1000" value="0">
+          <div class="profile-scale"><span>Start</span><output id="position" aria-live="off"></output><span>Finish</span></div>
+          <p id="profile-help">Drag to seek; release resumes if playing. Escape cancels. Arrow keys: 250 m; Page keys: 1 km; Home / End. Elevation and gradient are processed from the source track, not road measurements.</p>
         </div>
       </section>
-      <section id="cockpit" class="glass" aria-label="Modeled riding cockpit">
-        <div id="comparison-hud" aria-label="Live minus pinned baseline" hidden><span id="comparison-gap"></span><span id="comparison-arrival"></span></div>
+      <section id="cockpit" aria-label="Modeled riding cockpit">
         <div class="telemetry" role="group" aria-label="Riding telemetry" aria-live="off">
-          <div><span class="telemetry-label">Speed</span><strong id="ride-speed">—</strong><small id="speed-provenance">km/h · example model</small></div>
+          <div><span class="telemetry-label">Speed</span><strong id="ride-speed">—</strong><small id="speed-provenance">km/h · estimate</small></div>
           <div><span class="telemetry-label">Watts</span><strong id="ride-power">—</strong><small id="ride-effort">Steady · estimate</small></div>
           <div><span class="telemetry-label">Gradient</span><strong id="ride-grade">—</strong><small>processed slope</small></div>
           <div class="drivetrain-reading"><span class="telemetry-label">Cadence</span><strong id="ride-cadence">— rpm</strong><small>Gear <b id="ride-gear">34×28</b></small></div>
-        </div>
-        <div id="road-card" aria-label="Estimated road ahead">
-          <div class="road-line"><span id="road-current"></span></div>
-          <div class="road-line"><span id="road-ahead"></span></div>
-        </div>
-        <div class="ride-actions">
-          <div class="gears" role="group" aria-label="Gearing changes cadence, not speed">
-            <button id="gear-easier" aria-label="Easier gear">− Easier</button>
-            <button id="gear-harder" aria-label="Harder gear">Harder +</button>
-          </div>
-          <div class="efforts" role="group" aria-label="Target effort">
-            <button data-effort="0.6" aria-pressed="false">Easy</button>
-            <button data-effort="0.75" aria-pressed="true">Steady</button>
-            <button data-effort="0.9" aria-pressed="false">Hard</button>
-            <button id="coast" aria-pressed="false">Coast</button>
-          </div>
         </div>
       </section>
       </div>
@@ -172,36 +112,24 @@
         <button id="play" class="primary" aria-label="Play route preview">▶ <span>Play</span></button>
         <label class="playback-rate">Playback<select id="playback-rate" aria-label="Playback rate, not riding speed"><option value="1">1×</option><option value="4">4×</option><option value="16" selected>16×</option><option value="60">60×</option></select></label>
         <button id="profile-toggle" aria-expanded="true" aria-controls="profile-panel">Profile <span aria-hidden="true">⌃</span></button>
-        <button id="tools-toggle" aria-expanded="false" aria-controls="tools-panel" aria-label="Rider setup and player options">Options</button>
+        <button id="tools-toggle" aria-expanded="false" aria-controls="tools-panel" aria-label="Rider settings and player options">Settings</button>
       </div>
       </div>
-      <section id="tools-panel" class="glass" aria-label="Player options" hidden>
-        <div class="sheet-heading"><h2>Options</h2><button id="tools-close" aria-label="Close ride setup">Close ×</button></div>
-        <details id="experiment-panel"><summary>Experiment · optional</summary><p>Try live effort and gearing. Route distance and climbing stay whole-route; time below is this trial, not an arrival forecast.</p></details>
-        <details><summary>About the camera approximation</summary><p>Chase, Birds-eye, Side and Cinematic show satellite imagery and approximate terrain, not Street View. Birds-eye is the default; unsupported or retired camera selections fall back to Birds-eye. Road surfaces and road cuts are not modeled. Zoom changes viewing distance, not terrain detail or riding speed. A new route resets the view and viewing distance.</p></details>
-        <label>Mode <select id="ride-mode"><option value="explore">Steady ride · 75%</option><option value="experiment">Experiment · live choices</option></select></label>
-        <p>Live ride: seeking starts here with elapsed time and work reset. Restart returns here. Steady ride: seeking shows estimated arrival time. Changes pause.</p>
-        <label>Camera <select id="camera" disabled><option value="follow">Follow rider</option><option value="overview">Whole route</option><option value="section">Selected section</option></select></label>
-        <p>2D Follow shows the route overview with the current rider. Section highlights use the selected route geometry.</p>
-        <label class="check"><input id="offline" type="checkbox"> Use 2D only (no terrain requests)</label>
-        <button id="restart">Restart ride</button>
-        <fieldset><legend>Rider · optional, never auto-saved</legend>
-          <p>Blank fields use the example. Invalid entries disable estimates, not the route.</p>
-          <label for="rider-mass">Rider mass · kg</label><input id="rider-mass" type="text" inputmode="decimal" placeholder="Example: 75" autocomplete="off">
-          <label for="rider-ftp">FTP · W</label><input id="rider-ftp" type="text" inputmode="decimal" placeholder="Example: 220" autocomplete="off">
-          <label for="rider-bike">Bike + kit · kg</label><input id="rider-bike" type="text" inputmode="decimal" placeholder="Example: 12" autocomplete="off">
-          <button id="rider-reset">Use example rider</button>
+      <section id="tools-panel" class="glass" aria-label="Player settings" hidden>
+        <div class="sheet-heading"><h2>Settings</h2><button id="tools-close" aria-label="Close settings">Close ×</button></div>
+        <fieldset><legend>Rider</legend>
+          <label for="rider-mass">Weight · kg</label><input id="rider-mass" type="text" inputmode="decimal" autocomplete="off">
+          <label for="rider-ftp">FTP · W</label><input id="rider-ftp" type="text" inputmode="decimal" autocomplete="off">
+          <button id="rider-save">Save rider</button><button id="rider-reset">Reset rider</button>
           <p id="rider-errors" role="status"></p>
         </fieldset>
-        <p id="rider-assumptions"></p>
-        <details><summary>What this model means</summary>
-          <p>Easy, Steady and Hard request 60%, 75% and 90% of FTP (sustainable power), using an example 220 W unless you supply it. Watts and km/h are estimates, not actual readings. Gears change leg speed (rpm) and pedal force, not speed at fixed power. Playback only changes how fast ride time passes on screen.</p>
-          <p>Estimates, not sensors or pacing advice. Quasi-steady: no momentum, acceleration or fatigue. Coast on an uphill stops immediately in this approximation; choose an effort to resume.</p>
-          <p id="drivetrain-assumptions"></p>
-          <p id="physics-assumptions"></p>
-        </details>
+        <p id="storage-notice" role="status"></p>
+        <p>Rider and ride choices stay on this device. No account.</p>
+        <p>Estimates at 75% FTP, not live readings or pacing advice. Bike + kit: 12 kg. Approximate satellite terrain, not road-level imagery.</p>
+        <label class="check"><input id="offline" type="checkbox"> 2D only (no terrain requests)</label>
+        <button id="restart">Restart ride</button>
       </section>
-      <p class="player-credit">Route: Ride with GPS · Route preview <span id="provider-credit" hidden>· <a href="https://www.mapbox.com/about/maps/" target="_blank" rel="noopener">© Mapbox</a> · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a> · <a href="https://apps.mapbox.com/feedback/" target="_blank" rel="noopener">Improve this map</a></span></p>
+      <p class="player-credit">Route: Ride with GPS <span id="provider-credit" hidden>· <a href="https://www.mapbox.com/about/maps/" target="_blank" rel="noopener">© Mapbox</a> · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a> · <a href="https://apps.mapbox.com/feedback/" target="_blank" rel="noopener">Improve this map</a></span></p>
     </div>
   </section>
 </body>

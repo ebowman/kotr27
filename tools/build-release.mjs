@@ -59,62 +59,24 @@ async function writeRelease(root, out, routePack) {
   // module (including lazy official terrain imports).
   // Catalog asset paths alone are deployment-root-relative.
   const graph = {
-    'assets/site.css': [], 'js/config.js': [], 'assets/terrain.js': [],
+    'js/config.js': [], 'assets/terrain.js': [],
     'js/route-catalog.mjs': [],
     'js/route-analysis.mjs': [],
     'js/route-pack-contract.mjs': ['./route-catalog.mjs'],
     'js/route-analysis-loader.mjs': ['./route-catalog.mjs','./route-analysis.mjs','./route-pack-contract.mjs'],
-    'js/route-state.mjs': [],
-    'js/itinerary.mjs': [],
-    'js/trip-planner.mjs': ['./route-catalog.mjs','./route-pack-contract.mjs','./route-analysis-loader.mjs','./itinerary.mjs'],
     'js/ascent-estimator.mjs': [], 'js/rider-scenario.mjs': ['./ascent-estimator.mjs'],
-    'js/preference-storage.mjs': ['./rider-scenario.mjs','./itinerary.mjs'],
-    'js/rider-preferences.mjs': ['./rider-scenario.mjs','./preference-storage.mjs','./itinerary.mjs'],
-    'js/preferences-view.mjs': ['./preference-storage.mjs','./rider-preferences.mjs'],
-    'js/offline-contract.mjs': ['./route-pack-contract.mjs'],
-    'js/offline-storage.mjs': [],
-    'js/offline-client.mjs': ['./offline-contract.mjs','./offline-storage.mjs'],
-    'js/offline-view.mjs': ['./offline-client.mjs','./offline-contract.mjs'],
     'js/route-time.mjs': ['./route-analysis.mjs','./ascent-estimator.mjs'],
     'js/ride-insights.mjs': ['./route-analysis.mjs','./route-time.mjs'],
-    'js/route-pace.mjs': ['./route-time.mjs','./ascent-estimator.mjs'],
-    'js/trip-route-graphics.mjs': [],
-    'js/trip-planner-view.mjs': ['./itinerary.mjs','./trip-planner.mjs','./route-pace.mjs','./route-catalog.mjs','./trip-route-graphics.mjs'],
-    'js/climb-sensitivity.mjs': ['./ascent-estimator.mjs'],
-    'js/climb-sensitivity-view.mjs': ['./climb-sensitivity.mjs'],
     'js/ride-clock.mjs': [],
     'js/ride-simulation.mjs': ['./ascent-estimator.mjs','./route-time.mjs','./ride-clock.mjs','./rider-scenario.mjs','./route-analysis.mjs'],
-    'js/ride-comparison.mjs': ['./ride-simulation.mjs'],
-    'js/route-playback.mjs': [],
-    'js/route-playback-adapters.mjs': ['./route-analysis.mjs','./route-time.mjs'],
-    'js/route-session.mjs': ['./route-playback.mjs'],
-    'js/route-pace-view.mjs': ['./route-pace.mjs','./route-session.mjs','./ride-clock.mjs','./climb-sensitivity-view.mjs'],
-    'js/route-briefing.mjs': ['./route-analysis.mjs'],
-    'js/route-briefing-view.mjs': ['./route-briefing.mjs','./route-analysis.mjs','./route-session.mjs'],
+    'js/playback-preferences.mjs': ['./ride-simulation.mjs'],
     'js/route-flyover.mjs': ['./route-analysis.mjs'],
     'js/route-terrain-view.mjs': ['./route-flyover.mjs','../assets/terrain.js','./config.js'],
-    'js/route-flyover-view.mjs': ['./route-flyover.mjs','./route-session.mjs','./route-terrain-view.mjs'],
-    'js/event-guide.mjs': ['./route-briefing.mjs'],
-    'js/event-guide-view.mjs': ['./event-guide.mjs','./route-session.mjs'],
-    'js/route-weather.mjs': ['./event-guide.mjs'],
-    'js/route-weather-view.mjs': ['./route-weather.mjs'],
-    'js/route-comparison.mjs': [],
-    'js/route-comparison-view.mjs': ['./route-comparison.mjs','./route-briefing.mjs','./route-analysis.mjs','./route-session.mjs'],
-    'js/local-route-parser.mjs': [],
-    'js/local-route-worker.mjs': ['./local-route-parser.mjs','./route-analysis.mjs'],
-    'js/local-route-import.mjs': ['./local-route-parser.mjs','./local-route-worker.mjs'],
-    'js/local-route-storage.mjs': [],
-    'js/local-routes-view.mjs': ['./local-route-import.mjs','./local-route-storage.mjs','./route-briefing.mjs','./route-analysis.mjs'],
-    'js/recorded-replay.mjs': ['./route-analysis.mjs','./route-time.mjs','./ride-clock.mjs'],
-    'js/ride-relive.mjs': ['./local-routes-view.mjs','./recorded-replay.mjs','./route-playback.mjs',
-      './route-time.mjs','./route-briefing.mjs'],
-    'js/recorded-replay-view.mjs': ['./recorded-replay.mjs','./route-session.mjs','./route-pace.mjs','./route-briefing.mjs','./route-analysis.mjs'],
-    'js/site-shell.mjs': ['./route-state.mjs','./preferences-view.mjs','./route-catalog.mjs','./trip-planner.mjs','./trip-planner-view.mjs','./route-playback-adapters.mjs','./route-session.mjs','./route-briefing-view.mjs','./route-flyover-view.mjs','./route-pace.mjs','./route-pace-view.mjs','./route-comparison-view.mjs','./route-comparison.mjs','./local-routes-view.mjs','./local-route-storage.mjs','./recorded-replay.mjs','./recorded-replay-view.mjs','./event-guide.mjs','./event-guide-view.mjs','./route-weather-view.mjs','./offline-view.mjs'],
     'prototypes/rider-first/style.css': [],
     'prototypes/rider-first/app.mjs': ['../../js/route-analysis-loader.mjs','../../js/route-analysis.mjs',
       '../../js/route-catalog.mjs','../../js/route-pack-contract.mjs','../../js/route-terrain-view.mjs','../../js/ride-simulation.mjs',
-      '../../js/ride-insights.mjs','../../js/route-flyover.mjs','../../js/ride-comparison.mjs','../../js/ride-relive.mjs'],
-    'js/home-entry.mjs': ['../assets/site.css','./site-shell.mjs','../prototypes/rider-first/app.mjs','./offline-view.mjs'],
+      '../../js/ride-insights.mjs','../../js/route-flyover.mjs','../../js/playback-preferences.mjs'],
+    'js/home-entry.mjs': ['../prototypes/rider-first/app.mjs'],
   };
   for (const [file, deps] of Object.entries(graph)) {
     let data = await readFile(join(root, file));
@@ -135,15 +97,13 @@ async function writeRelease(root, out, routePack) {
   const check = await readFile(new URL('./entry-check.js', import.meta.url), 'utf8');
   for (const [entry, scripts] of Object.entries({
     'index.html':['js/home-entry.mjs','prototypes/rider-first/style.css'],
-    'explore.html':['js/site-shell.mjs','assets/site.css'],
   })) {
     let html = await readFile(join(root, entry), 'utf8');
     if (html.includes('href="./assets/route-pack.json"'))
       html = replace(html,'href="./assets/route-pack.json"',`href="./${packEntry}"`);
     else html = replace(html, '</head>',
       `  <link rel="alternate" type="application/json" title="Approved route catalog" href="./${packEntry}">\n</head>`);
-    // Both entry freshness markers bind the whole secondary/home graph, even
-    // when an edited module is reached only after explicit navigation.
+    // The entry freshness marker binds every retained playback dependency.
     html = replace(html,'</head>',`  <meta name="kotr-graph" content="${digest(JSON.stringify([...names.values(),packEntry]))}">\n</head>`);
     for (const file of scripts) html = replace(html, './' + file, './' + names.get(file));
     html = replace(html, '<!-- release entry check -->',
@@ -153,7 +113,7 @@ async function writeRelease(root, out, routePack) {
   // This manifest binds final HTML, every rewritten module dependency and the
   // approved route graph. No recursive source discovery or personal stores.
   const routePaths = new Set([...routePack.files.keys()].filter(p=>!p.includes('route-manifest-')));
-  const common = ['index.html','explore.html',...names.values(),packEntry,
+  const common = ['index.html',...names.values(),packEntry,
     ...[...routePack.files.keys()].filter(p=>!routePaths.has(p))];
   const resources=[];
   for(const path of [...common,...routePaths]) {
@@ -166,10 +126,8 @@ async function writeRelease(root, out, routePack) {
   const offline={...body,release:createHash('sha256').update(canonical(body)).digest('hex')};
   await validateOfflineManifest(offline,path=>readFile(join(out,path)).then(bytes=>new Response(bytes)));
   await writeFile(join(out,'offline-release.json'),canonical(offline)+'\n');
-  const worker=await readFile(new URL('./offline-worker.js',import.meta.url),'utf8');
   await writeFile(join(out,'offline-worker.js'),
-    replace(replace(worker,"'../js/offline-contract.mjs'",`'./${names.get('js/offline-contract.mjs')}'`),
-      "'../js/offline-storage.mjs'",`'./${names.get('js/offline-storage.mjs')}'`));
+    await readFile(new URL('./playback-retirement-worker.js',import.meta.url)));
   await writeFile(join(out, '.nojekyll'), '');
 }
 

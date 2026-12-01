@@ -2,10 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
+import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, normalize } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { build } from '../tools/build-release.mjs';
 import { readRoutePack } from '../tools/route-pack.mjs';
 import { browser, browserCommandTimeout, startupPageTarget, until } from './browser.mjs';
@@ -16,7 +18,7 @@ async function source(t) {
   const tmp=await mkdtemp(join(tmpdir(),'kotr-release-'));
   t.after(()=>rm(tmp,{recursive:true,force:true}));
   const src=join(tmp,'source');await mkdir(src);
-  for(const path of ['assets','js','index.html','explore.html'])
+  for(const path of ['assets','js','index.html'])
     await cp(new URL('../'+path,import.meta.url),join(src,path),{recursive:true});
   await mkdir(join(src,'prototypes/rider-first'),{recursive:true});
   for (const file of ['app.mjs','style.css'])
@@ -64,6 +66,7 @@ test('release/offline graph omits placeholder, pins every import, preserves seve
   const names=(await readdir(out,{recursive:true})).filter(n=>extname(n));
   assert.deepEqual(names,(await readdir(repeat,{recursive:true})).filter(n=>extname(n)));
   assert.ok(!names.some(n=>retired.test(n)||/private|fixture|prototype|relief|\.svg$|\.webp$/.test(n)));
+  assert.ok(!names.some(n=>/explore\.html|site-shell|offline-(?:view|client|storage)|ride-relive|local-route|recorded-replay|comparison|trip-planner|preferences-view/.test(n)));
   const manifest=JSON.parse(await readFile(join(out,'offline-release.json')));
   assert.equal(manifest.routes.length,7);
   assert.deepEqual(manifest.routes.map(r=>r.id).sort(),pack.pack.catalog.routes.map(r=>r.id).sort());
@@ -90,7 +93,7 @@ test('release/offline graph omits placeholder, pins every import, preserves seve
   t.diagnostic(`${manifest.resources.length} offline resources; seven route identities and all ${pack.files.size} pack files unchanged`);
 });
 
-test('every shipped module edit invalidates exactly its transitive graph and both entry markers',async t=>{
+test('every shipped module edit invalidates exactly its transitive graph and the playback entry marker',async t=>{
   const {tmp,src}=await source(t), out=join(tmp,'baseline');await build(src,out);
   const names=(await readdir(out,{recursive:true})).filter(n=>extname(n));
   const logical=n=>n.replace(/\.[a-f0-9]{24}\./,'.');
@@ -114,7 +117,7 @@ test('every shipped module edit invalidates exactly its transitive graph and bot
     while(size!==changed.size);
     const after=await readdir(next,{recursive:true});
     assert.deepEqual(modules.filter(p=>!after.includes(p)).map(logical).sort(),[...changed].sort(),file);
-    for(const entry of ['index.html','explore.html'])
+    for(const entry of ['index.html'])
       assert.notDeepEqual(await readFile(join(out,entry)),await readFile(join(next,entry)),`${file} → ${entry}`);
     for(const path of names.filter(p=>p.includes('/')&&!changed.has(logical(p))))
       assert.deepEqual(await readFile(join(out,path)),await readFile(join(next,path)),`${file} preserves ${path}`);
@@ -125,7 +128,7 @@ test('ordinary warm Pages URL switches releases; unchanged, failed and offline p
   const {tmp,src}=await source(t), a=join(tmp,'a'), b=join(tmp,'b');
   await build(src,a);
   await writeFile(join(src,'index.html'),(await readFile(join(src,'index.html'),'utf8')).replace('<title>','<title>B: '));
-  await writeFile(join(src,'js/site-shell.mjs'),'// release B\n'+await readFile(join(src,'js/site-shell.mjs'),'utf8'));
+  await writeFile(join(src,'js/home-entry.mjs'),'// release B\n'+await readFile(join(src,'js/home-entry.mjs'),'utf8'));
   await build(src,b);
   const names=await readdir(a,{recursive:true}), bNames=await readdir(b,{recursive:true});
   const allowed=new Set([...names,...bNames]), types={'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript',
@@ -147,12 +150,12 @@ test('ordinary warm Pages URL switches releases; unchanged, failed and offline p
     try {res.writeHead(200,{'Content-Type':types[extname(file)],'Cache-Control':'public,max-age=600'}).end(await readFile(join(live,file)));}
     catch(error){if(!closing&&error.code!=='ENOENT')throw error;res.writeHead(404).end();}
   });
+
   server.listen(0,'127.0.0.1');await once(server,'listening');
   t.after(()=>{server.closeAllConnections();server.close();});
   const base=`http://127.0.0.1:${server.address().port}`, {cmd,js,exceptions}=await browser(t);
   await cmd('Network.enable');
-  const ready=()=>until(()=>js(`document.getElementById('fly')?.disabled===false &&
-    document.getElementById('offline-packs')?.dataset.ready==='true'`));
+  const ready=()=>until(()=>js(`document.getElementById('fly')?.disabled===false`));
   const visit=async(offline=false)=>{
     await cmd('Page.navigate',{url:base+'/away'});
     await until(()=>js(`!!document.querySelector('a')`));
@@ -176,4 +179,93 @@ test('ordinary warm Pages URL switches releases; unchanged, failed and offline p
   fail=true;before=probes;await visit();await until(()=>probes>before);
   await visit(true);
   assert.equal(replacements,1);assert.deepEqual(exceptions,[]);
+});
+
+test('actual installed legacy worker retires cached Explore without deleting private or tile storage',async t=>{
+    const tmp=await mkdtemp(join(tmpdir(),'kotr-worker-retirement-'));
+    t.after(()=>rm(tmp,{recursive:true,force:true}));
+    const legacySource=join(tmp,'source');await mkdir(legacySource);
+    // Frozen published predecessor: a real installed/cache-pinned worker, not a
+    // mock fetch handler. All historical inputs stay in this temporary fixture.
+    const archive=execFileSync('git',['archive','124bf430fb902b78579e9535e0602bc11b0800aa',
+      'assets','js','tools','index.html','explore.html','prototypes/rider-first'],{maxBuffer:32*1024*1024});
+    execFileSync('tar',['-xf','-','-C',legacySource],{input:archive});
+    const legacyBuild=await import(pathToFileURL(join(legacySource,'tools/build-release.mjs')));
+    const old=join(tmp,'old'),next=join(tmp,'next');
+    await legacyBuild.build(legacySource,old);await build('.',next);
+    assert.match(await readFile(join(next,'offline-worker.js'),'utf8'),/self\.skipWaiting/);
+    const workerRequests=[];
+    let live=old;
+    const types={'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.css':'text/css',
+      '.json':'application/json','.gpx':'application/xml'};
+    const server=createServer(async(req,res)=>{
+      const url=new URL(req.url,'http://localhost'),path=url.pathname.slice('/kotr27/'.length)||'index.html';
+      if(path==='offline-worker.js')workerRequests.push({live,at:Date.now()});
+      if(!url.pathname.startsWith('/kotr27/')||path.includes('..'))return res.writeHead(404).end();
+      try {
+        const bytes=await readFile(join(live,path));
+        res.writeHead(200,{'Content-Type':types[extname(path)]||'text/plain','Cache-Control':'no-store'}).end(bytes);
+      } catch {res.writeHead(404).end();}
+    });
+    server.listen(0,'127.0.0.1');await once(server,'listening');
+    t.after(()=>{server.closeAllConnections();server.close();});
+    const base=`http://127.0.0.1:${server.address().port}/kotr27/`,b=await browser(t);
+    const asyncJS=async expression=>{
+      const result=await b.cmd('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});
+      assert.ok(!result.exceptionDetails,JSON.stringify(result.exceptionDetails));return result.result.value;
+    };
+    await b.cmd('Page.enable');
+    await b.cmd('Page.navigate',{url:base});
+    await until(()=>b.js(`document.getElementById('fly')?.disabled===false`));
+    const client=(await readdir(join(old,'js'))).find(p=>/^offline-client\./.test(p));
+    await asyncJS(`(async()=>{
+      const client=await import(${JSON.stringify(base+'js/'+client)});
+      const manifest=await client.preview(),status=await client.packStatus();
+      await client.install([manifest.days[0].id],manifest.release,status.epoch);
+      localStorage.setItem('legacy-private-consent-sentinel','keep');
+      const cache=await caches.open('mapbox-tile-sentinel');
+      await cache.put('./tile-sentinel',new Response('tile bytes'));
+      await new Promise((resolve,reject)=>{
+        const request=indexedDB.open('private-retirement-sentinel',1);
+        request.onupgradeneeded=()=>request.result.createObjectStore('files').put('private bytes','ride');
+        request.onsuccess=()=>{request.result.close();resolve();};request.onerror=()=>reject(request.error);
+      });
+    })()`);
+    const before=await asyncJS(`caches.keys()`);
+    assert.ok(before.some(name=>name.startsWith('kotr27-pack:/kotr27/:')));
+    await b.cmd('Page.navigate',{url:base+'explore.html'});
+    await until(()=>b.js(`document.getElementById('site-shell')?.dataset.ready==='true'`));
+    // Negative control: the historical cached app really serves retired UI.
+    assert.equal(await b.js(`!!document.getElementById('local-file')`),true);
+    live=next;
+    await b.js(`window.previousWorker=navigator.serviceWorker.controller`);
+    await asyncJS(`navigator.serviceWorker.getRegistration().then(r=>r.update())`);
+    try {
+      // Do not continuously dispatch cached fetch events into the old worker
+      // while waiting for its in-flight event queue to drain for activation.
+      await until(()=>b.js(`navigator.serviceWorker.controller!==window.previousWorker`));
+      assert.equal(await asyncJS(`fetch('./explore.html').then(r=>r.text()).then(t=>t.includes('id="landing"'))`),true);
+    } catch(error) {
+      t.diagnostic(JSON.stringify({workerRequests,state:await asyncJS(`(async()=>{
+        const r=await navigator.serviceWorker.getRegistration(),response=await fetch('./explore.html');
+        return {url:location.href,scope:r?.scope,active:r?.active?.state,waiting:r?.waiting?.state,
+          installing:r?.installing?.state,controller:navigator.serviceWorker.controller?.scriptURL,
+          response:{url:response.url,status:response.status,body:(await response.text()).slice(0,200)}};
+      })()`)}));
+      throw error;
+    }
+    await b.cmd('Page.navigate',{url:base+'explore.html'});
+    await until(()=>b.js(`document.getElementById('fly')?.disabled===false`));
+    assert.equal(await b.js(`document.querySelector('#site-shell,#home-tools,#local-file')`),null);
+    assert.equal(await b.js(`location.pathname`),'/kotr27/');
+    assert.deepEqual((await asyncJS(`caches.keys()`)).sort(),before.sort());
+    assert.equal(await asyncJS(`caches.open('mapbox-tile-sentinel').then(c=>c.match('./tile-sentinel')).then(r=>r.text())`),'tile bytes');
+    assert.equal(await b.js(`localStorage.getItem('legacy-private-consent-sentinel')`),'keep');
+    assert.equal(await asyncJS(`new Promise((resolve,reject)=>{
+      const r=indexedDB.open('private-retirement-sentinel');
+      r.onsuccess=()=>{const q=r.result.transaction('files').objectStore('files').get('ride');
+        q.onsuccess=()=>{resolve(q.result);r.result.close();};q.onerror=()=>reject(q.error);};
+      r.onerror=()=>reject(r.error);
+    })`),'private bytes');
+    assert.deepEqual(b.exceptions,[]);
 });
