@@ -177,20 +177,22 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   }
   // Only an owner with a synchronous, current-route visible SVG handoff may
   // cover this canvas. Quality warnings alone never swap presentation surfaces.
-  function surface(terrain) {
+  function surface(terrain,reason,evidence) {
     if(!onSurface)return;
     const name=terrain?'terrain':'outline';
-    if(container.dataset.surface!==name) {
-      status=undefined;surfaceChanges++;
-      // Repeated recovery flicker is a count, not a per-render event stream.
-      if(surfaceChanges<=4 || Number.isInteger(Math.log2(surfaceChanges)))
-        emit('surface',{state:name,count:surfaceChanges,proof});
-    }
+    // The owner can set dataset.surface inside the handoff itself.
+    const changed=container.dataset.surface!==name;
+    if(changed)status=undefined;
     if(onSurface({surface:name,snapshot:current,bindingGeneration,sequence})!==true) {
       fail('A current visible route fallback could not be established.');return;
     }
     container.style.visibility=terrain?'visible':'hidden';
     container.dataset.surface=name;
+    if(changed)emit('surface',{state:name,count:++surfaceChanges,reason,
+      camera:manual?'manual':current.cameraMode,view:camera.view,zoom:camera.zoom,
+      sequence,renderSequence,bindingGeneration,
+      ...(evidence && {gate:{framed:evidence.framed,aligned:evidence.aligned,
+        markerVisible:evidence.markerVisible,road:evidence.road}})});
     if(terrain) {
       inkVerified=true;clearInkTimer();inkRecovery=undefined;
     } else {
@@ -482,7 +484,8 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
             drawnInk={pixels:evidence.strokePixels??[],width:container.clientWidth,height:container.clientHeight};
             // This runs synchronously after the GPU draw, before composition
             // and before the slower quality/status proof throttle.
-            surface(manual || evidence.framed && evidence.aligned && evidence.markerVisible && evidence.road);
+            surface(manual || evidence.framed && evidence.aligned && evidence.markerVisible && evidence.road,
+              manual?'manual-view':'render-gate',manual?undefined:evidence);
             if(stopped)return;
             if(!manual && !['overview','section'].includes(current.cameraMode)) {
               // An unfinished GeoJSON worker tile is not terrain occlusion.
@@ -666,7 +669,8 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     current=s;
     // Discontinuous owner updates can run after the SDK's RAF. Until its next
     // actual draw, the already-updated SVG is the truthful current surface.
-    if(onSurface && (relocated || reset || sequence===0))surface(false);
+    if(onSurface && (relocated || reset || sequence===0))
+      surface(false,sequence===0?'initial-paint':relocated?'owner-relocation':'owner-reset');
     if(stopped)return;
     lastPaint=now;
     try {
@@ -752,8 +756,10 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       if(onSurface && !manual && container.dataset.surface==='terrain') {
         const box=container.getBoundingClientRect(),dot=beacon.getBoundingClientRect();
         const x=dot.left+dot.width/2-box.left,y=dot.top+dot.height/2-box.top;
-        if(!drawnInk || drawnInk.width!==container.clientWidth || drawnInk.height!==container.clientHeight ||
-            !drawnInk.pixels.some(p=>Math.hypot(p.x-x,p.y-y)<=1.5))surface(false);
+        if(!drawnInk)surface(false,'owner-no-draw');
+        else if(drawnInk.width!==container.clientWidth || drawnInk.height!==container.clientHeight)
+          surface(false,'owner-size-changed');
+        else if(!drawnInk.pixels.some(p=>Math.hypot(p.x-x,p.y-y)<=1.5))surface(false,'owner-marker-off-ink');
       }
       map.triggerRepaint();
     } catch { fail('Selected route position or camera unavailable.'); }

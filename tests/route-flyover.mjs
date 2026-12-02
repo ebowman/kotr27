@@ -823,6 +823,30 @@ test('owned current SVG handoff covers missing ink before proof throttle, not or
   f.controller.abort();
 });
 
+test('accepted surface diagnostics identify the deciding draw or owner update, never the throttled proof',async()=>{
+  const f=await terrainFixture({withFallback:true});
+  const latest=()=>f.diagnostics.filter(e=>e.type==='surface').at(-1)?.data;
+  assert.equal(latest()?.reason,'initial-paint');
+  f.map.emit('render');
+  f.map.road=false;f.map.emit('render'); // Same timestamp; published quality proof still describes the first draw.
+  assert.equal(JSON.parse(f.container.dataset.frame).road,true);
+  assert.equal(latest().reason,'render-gate');
+  assert.deepEqual(latest().gate,{framed:true,aligned:true,markerVisible:true,road:false});
+  assert.equal(latest().renderSequence,2);
+  assert.ok(!('proof' in latest()));
+  f.map.road=true;f.map.emit('render');
+  assert.equal(latest().gate.road,true);
+  f.shiftMarker(6);f.handle.update(f.snapshot);
+  assert.equal(latest().reason,'owner-marker-off-ink');
+  assert.equal(latest().renderSequence,3);
+  assert.ok(!('gate' in latest()));
+  f.shiftMarker(0);f.map.emit('render');f.handle.update(f.snapshot,true);
+  assert.equal(latest().reason,'owner-reset');
+  f.controller.abort();
+  const rejected=await terrainFixture({withFallback:true,acceptSurface:()=>false});
+  assert.ok(!rejected.diagnostics.some(e=>e.type==='surface'),'A rejected handoff is not a switch');
+});
+
 test('ink handoff has a finite recovery lifetime and cancelled generations cannot dispose a new binding',async()=>{
   const f=await terrainFixture({withFallback:true});
   f.map.emit('render');f.map.road=false;f.map.emit('render');

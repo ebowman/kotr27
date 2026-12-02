@@ -16,6 +16,8 @@ const reasons = [
   'Fallback owner no longer current.', 'Fallback geometry mismatch.',
   'Fallback position mismatch.', 'Fallback marker mismatch.', 'Fallback viewport unavailable.',
   'Tile/source request error; renderer may recover.',
+  'initial-paint','render-gate','manual-view','owner-relocation','owner-reset',
+  'owner-no-draw','owner-size-changed','owner-marker-off-ink',
 ];
 const events = ['start','route','camera','layout','visibility','initializing','sdk-loading','sdk-ready',
   'renderer-created','style-ready','source','tile-error','status','surface','fallback-rejected','route-detach','failure','dispose'];
@@ -55,6 +57,9 @@ function fields(input={}) {
     count:number(input.count),requests:number(input.requests),uniqueRequests:number(input.uniqueRequests),
     width:number(input.width,100000),height:number(input.height,100000),dpr:number(input.dpr,100),
     proof:publicProof(input.proof),
+    sequence:number(input.sequence),renderSequence:number(input.renderSequence),bindingGeneration:number(input.bindingGeneration),
+    gate:Object.fromEntries(['framed','aligned','markerVisible','road']
+      .filter(k=>typeof input.gate?.[k]==='boolean').map(k=>[k,input.gate[k]])),
   };
   // Absent evidence stays absent; no wholesale object copying, including on restore.
   return Object.fromEntries(Object.entries(out).filter(([key])=>Object.hasOwn(input,key)));
@@ -94,7 +99,7 @@ export function createMapDiagnostics({storage=()=>globalThis.localStorage,now=()
   started=Date.now(),session=Array.from({length:32},()=>Math.floor(Math.random()*16).toString(16)).join(''),environment={},
   onStorage=()=>{}}={}) {
   const start=now(), timeline=[];
-  let seq=0,lastMs=0,prior=null,lastFailure=null,storageState='available';
+  let seq=0,lastMs=0,prior=null,lastFailure=null,latestFallback,storageState='available';
   try {
     const target=storage();
     if(!target)throw Error('unavailable');
@@ -103,10 +108,24 @@ export function createMapDiagnostics({storage=()=>globalThis.localStorage,now=()
   }
   catch {storageState='unavailable-or-invalid';}
   const env=context(environment);
-  const current=()=>({schema:1,session,started,context:env,events:timeline.slice()});
+  const current=()=>{
+    const events=timeline.slice();
+    // Power-of-two samples can all be terrain reentries. Keep one extra
+    // accepted outline, in sequence, even if unrelated events aged it out.
+    if(latestFallback && !events.includes(latestFallback)) {
+      if(events.length===diagnosticLimits.events)events.splice(12,1);
+      events.push(latestFallback);
+      events.sort((a,b)=>a.seq-b.seq);
+    }
+    return {schema:1,session,started,context:env,events};
+  };
   function record(type,data={}) {
     if(!events.includes(type))return;
     const event={seq:++seq,ms:lastMs=Math.max(lastMs,Math.round(now()-start)),type,...fields(data)};
+    if(type==='surface') {
+      if(event.state==='outline')latestFallback=event;
+      if(event.count>4 && !Number.isInteger(Math.log2(event.count)))return;
+    }
     timeline.push(event);
     // Keep the initialization prefix as well as the most recent transitions.
     if(timeline.length>diagnosticLimits.events)timeline.splice(12,1);
@@ -119,7 +138,8 @@ export function createMapDiagnostics({storage=()=>globalThis.localStorage,now=()
       if(!target)throw Error('unavailable');
       let raw=JSON.stringify(lastFailure);
       while(new TextEncoder().encode(raw).byteLength>diagnosticLimits.bytes && lastFailure.events.length>1) {
-        lastFailure.events.shift();raw=JSON.stringify(lastFailure);
+        lastFailure.events.splice(lastFailure.events[0]===latestFallback?1:0,1);
+        raw=JSON.stringify(lastFailure);
       }
       if(new TextEncoder().encode(raw).byteLength>diagnosticLimits.bytes)throw Error('bounded');
       target.setItem(diagnosticKey,raw);

@@ -28,6 +28,29 @@ test('bounded monotonic allowlist excludes messages, URLs, credentials and rider
   assert.equal(storage.values.get('private'),'untouched');
 });
 
+test('export retains the latest accepted fallback through sampled reentries and timeline eviction',()=>{
+  const storage=memory(),d=createMapDiagnostics({storage:()=>storage});
+  for(let count=1;count<=128;count++)d.record('surface',{
+    state:count%2?'outline':'terrain',count,route:'rwgps-57873019',view:'aerial',
+    reason:'render-gate',renderSequence:count,sequence:count+3,bindingGeneration:2,
+    gate:{framed:true,aligned:true,markerVisible:true,road:count%2===0,private:'SENTINEL'},
+  });
+  const fallback=session=>session.events.filter(e=>e.type==='surface' && e.state==='outline').at(-1);
+  const current=JSON.parse(d.json()).current, event=fallback(current);
+  assert.equal(current.events.at(-1).count,128);
+  assert.ok(current.events.length<20,'Do not flood the timeline');
+  assert.equal(event.count,127);
+  assert.equal(event.reason,'render-gate');
+  assert.deepEqual(event.gate,{framed:true,aligned:true,markerVisible:true,road:false});
+  assert.deepEqual([event.route,event.view,event.sequence,event.renderSequence,event.bindingGeneration],
+    ['rwgps-57873019','aerial',130,127,2]);
+  for(let i=0;i<200;i++)d.record('layout');
+  d.failure({reason:'WebGL context lost.'});
+  const reload=createMapDiagnostics({storage:()=>storage});
+  assert.deepEqual(fallback(reload.report().priorFailure),event);
+  assert.doesNotMatch(reload.json(),/SENTINEL/);
+});
+
 test('last failure survives reload with distinct session/build and no write on read',()=>{
   const storage=memory();
   const first=createMapDiagnostics({storage:()=>storage,environment,session:'1'.repeat(32)});
