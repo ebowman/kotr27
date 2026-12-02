@@ -17,6 +17,7 @@ import { readRoutePack } from '../tools/route-pack.mjs';
 import { createAnalysisStore } from '../js/trip-planner.mjs';
 import { positionAt } from '../js/route-analysis.mjs';
 import { syntheticGPX, syntheticFIT } from './local-route-fixtures.mjs';
+import { gradientColour, gradientScale } from '../js/profile-gradient.mjs';
 
 async function fixture(t,{cameraBaseline,layoutBaseline,appBaseline}={}) {
   const tmp=await mkdtemp(join(tmpdir(),'kotr-home-'));
@@ -119,6 +120,146 @@ async function diagnosticClick(b,id) {
   for(const type of ['mousePressed','mouseReleased'])
     await b.cmd('Input.dispatchMouseEvent',{type,x:p.x,y:p.y,button:'left',clickCount:1});
 }
+
+for (const [width,height] of [[375,881],[1024,600]])
+test(`built gradient profile ${width}: painted coverage, resize, hidden routes, stable bands and seek`,async t=>{
+  const f=await fixture(t),b=await f.chrome();
+  await b.cmd('Page.bringToFront');
+  const app=[...f.files.keys()].find(p=>/^js\/rider-home\./.test(p));
+  f.files.set(app,Buffer.from(f.files.get(app)+'\nexport { analysis as gradientAnalysis };'));
+  await b.cmd('Page.enable');
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+  await b.cmd('Page.navigate',{url:f.base+'?terrain=off&route=rwgps-57873019'});
+  await ready(b);
+  assert.equal(await b.js(`document.querySelectorAll('#profile-bands rect').length`),0,'Hidden entry waits for actual width');
+  const hiddenMarker=async()=>{
+    const radius=await b.js(`+document.getElementById('profile-dot').getAttribute('rx')`);
+    assert.ok(Number.isFinite(radius) && radius>0 && radius<=4,'Hidden route keeps a small finite initial marker');
+  };
+  await hiddenMarker();
+  await click(b,'fly');
+  const settled=()=>until(()=>b.js(`(()=>{
+    const s=document.getElementById('player-profile');
+    return s.getBoundingClientRect().width>0 &&
+      document.querySelectorAll('#profile-bands rect').length===Math.ceil(s.getBoundingClientRect().width);
+  })()`));
+  const state=()=>b.js(`(()=>{
+    const s=document.getElementById('player-profile'),r=s.getBoundingClientRect();
+    return {box:r.toJSON(),bands:[...document.querySelectorAll('#profile-bands rect')].map(e=>({
+      x:+e.getAttribute('x'),width:+e.getAttribute('width'),fill:e.getAttribute('fill')})),
+      cursor:+document.getElementById('profile-cursor').getAttribute('x1'),
+      completed:+document.getElementById('profile-completed').getAttribute('width'),
+      dot:+document.getElementById('profile-dot').getAttribute('cx'),
+      dotWidth:document.getElementById('profile-dot').getBoundingClientRect().width,
+      label:s.getAttribute('aria-valuetext'),hit:s.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+      scroll:document.getElementById('player').scrollWidth,inner:innerWidth};
+  })()`);
+  const coverage=async()=>{
+    await settled();
+    const s=await state();
+    assert.equal(s.box.height,44);assert.ok(s.hit);assert.ok(s.scroll<=s.inner);
+    assert.ok(Math.abs(s.dotWidth-6)<.1,`Visible marker stays six CSS pixels wide, got ${s.dotWidth}`);
+    assert.equal(s.bands.length,Math.ceil(s.box.width));
+    assert.equal(s.bands[0].x,0);
+    assert.equal(s.bands.at(-1).x+s.bands.at(-1).width,640);
+    for(let i=1;i<s.bands.length;i++)
+      assert.ok(Math.abs(s.bands[i-1].x+s.bands[i-1].width-s.bands[i].x)<1e-10);
+    const {result,exceptionDetails}=await b.cmd('Runtime.evaluate',{awaitPromise:true,returnByValue:true,
+      expression:`import(${JSON.stringify(f.base+app)}).then(m=>({
+        distance:m.gradientAnalysis.distanceM,windows:m.gradientAnalysis.windows
+      }))`});
+    assert.ok(!exceptionDetails);
+    const a=result.value;
+    for(let i=0;i<s.bands.length;i++) {
+      const start=i/s.bands.length*a.distance,end=(i+1)/s.bands.length*a.distance;
+      const expected=a.windows.reduce((sum,w)=>sum+w.gradePercent*
+        Math.max(0,Math.min(end,w.endM)-Math.max(start,w.startM))/(end-start),0);
+      assert.equal(s.bands[i].fill,gradientColour(expected));
+    }
+    assert.equal(await b.js(`document.querySelector('#profile-shape-clip path').getAttribute('d')===
+      document.querySelector('#player-profile .profile-fill').getAttribute('d')`),true);
+    assert.equal(await b.js(`getComputedStyle(document.getElementById('profile-bands')).pointerEvents`),'none');
+    assert.equal(await b.js(`getComputedStyle(document.querySelector('.profile-completed')).fill`),'none',
+      'Completed cue cannot wash out the gradient');
+    return s;
+  };
+  await settled();
+  await b.js(`document.getElementById('player-profile').scrollIntoView({block:'nearest'})`);
+  const initial=await coverage();
+  assert.ok(new Set(initial.bands.map(b=>b.fill)).size>=4);
+  await sleep(200); // Let the compositor present the newly visible SVG.
+  // Read actual browser-painted pixels, not just rect attributes. No connector
+  // or screenshot files: decode this owned test browser's PNG in memory.
+  const {data}=await b.cmd('Page.captureScreenshot',{format:'png'});
+  const png=Buffer.from(data,'base64');
+  t.diagnostic(JSON.stringify({screenshotWidth:png.readUInt32BE(16),screenshotHeight:png.readUInt32BE(20),
+    viewport:await b.js(`({width:innerWidth,height:innerHeight,dpr:devicePixelRatio,hidden:document.hidden})`)}));
+  const painted=await b.cmd('Runtime.evaluate',{awaitPromise:true,returnByValue:true,expression:`
+    new Promise(resolve=>{
+      const image=new Image();image.onload=()=>{
+        const c=document.createElement('canvas');c.width=image.width;c.height=image.height;
+        const ctx=c.getContext('2d');ctx.drawImage(image,0,0);
+        const r=document.getElementById('player-profile').getBoundingClientRect();
+        const pixels=ctx.getImageData(Math.ceil(r.x),Math.floor(r.bottom)-1,Math.floor(r.width)-1,1).data;
+        const colours=[];
+        for(let i=0;i<pixels.length;i+=4)colours.push('#'+[...pixels.slice(i,i+3)].map(v=>v.toString(16).padStart(2,'0')).join(''));
+        resolve(colours);
+      };image.src='data:image/png;base64,${data}';
+    })`});
+  assert.ok(!painted.exceptionDetails);
+  const palette=new Set(gradientScale.map(s=>s.color)),pixels=painted.result.value;
+  t.diagnostic(JSON.stringify({profile:initial.box,paintedColours:Object.entries(pixels.reduce((counts,c)=>
+    (counts[c]=(counts[c]||0)+1,counts),{})).sort((a,b)=>b[1]-a[1]).slice(0,12)}));
+  assert.ok(pixels.filter(c=>palette.has(c)).length/pixels.length>.95,'Adjacent painted bands cover the silhouette bottom without gaps');
+  assert.ok(new Set(pixels.filter(c=>palette.has(c))).size>=4,'Distinct actual gradient colours are visible');
+  await b.js(`window.originalBands=document.getElementById('profile-bands');
+    window.originalCursor=document.getElementById('profile-cursor');
+    window.bandMutations=0;
+    window.bandObserver=new MutationObserver(records=>bandMutations+=records.length);
+    bandObserver.observe(originalBands,{subtree:true,childList:true,attributes:true});`);
+  await click(b,'play');await sleep(600);await click(b,'play');
+  assert.equal(await b.js('bandMutations'),0,'No band mutations on playback frames');
+  assert.equal(await b.js(`originalBands===document.getElementById('profile-bands')`),true);
+  assert.ok((await state()).cursor>0);
+  const r=(await state()).box;
+  for(const [type,fraction] of [['mousePressed',.3],['mouseMoved',.6]])
+    await b.cmd('Input.dispatchMouseEvent',{type,x:r.x+r.width*fraction,y:r.y+22,button:'left',buttons:1,clickCount:1});
+  assert.equal(await b.js(`document.getElementById('player').dataset.scrubbing`),'true');
+  const newWidth=width===375?430:900;
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width:newWidth,height,deviceScaleFactor:2,mobile:false});
+  await settled();
+  assert.equal(await b.js(`originalCursor===document.getElementById('profile-cursor')`),true);
+  assert.equal(await b.js(`document.getElementById('player').dataset.scrubbing`),'true','Resize preserves captured SVG gesture');
+  const resized=await coverage();
+  assert.notEqual(resized.bands.length,initial.bands.length);
+  await b.cmd('Input.dispatchMouseEvent',{type:'mouseReleased',x:resized.box.x+resized.box.width*.7,y:resized.box.y+22,button:'left',clickCount:1});
+  let s=await state();
+  assert.ok(Math.abs(s.cursor-448)<1);assert.equal(s.completed,s.cursor);assert.equal(s.dot,s.cursor);
+  assert.match(s.label,/% processed gradient/);
+  const key=async key=>{
+    for(const type of ['keyDown','keyUp'])await b.cmd('Input.dispatchKeyEvent',{type,key,code:key});
+  };
+  await key('End');s=await state();assert.equal(s.cursor,640);assert.equal(s.completed,640);
+  await key('Home');s=await state();assert.equal(s.cursor,0);assert.equal(s.completed,0);
+  await key('ArrowRight');assert.ok((await state()).cursor>0);
+  const stable=await b.js('bandMutations');await sleep(200);
+  assert.equal(await b.js('bandMutations'),stable,'No observer feedback loop or seek rebuild');
+  await click(b,'profile-toggle');
+  await select(b,'player-route','rwgps-57873112');await ready(b);
+  assert.equal(await b.js(`document.querySelectorAll('#profile-bands rect').length`),0);
+  await hiddenMarker();
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+  await click(b,'profile-toggle');
+  const changed=await coverage();
+  assert.notDeepEqual(changed.bands,initial.bands,'Hidden route change gets current route colours');
+  await select(b,'player-route','rwgps-57874121');await ready(b);await coverage();
+  await click(b,'back');await click(b,'fly');await coverage();
+  await click(b,'profile-details-toggle');
+  assert.equal(await b.js(`document.querySelectorAll('#profile-gradient-key span').length`),6);
+  assert.match(await b.js(`document.getElementById('profile-gradient-help').textContent`),/grey unknown/);
+  assert.deepEqual(b.exceptions,[]);
+  await b.cmd('Page.navigate',{url:'about:blank'});
+});
 
 test('built map diagnostics: real injected context failure persists before removal, trusted copy/download and reload',async t=>{
   const f=await fixture(t),requests=[];

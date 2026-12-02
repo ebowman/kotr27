@@ -91,12 +91,14 @@
       <div class="journey-context"><span id="journey-basis">Whole route · steady estimate</span></div>
       <section id="profile-panel" class="glass" aria-label="Elevation profile">
         <div class="profile-heading"><span>Drag elevation <output id="height" aria-live="off"></output></span><button id="profile-details-toggle" aria-expanded="false" aria-controls="profile-details">Help</button><button id="profile-close" aria-label="Collapse elevation profile">−</button></div>
-        <svg id="player-profile" viewBox="0 0 640 100" preserveAspectRatio="none" role="slider" tabindex="0" aria-label="Seek on elevation profile" aria-valuemin="0" aria-valuemax="1000" aria-valuenow="0" aria-describedby="profile-help"></svg>
+        <svg id="player-profile" viewBox="0 0 640 100" preserveAspectRatio="none" role="slider" tabindex="0" aria-label="Seek on elevation profile" aria-valuemin="0" aria-valuemax="1000" aria-valuenow="0" aria-describedby="profile-help profile-gradient-help"></svg>
         <div id="profile-details" hidden>
           <div class="sheet-heading"><h2>Seek</h2><button id="profile-details-close" aria-label="Close profile help">Close ×</button></div>
           <label for="seek" class="sr-only">Position along route</label><input id="seek" type="range" min="0" max="1000" value="0">
           <div class="profile-scale"><span>Start</span><output id="position" aria-live="off"></output><span>Finish</span></div>
           <p id="profile-help">Drag to seek; release resumes if playing. Escape cancels. Arrow keys: 250 m; Page keys: 1 km; Home / End. Elevation and gradient are processed from the source track, not road measurements.</p>
+          <p id="profile-gradient-help">Bands: blue descent, pale yellow gentle, orange/red steeper; grey unknown. Distance-weighted processed gradient, not measured road slope. Red saturates at 10%; selected gradient is not capped. Bright outline marks completed distance.</p>
+          <div id="profile-gradient-key" aria-label="Gradient colour scale"></div>
         </div>
       </section>
       <section id="cockpit" aria-label="Modeled riding cockpit">

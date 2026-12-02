@@ -7,6 +7,7 @@ import { rideInsights, sectionName, routeProgress } from '../../js/ride-insights
 import { routeSection, createRideCamera, rideViews, flyoverLimits } from '../../js/route-flyover.mjs';
 import { playbackPreferences, preferredRoute, routeChoice, publicRoute } from '../../js/playback-preferences.mjs';
 import { installMapDiagnostics } from '../../js/map-diagnostics.mjs';
+import { gradientColumns, gradientColour, gradientScale } from '../../js/profile-gradient.mjs';
 
 const $ = id => document.getElementById(id);
 const diagnostics = installMapDiagnostics();
@@ -126,6 +127,30 @@ function variant(id) {
   const group = groups.find(g => g.routes.includes(id));
   return group.routes.length === 1 || id === group.routes[0] ? 'Standard' : 'Long';
 }
+let bandAnalysis, bandWidth, bandLayer;
+function updateProfileBands() {
+  const svg = $('player-profile'), layer = $('profile-bands');
+  const width = svg.getBoundingClientRect().width;
+  if (!Number.isFinite(width) || width <= 0) return;
+  // Hidden profiles keep their small initial radius. Size the visible marker
+  // with the bands on resize/reopen, never from a zero-width playback frame.
+  $('profile-dot')?.setAttribute('rx',3*640/width);
+  if (!analysis || !layer ||
+      bandAnalysis === analysis && bandWidth === width && bandLayer === layer) return;
+  const columns = gradientColumns(analysis,width);
+  layer.replaceChildren(...columns.map((value,i)=>node('rect',{
+    x:i/columns.length*640,y:0,width:(i+1)/columns.length*640-i/columns.length*640,
+    height:100,fill:gradientColour(value),
+  })));
+  bandAnalysis = analysis;bandWidth = width;bandLayer = layer;
+}
+const profileSize = new ResizeObserver(updateProfileBands);
+profileSize.observe($('player-profile'));
+for (const {label,color} of gradientScale) {
+  const item = document.createElement('span');
+  item.textContent = label;item.style.setProperty('--gradient-colour',color);
+  $('profile-gradient-key').append(item);
+}
 function profile(svg, height) {
   const points = analysis.points;
   const low = Math.min(...points.map(p => p.elevationM));
@@ -134,19 +159,25 @@ function profile(svg, height) {
   const coords = points.filter((p,i) => i%step === 0 || i === points.length-1)
     .map(p => `${(p.distanceM/analysis.distanceM*640).toFixed(2)},${(height-5-(p.elevationM-low)/(high-low || 1)*(height-12)).toFixed(2)}`);
   const line = 'M'+coords.join(' L');
+  const silhouette = line+` L640,${height} L0,${height} Z`;
   svg.replaceChildren(
-    node('path',{d:line+` L640,${height} L0,${height} Z`,class:'profile-fill'}),
+    node('path',{d:silhouette,class:'profile-fill'}),
     node('path',{d:line,class:'profile-line'}),
   );
   if (svg.id === 'player-profile') {
     const clip = node('clipPath',{id:'profile-completed-clip'});
     clip.append(node('rect',{id:'profile-completed',x:0,y:0,width:0,height}));
-    const defs = node('defs',{});defs.append(clip);svg.prepend(defs);
-    svg.append(node('path',{d:line+` L640,${height} L0,${height} Z`,class:'profile-completed','clip-path':'url(#profile-completed-clip)'}));
+    const shape = node('clipPath',{id:'profile-shape-clip'});
+    shape.append(node('path',{d:silhouette}));
+    const defs = node('defs',{});defs.append(clip,shape);svg.prepend(defs);
+    svg.insertBefore(node('g',{id:'profile-bands','clip-path':'url(#profile-shape-clip)',
+      'aria-hidden':'true','pointer-events':'none','shape-rendering':'crispEdges'}),svg.querySelector('.profile-line'));
+    svg.append(node('path',{d:line,class:'profile-completed','clip-path':'url(#profile-completed-clip)'}));
     svg.prepend(node('rect',{id:'profile-range',class:'profile-range',x:0,y:0,width:0,height}));
     svg.append(node('line',{id:'profile-cursor',x1:0,x2:0,y1:0,y2:height,stroke:'#f2efe5','stroke-width':2}));
     svg.append(node('ellipse',{id:'profile-dot',cx:0,cy:height-5,rx:4,ry:7,fill:'#fff'}));
     svg.dataset.low = low;svg.dataset.high = high;
+    updateProfileBands();
   }
 }
 function drawMap(svg, rider = false) {
@@ -360,7 +391,10 @@ function updatePosition(force = false) {
   if (force || !playing || performance.now()-lastHUD >= 100) {
     renderInsights();renderCockpit();lastHUD = performance.now();
     $('player-profile').setAttribute('aria-valuenow',String(Math.round(distance/analysis.distanceM*1000)));
-    const label = `${km(distance)} · ${sectionName(analysis,insights.current)}${scrub ? ' · preview, release to seek' : ''}`;
+    const localGrade = analysis.windows?.find(w=>distance >= w.startM &&
+      (distance < w.endM || distance === analysis.distanceM && distance === w.endM))?.gradePercent;
+    const gradient = Number.isFinite(localGrade) ? `${grade(localGrade)} processed gradient` : 'Gradient unknown';
+    const label = `${km(distance)} · ${sectionName(analysis,insights.current)} · ${gradient}${scrub ? ' · preview, release to seek' : ''}`;
     $('player-profile').setAttribute('aria-valuetext',label);
     $('seek').setAttribute('aria-valuetext',label);
   }
@@ -385,7 +419,6 @@ function updatePosition(force = false) {
   $('profile-cursor')?.setAttribute('x2',ratio*640);
   $('profile-completed')?.setAttribute('width',ratio*640);
   $('profile-dot')?.setAttribute('cx',ratio*640);
-  $('profile-dot')?.setAttribute('rx',3*640/Math.max(1,$('player-profile').clientWidth));
   const profileLow = Number($('player-profile').dataset.low), profileHigh = Number($('player-profile').dataset.high);
   $('profile-dot')?.setAttribute('cy',95-(p.rawElevationM-profileLow)/(profileHigh-profileLow || 1)*88);
   $('position').value = `${(distance/1000).toFixed(1)} km`;

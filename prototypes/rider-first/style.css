@@ -290,7 +290,9 @@ dialog p{margin:18px 0 24px}
 #player-profile{height:44px;overflow:visible}
 #player-profile .profile-line{stroke:#c7d3c9;stroke-width:1.5}
 #player-profile .profile-fill{fill:#c7d3c91c}
-.profile-completed{fill:#b39b6455}
+.profile-completed{fill:none;stroke:#fff2cb;stroke-width:2.5;pointer-events:none}
+#profile-gradient-key{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:.75rem}
+#profile-gradient-key span::before{content:"";display:inline-block;width:.7em;height:.7em;margin-right:.35em;background:var(--gradient-colour)}
 #profile-cursor{stroke:#e3ca93;stroke-width:1}
 #profile-dot{stroke:#102e29;stroke-width:1.5}
 #profile-range{visibility:hidden}

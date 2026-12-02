@@ -62,6 +62,7 @@ async function writeRelease(root, out, routePack) {
     'js/config.js': [], 'assets/terrain.js': [],
     'js/route-catalog.mjs': [],
     'js/route-analysis.mjs': [],
+    'js/profile-gradient.mjs': ['./route-analysis.mjs'],
     'js/route-pack-contract.mjs': ['./route-catalog.mjs'],
     'js/route-analysis-loader.mjs': ['./route-catalog.mjs','./route-analysis.mjs','./route-pack-contract.mjs'],
     'js/ascent-estimator.mjs': [], 'js/rider-scenario.mjs': ['./ascent-estimator.mjs'],
@@ -76,7 +77,8 @@ async function writeRelease(root, out, routePack) {
     'prototypes/rider-first/style.css': [],
     'prototypes/rider-first/app.mjs': ['../../js/route-analysis-loader.mjs','../../js/route-analysis.mjs',
       '../../js/route-catalog.mjs','../../js/route-pack-contract.mjs','../../js/route-terrain-view.mjs','../../js/ride-simulation.mjs',
-      '../../js/ride-insights.mjs','../../js/route-flyover.mjs','../../js/playback-preferences.mjs','../../js/map-diagnostics.mjs'],
+      '../../js/ride-insights.mjs','../../js/route-flyover.mjs','../../js/playback-preferences.mjs','../../js/map-diagnostics.mjs',
+      '../../js/profile-gradient.mjs'],
     'js/home-entry.mjs': ['../prototypes/rider-first/app.mjs'],
   };
   for (const [file, deps] of Object.entries(graph)) {
