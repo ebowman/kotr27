@@ -17,6 +17,24 @@ export const exampleDrivetrain = freeze({
   frontTeeth: [34, 50], rearTeeth: [11, 13, 15, 17, 19, 21, 24, 28, 32, 34],
   circumferenceM: 2.105, defaultGear: {frontTeeth: 34, rearTeeth: 28},
 });
+const automaticGearing = freeze({strategy: 'automatic-example', targetCadenceRpm: 90});
+const cadenceAt = (speedMps, gear) => speedMps * 60 /
+  (exampleDrivetrain.circumferenceM * gear.frontTeeth / gear.rearTeeth);
+// Stateless nearest cadence, not a shift simulation. Equal errors retain the
+// first gear in drivetrain order, so reverse previews/seeks are deterministic.
+// No rpm cap: outside the drivetrain's capacity the actual cadence is retained.
+export function selectExampleGear(speedMps) {
+  number(speedMps, 0, Number.MAX_VALUE, 'road speed');
+  let selected, error = Infinity;
+  for (const frontTeeth of exampleDrivetrain.frontTeeth) {
+    for (const rearTeeth of exampleDrivetrain.rearTeeth) {
+      const gear = {frontTeeth, rearTeeth};
+      const difference = Math.abs(cadenceAt(speedMps, gear) - automaticGearing.targetCadenceRpm);
+      if (!selected || difference < error) { selected = gear; error = difference; }
+    }
+  }
+  return freeze(selected);
+}
 const plain = o => o !== null && typeof o === 'object' &&
   [Object.prototype, null].includes(Object.getPrototypeOf(o));
 function fields(o, keys) {
@@ -62,10 +80,10 @@ export function rideRiderFromInput(input) {
  * Explore follows createRouteClock; Experiment integrates the same solutions.
  */
 export function createRideSimulation(options) {
-  let base, analysis, mode, originM, initialGear;
+  let base, analysis, mode, originM, initialGear, gearing;
   try {
     fields(options, ['analysis', 'rider', 'scenario', 'fraction', 'stops', 'mode',
-      'originM', 'gear', 'modelVersion']);
+      'originM', 'gear', 'gearing', 'modelVersion']);
     if (Object.hasOwn(options, 'modelVersion') && options.modelVersion !== rideSimulationModel)
       throw RangeError('Unsupported simulation model version');
     // Validate the owned geometry that will actually be queried. Cloning
@@ -73,6 +91,10 @@ export function createRideSimulation(options) {
     analysis = freeze(structuredClone(options.analysis));
     mode = Object.hasOwn(options, 'mode') ? options.mode : 'experiment';
     if (!['explore', 'experiment'].includes(mode)) throw RangeError('Invalid simulation mode');
+    gearing = Object.hasOwn(options, 'gearing') ? options.gearing : 'manual';
+    if (!['manual', 'automatic-example'].includes(gearing)) throw RangeError('Invalid gearing strategy');
+    if (gearing === 'automatic-example' && (mode !== 'explore' || Object.hasOwn(options, 'gear')))
+      throw RangeError('Automatic example gearing requires Explore without an explicit manual gear');
     const rider = Object.hasOwn(options, 'rider') ? options.rider : {};
     fields(rider, ['riderKg', 'bikeKitKg', 'ftpW']);
     const timeOptions = {};
@@ -100,6 +122,7 @@ export function createRideSimulation(options) {
     return unavailable([{code: 'invalid-options', message: error.message}]);
   }
   const assumptions = freeze({...base.assumptions, drivetrain: exampleDrivetrain,
+    ...(gearing === 'automatic-example' && {gearing: automaticGearing}),
     motion: 'quasi-steady-no-inertia', coast: 'instant equilibrium; no momentum',
     speedCap: 'model bound, not safe-speed advice'});
   const modelIdentity = freeze({route: {...base.identity}, modelVersion: rideSimulationModel,
@@ -150,10 +173,10 @@ export function createRideSimulation(options) {
     const gradeWindow = stopped ? intervals[atIndex + 1] : w;
     const motion = finished || stopped ? null : motionAt(atIndex, control.fraction);
     const speedMps = motion?.speedMps ?? 0, pedalPowerW = motion?.pedalPowerW ?? 0;
+    const gear = gearing === 'automatic-example' ? selectExampleGear(speedMps) : control.gear;
     // At a gravity-only cap there is no delivered pedal work, hence no
     // invented pedaling/cadence even if the requested effort remains positive.
-    const cadenceRpm = pedalPowerW > 0 ? speedMps * 60 /
-      (exampleDrivetrain.circumferenceM * control.gear.frontTeeth / control.gear.rearTeeth) : 0;
+    const cadenceRpm = pedalPowerW > 0 ? cadenceAt(speedMps, gear) : 0;
     return freeze({schemaVersion: 1, status: 'available', identity: base.identity, modelIdentity,
       modelVersion: rideSimulationModel, mode, sequence, trialOriginM: originM,
       phase: finished ? 'finished' : playing ? 'playing' : 'paused',
@@ -164,7 +187,7 @@ export function createRideSimulation(options) {
       targetPowerW: assumptions.ftpW * control.fraction, pedalPowerW,
       effortFraction: control.fraction, coast: control.fraction === 0, capped: motion?.capped ?? false,
       cadenceRpm, crankTorqueNm: cadenceRpm > 0 ? pedalPowerW / (2 * Math.PI * cadenceRpm / 60) : null,
-      gear: {...control.gear}, pedalWorkKJ: workKJ, historyLength: history.length,
+      gear: {...gear}, pedalWorkKJ: workKJ, historyLength: history.length,
       // Only a steady Explore run has a remaining-arrival estimate.
       remainingSeconds: mode === 'explore' ? base.total.elapsedSeconds - seconds : finished ? 0 : null,
       assumptions, provenance, units, unavailableReasons: []});

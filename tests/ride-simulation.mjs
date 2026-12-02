@@ -8,7 +8,7 @@ import {estimateRouteTime, routeTimeAtDistance} from '../js/route-time.mjs';
 import {estimateAscent} from '../js/ascent-estimator.mjs';
 import {createRouteClock} from '../js/ride-clock.mjs';
 import {createRideSimulation, createSimulationScheduler, rideSimulationModel,
-  rideRiderFromInput, exampleDrivetrain} from '../js/ride-simulation.mjs';
+  rideRiderFromInput, exampleDrivetrain, selectExampleGear} from '../js/ride-simulation.mjs';
 import {readRoutePack} from '../tools/route-pack.mjs';
 import {routeProgress} from '../js/ride-insights.mjs';
 
@@ -26,6 +26,141 @@ const make = options => available(createRideSimulation({analysis: slope(), ...op
 const run = (model, seconds = 86400) => {model.play(); return model.advance(seconds);};
 const physical = s => [s.distanceM, s.simulationSeconds, s.pedalWorkKJ, s.speedMps, s.cadenceRpm];
 const compare = (a, b, eps = 1e-7) => physical(a).forEach((v, i) => near(v, physical(b)[i], eps));
+
+const automatic = options => make({mode: 'explore', gearing: 'automatic-example', ...options});
+const rpm = (speed, gear) => speed * 60 / (2.105 * gear.frontTeeth / gear.rearTeeth);
+function checkGearing(s) {
+  assert.ok(exampleDrivetrain.frontTeeth.includes(s.gear.frontTeeth));
+  assert.ok(exampleDrivetrain.rearTeeth.includes(s.gear.rearTeeth));
+  if (s.pedalPowerW > 0) {
+    near(s.cadenceRpm, rpm(s.speedMps, s.gear));
+    near(s.crankTorqueNm * 2 * Math.PI * s.cadenceRpm / 60, s.pedalPowerW);
+    for (const frontTeeth of exampleDrivetrain.frontTeeth)
+      for (const rearTeeth of exampleDrivetrain.rearTeeth)
+        assert.ok(Math.abs(s.cadenceRpm - 90) <=
+          Math.abs(rpm(s.speedMps, {frontTeeth, rearTeeth}) - 90) + 1e-10);
+  } else {
+    assert.equal(s.cadenceRpm, 0); assert.equal(s.crankTorqueNm, null);
+  }
+}
+
+test('automatic playback fixes legacy >200rpm flats without changing motion, power or accounting', () => {
+  for (const ftpW of [220, 250, 260, 400]) {
+    const options = {analysis: slope(0), rider: {riderKg: 75, ftpW}};
+    const manual = make({...options, mode: 'explore'}), auto = automatic(options);
+    const a = run(manual, 40), b = run(auto, 40);
+    assert.deepEqual(a.gear, {frontTeeth: 34, rearTeeth: 28});
+    if (ftpW >= 250) assert.ok(a.cadenceRpm > 200);
+    checkGearing(b); assert.ok(Math.abs(b.cadenceRpm - 90) < 5);
+    for (const key of ['speedMps', 'horizontalSpeedMps', 'pedalPowerW', 'distanceM',
+      'simulationSeconds', 'pedalWorkKJ', 'remainingSeconds', 'grade'])
+      assert.equal(a[key], b[key], key);
+    assert.deepEqual(auto.routeTime, manual.routeTime);
+    assert.deepEqual(b.assumptions.gearing, {strategy: 'automatic-example', targetCadenceRpm: 90});
+    assert.strictEqual(b.modelIdentity.assumptions, b.assumptions);
+    assert.notDeepEqual(b.modelIdentity, a.modelIdentity);
+    assert.equal(b.provenance.drivetrain, 'example-model');
+    assert.equal(b.provenance.recorded, false);
+    compare(run(manual), run(make({...options, mode: 'explore'})));
+    const end = run(auto);
+    assert.equal(end.cadenceRpm, 0); assert.equal(end.crankTorqueNm, null);
+    assert.equal(end.pedalWorkKJ, manual.snapshot().pedalWorkKJ);
+  }
+});
+
+test('automatic grades, gravity-only cap, stops and gear capacity retain actual mechanical cadence', () => {
+  for (const rise of [-400, -70, -20, 0, 100, 400, 900]) {
+    const analysis = slope(rise), sim = automatic({analysis});
+    const s = run(sim, 10); checkGearing(s);
+    assert.equal(s.speedMps, run(make({analysis, mode: 'explore'}), 10).speedMps);
+    if (rise === 900) {
+      assert.deepEqual(s.gear, {frontTeeth: 34, rearTeeth: 34});
+      assert.ok(s.cadenceRpm < 90);
+    }
+    if (rise === -400) {
+      assert.equal(s.capped, true); assert.equal(s.speedMps, 12.5);
+      assert.equal(s.pedalPowerW, 0); assert.equal(s.cadenceRpm, 0);
+    }
+  }
+  // The unchanged 12.5m/s motion cap cannot reach the highest gear at 90rpm.
+  // Exercise that capacity directly, without inventing a faster model speed.
+  for (const speed of [0, .1, 1, 3, 8, 12.5, 15, 20, 40]) {
+    const gear = selectExampleGear(speed), cadenceRpm = rpm(speed, gear);
+    checkGearing({speedMps: speed, gear, cadenceRpm, pedalPowerW: speed > 0 ? 100 : 0,
+      crankTorqueNm: speed > 0 ? 100 / (2 * Math.PI * cadenceRpm / 60) : null});
+    assert.deepEqual(selectExampleGear(speed), gear);
+    if (speed >= 15) assert.deepEqual(gear, {frontTeeth: 50, rearTeeth: 11});
+    if (speed === 40) assert.ok(cadenceRpm > 200, 'No arbitrary rpm cap at gear capacity');
+  }
+  assert.deepEqual(selectExampleGear(0), {frontTeeth: 34, rearTeeth: 11}, 'Deterministic tie order');
+  assert.throws(() => selectExampleGear(-1), RangeError);
+  assert.throws(() => selectExampleGear(NaN), RangeError);
+  const analysis = slope();
+  const sim = automatic({analysis, stops: [{chapterId: analysis.chapters[0].id, seconds: 10}]});
+  checkGearing(sim.snapshot()); assert.equal(sim.snapshot().motion, 'planned-stop');
+  checkGearing(run(sim, 5)); checkGearing(sim.advance(6));
+  checkGearing(sim.advance(86400)); assert.equal(sim.snapshot().motion, 'finished');
+});
+
+test('automatic preview, reverse seeks, restart and all wall rates are pure deterministic local gearing', () => {
+  const analysis = analyzeRoute({...binding, points: points().map((p, i) =>
+    ({...p, elevationM: i < 10 ? 1000 + i * 10 : 1100 - (i - 10) * 2}))});
+  const sim = automatic({analysis}), scheduler = createSimulationScheduler(sim);
+  run(sim, 20); sim.pause();
+  const before = sim.snapshot(), trial = sim.exportTrial(), identity = sim.modelIdentity;
+  const gears = new Set();
+  for (const distance of [1500, 250, analysis.distanceM, 0, 1800, 500, 1500]) {
+    const preview = sim.preview(distance);
+    checkGearing(preview); gears.add(JSON.stringify(preview.gear));
+    const reference = automatic({analysis, originM: distance}).snapshot();
+    for (const key of ['gear', 'speedMps', 'cadenceRpm', 'crankTorqueNm', 'pedalPowerW'])
+      assert.deepEqual(preview[key], reference[key], key);
+    assert.deepEqual(sim.snapshot(), before); assert.deepEqual(sim.exportTrial(), trial);
+    assert.strictEqual(sim.modelIdentity, identity);
+  }
+  assert.ok(gears.size > 1, 'Preview selects the local gear, not the running gear');
+  for (const distance of [1500, 250, 0, 1500]) {
+    let sought = sim.seek(distance);
+    for (const rate of [1, 4, 16, 60]) {
+      scheduler.setRate(rate);
+      assert.deepEqual(sim.snapshot(), sought);
+      const reference = automatic({analysis, originM: distance});
+      scheduler.play(); scheduler.frame(0); scheduler.frame(100); scheduler.pause();
+      compare(sim.snapshot(), run(reference, .1 * rate));
+      checkGearing(sim.snapshot());
+      sim.restart();
+      for (const key of ['gear', 'cadenceRpm', 'distanceM', 'simulationSeconds', 'pedalWorkKJ'])
+        assert.deepEqual(sim.snapshot()[key], sought[key], key);
+      // sequence legitimately changes on restart; capture the new boundary.
+      sought = sim.snapshot();
+    }
+  }
+});
+
+test('automatic is explicit Explore-only opt-in; strict manual options and commands remain intact', () => {
+  for (const options of [
+    {gearing: undefined}, {gearing: null}, {gearing: true}, {gearing: {}}, {gearing: 'auto'},
+    {gearing: 'automatic-example'}, {mode: 'experiment', gearing: 'automatic-example'},
+    {mode: 'explore', gearing: 'automatic-example', gear: {frontTeeth: 34, rearTeeth: 28}},
+    {mode: 'explore', gearing: 'automatic-example', gear: undefined},
+    {mode: 'explore', gearing: 'automatic-example', targetCadenceRpm: 80},
+  ]) {
+    const result = createRideSimulation({analysis: slope(), ...options});
+    assert.equal(result.status, 'unavailable', JSON.stringify(options));
+    assert.equal(result.issues[0].code, 'invalid-options');
+  }
+  const manual = make({gearing: 'manual'});
+  assert.deepEqual(manual.snapshot(), make().snapshot());
+  const explicit = make({mode: 'explore', gear: {frontTeeth: 50, rearTeeth: 11}});
+  assert.deepEqual(explicit.snapshot().gear, {frontTeeth: 50, rearTeeth: 11});
+  const auto = automatic();
+  assert.throws(() => auto.command({type: 'gear', value: {frontTeeth: 50, rearTeeth: 11}}), RangeError);
+  assert.throws(() => auto.command({type: 'coast'}), RangeError);
+  // Coast/stall remain the manual Experiment API, not an automatic shift rule.
+  manual.command({type: 'coast'});
+  assert.equal(run(manual, 10).motion, 'stalled');
+  assert.equal(manual.snapshot().cadenceRpm, 0);
+});
 
 test('steady route projection reuses immutable estimate through reverse seeks, preview, stops and movie rates',()=>{
   const analysis=slope(),sim=make({analysis,mode:'explore',

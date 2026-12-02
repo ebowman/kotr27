@@ -1743,6 +1743,101 @@ async function trustedKey(b,key,code,virtual,modifiers=0) {
     await b.cmd('Input.dispatchKeyEvent',{type,key,code,windowsVirtualKeyCode:virtual,modifiers});
 }
 
+test('built automatic cadence: closest flat window, truthful gear, rider/route/seek/restart and movie rates',async t=>{
+  const f=await fixture(t),b=await f.chrome();
+  const app=[...f.files.keys()].find(p=>/^js\/rider-home\./.test(p));
+  // Read-only observation of the real built player; no replacement clock/model.
+  f.files.set(app,Buffer.from(f.files.get(app)+
+    '\nexport { simulation as cadenceSimulation, analysis as cadenceAnalysis, snapshot as cadenceSnapshot };'));
+  await b.cmd('Page.enable');
+  const state=()=>b.js(`({
+    s:cadenceTest.cadenceSnapshot(),
+    gear:document.getElementById('ride-gear').textContent,
+    cadence:document.getElementById('ride-cadence').textContent,
+    speed:document.getElementById('ride-speed').textContent,
+    power:document.getElementById('ride-power').textContent,
+    grade:document.getElementById('ride-grade').textContent
+  })`);
+  const shared=async()=>{
+    const r=await state(),s=r.s;
+    assert.deepEqual(s.assumptions.gearing,{strategy:'automatic-example',targetCadenceRpm:90});
+    assert.equal(r.gear,`${s.gear.frontTeeth}×${s.gear.rearTeeth}`);
+    assert.equal(r.cadence,`${Math.round(s.cadenceRpm)} rpm`);
+    assert.equal(r.speed,(s.speedMps*3.6).toFixed(1));
+    assert.equal(r.power,`${Math.round(s.pedalPowerW)} W`);
+    assert.equal(r.grade,`${(s.grade*100).toFixed(1)}%`);
+    assert.ok([34,50].includes(s.gear.frontTeeth));
+    assert.ok([11,13,15,17,19,21,24,28,32,34].includes(s.gear.rearTeeth));
+    if(s.pedalPowerW>0) {
+      assert.ok(Math.abs(s.cadenceRpm-s.speedMps*60/(2.105*s.gear.frontTeeth/s.gear.rearTeeth))<1e-8);
+      assert.ok(Math.abs(s.crankTorqueNm*2*Math.PI*s.cadenceRpm/60-s.pedalPowerW)<1e-8);
+      for(const front of [34,50])for(const rear of [11,13,15,17,19,21,24,28,32,34])
+        assert.ok(Math.abs(s.cadenceRpm-90)<=Math.abs(s.speedMps*60/(2.105*front/rear)-90)+1e-8);
+    } else assert.equal(s.cadenceRpm,0);
+    return r;
+  };
+  for(const [width,height] of [[1440,900],[375,812]]) {
+    await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+    await b.cmd('Page.navigate',{url:f.base+'?terrain=off&route=rwgps-57873019'});
+    await ready(b);await click(b,'fly');
+    await b.cmd('Runtime.evaluate',{awaitPromise:true,expression:
+      `import(${JSON.stringify(f.base+app)}).then(m=>window.cadenceTest=m)`});
+    assert.match(await b.js(`document.querySelector('.drivetrain-reading').title`),/Automatic example gearing.*90 rpm/);
+    for(const id of ['rwgps-57873019','rwgps-57873112']) {
+      await select(b,'player-route',id);await ready(b);
+      await b.js(`for(const [id,value] of [['rider-mass','75'],['rider-ftp','260']]) {
+        const el=document.getElementById(id);el.value=value;el.dispatchEvent(new Event('input'));
+      }`);
+      // Seek's actual 1/1000 positions: choose the flattest processed sample,
+      // not a convenient climb that could hide the fixed-34x28 regression.
+      const flat=await b.js(`(()=>{
+        const sim=cadenceTest.cadenceSimulation,total=cadenceTest.cadenceAnalysis.distanceM;
+        let best;
+        for(let value=0;value<1000;value++) {
+          const s=sim.preview(value/1000*total);
+          if(!best||Math.abs(s.grade)<Math.abs(best.grade))best={value,grade:s.grade};
+        }
+        return best;
+      })()`);
+      await seek(b,flat.value);
+      const baseline=await shared();
+      assert.equal(baseline.s.identity.routeId,id);
+      assert.ok(Math.abs(baseline.s.grade)<.001,`Closest flat grade: ${flat.grade}`);
+      assert.ok(baseline.s.speedMps*60/(2.105*34/28)>200,'Legacy gear reproduces reported error');
+      assert.ok(Math.abs(baseline.s.cadenceRpm-90)<5);
+      assert.notEqual(baseline.gear,'34×28');
+      for(const rate of ['1','4','16','60']) {
+        const paused=await state();
+        await select(b,'playback-rate',rate);
+        assert.deepEqual(await shared(),paused,'Paused rate does not change mechanical cadence');
+        await click(b,'play');await sleep(120);await click(b,'play');
+        const moving=await shared();assert.ok(moving.s.simulationSeconds>baseline.s.simulationSeconds);
+        await seek(b,flat.value);
+      }
+      for(const value of [800,200,flat.value]) {await seek(b,value);await shared();}
+      const before=await b.js(`cadenceTest.cadenceSimulation.snapshot()`);
+      await b.js(`document.getElementById('seek').value=500;
+        document.getElementById('seek').dispatchEvent(new Event('input'))`);
+      await shared();
+      // Entering the UI scrub explicitly pauses/rebases once; preview itself
+      // must not change any physical state, controls, history or accounting.
+      assert.deepEqual(await b.js(`cadenceTest.cadenceSimulation.snapshot()`),
+        {...before,sequence:before.sequence+1});
+      await trustedKey(b,'Escape','Escape',27);await shared();
+      await b.js(`document.getElementById('rider-ftp').value='300';
+        document.getElementById('rider-ftp').dispatchEvent(new Event('input'))`);
+      const changed=await shared();assert.equal(changed.s.assumptions.ftpW,300);
+      assert.ok(changed.s.speedMps>baseline.s.speedMps);
+      await click(b,'restart');const restarted=await shared();
+      assert.equal(restarted.s.distanceM,0);assert.equal(restarted.s.simulationSeconds,0);
+      await seek(b,1000);assert.equal((await shared()).s.cadenceRpm,0);
+      t.diagnostic(JSON.stringify({width,route:id,flat,gear:baseline.gear,
+        cadence:baseline.s.cadenceRpm,speedKmh:baseline.s.speedMps*3.6}));
+    }
+  }
+  assert.deepEqual(b.exceptions,[]);
+});
+
 test('built visible telemetry: one shared model and unavailable values above Play',async t=>{
   const f=await fixture(t),b=await f.chrome();
   const app=[...f.files.keys()].find(p=>/^js\/rider-home\./.test(p));
@@ -4277,7 +4372,12 @@ test(`built transactional scrub ${width}: trusted continuous capture, cancel, ac
   assert.ok(Number(committed.seconds)>0);assert.ok(Number(committed.work)>0);assert.equal(committed.history,'0');
   assert.equal(committed.origin,committed.distance);assert.equal(committed.playing,false);
   assert.match(committed.notice,/selected position/);
-  assert.deepEqual(committed.model.gear,original.model.gear);
+  const nearest = [34,50].flatMap(frontTeeth => [11,13,15,17,19,21,24,28,32,34]
+    .map(rearTeeth => ({frontTeeth,rearTeeth})))
+    .sort((a,b) => Math.abs(committed.model.speedMps*60/(2.105*a.frontTeeth/a.rearTeeth)-90) -
+      Math.abs(committed.model.speedMps*60/(2.105*b.frontTeeth/b.rearTeeth)-90))[0];
+  assert.deepEqual(committed.model.gear,nearest,'Committed position selects its own feasible automatic gear');
+  assert.deepEqual(committed.trial.initialControl,original.trial.initialControl,'No manual control mutation');
   assert.deepEqual(committed.model.assumptions,original.model.assumptions);
   assert.equal(committed.model.effortFraction,original.model.effortFraction);
   assert.equal(committed.rate,original.rate);

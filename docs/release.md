@@ -11,6 +11,12 @@ last successful public route and an independent Standard/Long preference.
 Reset rider preserves route choices and all other storage. Legacy private
 stores and consent values are neither migrated nor deleted.
 
+Playback opts into automatic example gearing: 34/50 chainrings, the example
+11–34 cassette and a 2.105 m wheel circumference. At each modeled road speed
+it selects the available gear closest to 90 rpm, without clamping cadence or
+changing speed/power. This is not sensor telemetry or simulated shift history;
+manual simulation callers retain their existing gears and commands.
+
 The stable `offline-worker.js` URL now serves a retirement worker: existing
 registrations stop serving pinned companion shells, old Explore navigation
 returns to playback, and new visitors are not registered automatically.

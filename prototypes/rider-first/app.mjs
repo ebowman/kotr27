@@ -368,7 +368,7 @@ function buildModel(originM = distance) {
   if (rider.status !== 'available') simulation = rider;
   else {
     try {
-      simulation = createRideSimulation({analysis,mode,originM,rider:rider.rider});
+      simulation = createRideSimulation({analysis,mode,originM,rider:rider.rider,gearing:'automatic-example'});
     } catch (error) {
       simulation = {status:'unavailable',issues:[{code:'unexpected-model',message:errorDetail(error)}]};
     }
