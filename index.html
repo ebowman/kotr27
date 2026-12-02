@@ -128,6 +128,12 @@
         <p>Estimates at 75% FTP, not live readings or pacing advice. Bike + kit: 12 kg. Approximate satellite terrain, not road-level imagery.</p>
         <label class="check"><input id="offline" type="checkbox"> 2D only (no terrain requests)</label>
         <button id="restart">Restart ride</button>
+        <fieldset><legend>Map diagnostics</legend>
+          <button id="copy-diagnostics">Copy diagnostics</button>
+          <button id="download-diagnostics">Download log</button>
+          <p>Local only. Share the log yourself; no rider values included.</p>
+          <p id="diagnostics-status" role="status" aria-live="polite"></p>
+        </fieldset>
       </section>
       <p class="player-credit">Route: Ride with GPS <span id="provider-credit" hidden>· <a href="https://www.mapbox.com/about/maps/" target="_blank" rel="noopener">© Mapbox</a> · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a> · <a href="https://apps.mapbox.com/feedback/" target="_blank" rel="noopener">Improve this map</a></span></p>
     </div>

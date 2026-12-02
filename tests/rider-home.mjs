@@ -34,7 +34,7 @@ async function fixture(t,{cameraBaseline,layoutBaseline,appBaseline}={}) {
   // Exercise retained non-follow framing internals without resurrecting its
   // retired UI. This export exists only in this isolated served test artifact.
   const appPath=names.find(p=>/^js\/rider-home\..*\.mjs$/.test(p));
-  files.set(appPath,Buffer.from(files.get(appPath)+'\nexport { frameRoute as frameForTest };'));
+  files.set(appPath,Buffer.from(files.get(appPath)+'\nexport { frameRoute as frameForTest, diagnostics };'));
   if(appBaseline) {
     const path=names.find(p=>/^js\/rider-home\..*\.mjs$/.test(p));
     const current=files.get(path).toString();
@@ -83,7 +83,7 @@ async function fixture(t,{cameraBaseline,layoutBaseline,appBaseline}={}) {
     res.writeHead(200,{'Content-Type':types[extname(path)],'Cache-Control':'no-store'}).end(files.get(path));
   });
   server.listen(0,'127.0.0.1');await once(server,'listening');
-  return {base:`http://127.0.0.1:${server.address().port}/kotr27/`,files,requests,fault,
+  return {base:`http://127.0.0.1:${server.address().port}/kotr27/`,files,requests,fault,tmp,
     chrome:(events,options)=>browser({after:fn=>cleanup.push(fn)},events,options)};
 }
 const ready=b=>until(()=>b.js(`document.getElementById('fly')?.disabled===false`));
@@ -102,6 +102,207 @@ const seek = (b,value)=>b.js(`document.getElementById('seek').value=${value};
 const frameForTest=(b,f,value)=>b.cmd('Runtime.evaluate',{awaitPromise:true,expression:
   `import(${JSON.stringify(f.base+[...f.files.keys()].find(p=>/^js\/rider-home\./.test(p)))})
     .then(m=>m.frameForTest(${JSON.stringify(value)}))`});
+
+async function diagnosticsForTest(b,f) {
+  const result=await b.cmd('Runtime.evaluate',{awaitPromise:true,expression:
+    `import(${JSON.stringify(f.base+[...f.files.keys()].find(p=>/^js\/rider-home\./.test(p)))})
+      .then(m=>{window.diagnosticRecorder=m.diagnostics;})`});
+  assert.ok(!result.exceptionDetails);
+}
+async function diagnosticClick(b,id) {
+  await b.js(`document.getElementById('${id}').scrollIntoView({block:'center'})`);
+  const p=await b.js(`(()=>{
+    const e=document.getElementById('${id}'),r=e.getBoundingClientRect();
+    return {x:r.x+r.width/2,y:r.y+r.height/2,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+  })()`);
+  assert.ok(p.hit,`${id} is reachable in Settings`);
+  for(const type of ['mousePressed','mouseReleased'])
+    await b.cmd('Input.dispatchMouseEvent',{type,x:p.x,y:p.y,button:'left',clickCount:1});
+}
+
+test('built map diagnostics: real injected context failure persists before removal, trusted copy/download and reload',async t=>{
+  const f=await fixture(t),requests=[];
+  const b=await f.chrome(e=>{if(e.method==='Network.requestWillBeSent')requests.push(e.params.request.url);});
+  await b.cmd('Page.enable');await b.cmd('Network.enable');
+  await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+    Object.defineProperty(window,'mapboxgl',{configurable:true,set(gl){
+      Object.defineProperty(window,'mapboxgl',{value:gl,configurable:true});
+      gl.Map=new Proxy(gl.Map,{construct(T,args){
+        const m=window.diagnosticMap=new T(...args),remove=m.remove;
+        m.remove=function(){
+          window.beforeDiagnosticRemove={
+            saved:JSON.parse(localStorage.getItem('kotr27:map-failure:v1')),
+            proof:JSON.parse(document.getElementById('terrain').dataset.frame||'{}')
+          };
+          return remove.apply(this,arguments);
+        };return m;
+      }});
+    }});`});
+  await b.cmd('Page.navigate',{url:f.base});await ready(b);await diagnosticsForTest(b,f);
+  await b.js(`localStorage.setItem('diagnostic-private-sentinel','SENTINEL');
+    document.getElementById('rider-mass').value='83';
+    document.getElementById('rider-ftp').value='260'`);
+  await click(b,'fly');await currentTerrain(b);
+  const before=await b.js(`JSON.parse(document.getElementById('terrain').dataset.frame)`);
+  assert.equal(before.current,true);
+  await b.js(`diagnosticMap.fire('error',{sourceId:'satellite',
+    error:{status:503,name:'Error',message:'https://user:password@private.invalid/file?token=SENTINEL#SENTINEL'}});
+    diagnosticMap.fire('webglcontextlost');true`);
+  const removed=await b.js(`beforeDiagnosticRemove`);
+  const failure=removed.saved.events.at(-1);
+  assert.equal(failure.reason,'WebGL context lost.');
+  assert.equal(failure.owner,'adapter');assert.equal(failure.proof.road,before.road);
+  assert.equal(failure.proof.proofSequence,before.proofSequence);
+  assert.ok(removed.saved.events.some(e=>e.type==='sdk-ready'));
+  assert.ok(removed.saved.events.some(e=>e.type==='renderer-created'));
+  assert.ok(removed.saved.events.some(e=>e.type==='tile-error'&&e.status===503));
+  assert.equal(await b.js(`document.getElementById('player').classList.contains('online')`),false);
+  const preferences=await b.js(`localStorage.getItem('kotr27:playback:v1')`);
+  await click(b,'play');
+  const distance=await b.js(`Number(document.getElementById('cockpit').dataset.distance)`);
+  await until(async()=>await b.js(`Number(document.getElementById('cockpit').dataset.distance)`)>distance);
+  await click(b,'play');await click(b,'tools-toggle');
+  await b.js(`Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
+    writeText(text){window.copiedDiagnostics=text;window.copyWasActive=navigator.userActivation.isActive;
+      return new Promise(resolve=>{window.finishDiagnosticCopy=resolve;});}
+  }})`);
+  await diagnosticClick(b,'copy-diagnostics');
+  assert.doesNotMatch(await b.js(`document.getElementById('diagnostics-status').textContent`),/Diagnostics copied/);
+  await b.js(`finishDiagnosticCopy()`);
+  await until(()=>b.js(`document.getElementById('diagnostics-status').textContent.includes('Diagnostics copied')`));
+  assert.equal(await b.js(`copyWasActive`),true,'Clipboard invocation occurs in trusted activation, no permission grant');
+  const copied=await b.js(`copiedDiagnostics`);
+  assert.doesNotMatch(copied,/SENTINEL|password|token=|"mass"|"ftp"|"power"|"speed"|"snapshot"/);
+  assert.equal(JSON.parse(copied).lastFailure.events.at(-1).reason,'WebGL context lost.');
+  assert.equal(JSON.parse(copied).storage,'saved');
+  await b.js(`navigator.clipboard.writeText=()=>Promise.reject(new DOMException('Denied','NotAllowedError'))`);
+  await diagnosticClick(b,'copy-diagnostics');
+  await until(()=>b.js(`document.getElementById('diagnostics-status').textContent==='Copy unavailable. Use Download log.'`));
+  await b.js(`Object.defineProperty(navigator,'clipboard',{configurable:true,value:undefined})`);
+  await diagnosticClick(b,'copy-diagnostics');
+  assert.equal(await b.js(`document.getElementById('diagnostics-status').textContent`),'Copy unavailable. Use Download log.');
+  // Exercise actual browser Blob/anchor download, not a clipboard permission workaround.
+  const downloads=join(f.tmp,'diagnostic-downloads');await mkdir(downloads);
+  await b.cmd('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:downloads});
+  await sleep(200);const requestCount=requests.length;
+  await diagnosticClick(b,'download-diagnostics');
+  await until(async()=>(await readdir(downloads)).includes('kotr27-map-diagnostics.json'));
+  const downloaded=JSON.parse(await readFile(join(downloads,'kotr27-map-diagnostics.json'),'utf8'));
+  assert.equal(downloaded.lastFailure.events.at(-1).reason,'WebGL context lost.');
+  assert.equal(downloaded.current.context.browser,'Chrome');
+  assert.match(downloaded.current.context.build,/^[a-f0-9]{24}$/);
+  assert.match(downloaded.current.context.graph,/^[a-f0-9]{24}$/);
+  await sleep(200);assert.equal(requests.length,requestCount,'Export makes no HTTP requests');
+  assert.equal(await b.js(`localStorage.getItem('diagnostic-private-sentinel')`),'SENTINEL');
+  assert.equal(await b.js(`localStorage.getItem('kotr27:playback:v1')`),preferences);
+  const previousBuild=downloaded.current.context.build;
+  f.files.set('index.html',Buffer.from(f.files.get('index.html').toString()
+    .replace(`name="kotr-release" content="${previousBuild}"`,'name="kotr-release" content="'+ 'f'.repeat(24)+'"')));
+  await b.cmd('Page.reload');await ready(b);await diagnosticsForTest(b,f);
+  const reloaded=await b.js(`diagnosticRecorder.report()`);
+  assert.equal(reloaded.priorFailure.context.build,previousBuild);
+  assert.equal(reloaded.current.context.build,'f'.repeat(24));
+  assert.notEqual(reloaded.current.session,reloaded.priorFailure.session);
+  assert.equal(reloaded.priorFailure.events.at(-1).reason,'WebGL context lost.');
+  assert.deepEqual(b.exceptions,[]);
+  t.diagnostic('Native headless Chrome with real SDK and injected context event; not native Safari.');
+});
+
+test('built map diagnostics: 375px 2D controls, corrupt/denied storage, no logging requests or cache changes',async t=>{
+  const f=await fixture(t),requests=[],b=await f.chrome(e=>{
+    if(e.method==='Network.requestWillBeSent')requests.push(e.params.request.url);
+  });
+  await b.cmd('Page.enable');await b.cmd('Network.enable');
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width:375,height:812,deviceScaleFactor:3,mobile:false});
+  await b.cmd('Page.navigate',{url:f.base+'?terrain=off'});await ready(b);await diagnosticsForTest(b,f);
+  await b.js(`localStorage.setItem('kotr27:map-failure:v1','{"schema":999,"token":"SENTINEL"}');
+    localStorage.setItem('diagnostic-private-sentinel','keep')`);
+  await b.cmd('Page.reload');await ready(b);await diagnosticsForTest(b,f);
+  assert.equal(await b.js(`diagnosticRecorder.report().storage`),'unavailable-or-invalid');
+  assert.doesNotMatch(await b.js(`diagnosticRecorder.json()`),/SENTINEL/);
+  await click(b,'fly');await click(b,'tools-toggle');
+  await b.js(`Object.defineProperty(navigator,'clipboard',{configurable:true,value:undefined})`);
+  await diagnosticClick(b,'copy-diagnostics');
+  assert.match(await b.js(`document.getElementById('diagnostics-status').textContent`),/Use Download log/);
+  const setup=await b.cmd('Runtime.evaluate',{awaitPromise:true,returnByValue:true,expression:
+    `caches.open('diagnostic-private-cache').then(async c=>{
+      await c.put('/private-sentinel',new Response('keep'));return caches.keys();
+    })`});
+  assert.ok(!setup.exceptionDetails);const cacheNames=setup.result.value;
+  const prefs=await b.js(`localStorage.getItem('kotr27:playback:v1')`);
+  await b.js(`window.originalDiagnosticStorage=Object.getOwnPropertyDescriptor(window,'localStorage');
+    Object.defineProperty(window,'localStorage',{configurable:true,get(){throw new DOMException('Denied','SecurityError')}});
+    diagnosticRecorder.failure({owner:'owner',reason:'Renderer initialization timed out.'})`);
+  assert.equal(await b.js(`diagnosticRecorder.report().storage`),'save-failed');
+  assert.match(await b.js(`document.getElementById('diagnostics-status').textContent`),/storage unavailable/);
+  const downloads=join(f.tmp,'downloads');await mkdir(downloads);
+  await b.cmd('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:downloads});
+  await sleep(200);const requestCount=requests.length;
+  await diagnosticClick(b,'download-diagnostics');
+  await until(async()=>(await readdir(downloads)).includes('kotr27-map-diagnostics.json'));
+  const report=JSON.parse(await readFile(join(downloads,'kotr27-map-diagnostics.json'),'utf8'));
+  assert.equal(report.storage,'save-failed');assert.equal(report.current.context.width,375);assert.equal(report.current.context.dpr,3);
+  await sleep(200);assert.equal(requests.length,requestCount);
+  assert.ok(requests.every(url=>url.startsWith(f.base)),'2D recording never loads provider/remote logging');
+  await b.js(`Object.defineProperty(window,'localStorage',originalDiagnosticStorage);true`);
+  assert.equal(await b.js(`localStorage.getItem('kotr27:playback:v1')`),prefs);
+  assert.equal(await b.js(`localStorage.getItem('diagnostic-private-sentinel')`),'keep');
+  const cache=await b.cmd('Runtime.evaluate',{awaitPromise:true,returnByValue:true,expression:
+    `(async()=>({names:await caches.keys(),value:await (await caches.match('/private-sentinel')).text()}))()`});
+  assert.deepEqual(cache.result.value,{names:cacheNames,value:'keep'});
+  await click(b,'tools-close');await click(b,'play');
+  const distance=await b.js(`Number(document.getElementById('cockpit').dataset.distance)`);
+  await until(async()=>await b.js(`Number(document.getElementById('cockpit').dataset.distance)`)>distance);
+  assert.deepEqual(b.exceptions,[]);
+});
+
+test('built map diagnostics: import failure, constructor error and real owner initialization timeout remain exportable',async t=>{
+  for(const kind of ['import','constructor','timeout'])await t.test(kind,async t=>{
+    const f=await fixture(t),b=await f.chrome();
+    await b.cmd('Page.enable');
+    if(kind==='import')f.fault.path=[...f.files.keys()].find(p=>/^js\/route-terrain-view\./.test(p));
+    if(kind==='constructor')await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+      window.diagnosticConstructors=0;
+      Object.defineProperty(window,'mapboxgl',{configurable:true,set(gl){
+        Object.defineProperty(window,'mapboxgl',{value:gl,configurable:true});
+        gl.Map=new Proxy(gl.Map,{construct(){
+          diagnosticConstructors++;throw new RangeError('https://user:password@private.invalid?token=SENTINEL');
+        }});
+      }});`});
+    if(kind==='timeout')await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+      window.diagnosticLoads=0;
+      Object.defineProperty(window,'kotrTerrainTools',{configurable:true,set(tools){
+        Object.defineProperty(window,'kotrTerrainTools',{value:tools,configurable:true});
+        tools.loadSDK=()=>{diagnosticLoads++;return new Promise(()=>{});};
+      }});`});
+    await b.cmd('Page.navigate',{url:f.base});await ready(b);await diagnosticsForTest(b,f);
+    await click(b,'fly');
+    if(kind==='timeout')await sleep(15200); // The unchanged production 15s owner deadline.
+    await until(()=>b.js(`diagnosticRecorder.report().lastFailure!==null`));
+    const report=await b.js(`diagnosticRecorder.report()`),failure=report.lastFailure.events.at(-1);
+    const reason={import:'Renderer initialization failed.',constructor:'WebGL or terrain setup unavailable.',
+      timeout:'Renderer initialization timed out.'}[kind];
+    assert.equal(failure.reason,reason);assert.equal(report.storage,'saved');
+    assert.equal(failure.owner,kind==='constructor'?'adapter':'owner');
+    if(kind==='constructor')assert.equal(failure.errorType,'RangeError');
+    assert.doesNotMatch(JSON.stringify(report),/SENTINEL|password|token=/);
+    if(kind!=='constructor') {
+      assert.equal(report.current.events.at(-1).type,'dispose');
+      assert.equal(await b.js(`document.getElementById('terrain').dataset.frame`),undefined);
+    }
+    await click(b,'tools-toggle');
+    await b.js(`Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
+      writeText(text){window.copiedDiagnostics=text;return Promise.resolve();}
+    }})`);
+    await diagnosticClick(b,'copy-diagnostics');
+    assert.equal(JSON.parse(await b.js(`copiedDiagnostics`)).lastFailure.events.at(-1).reason,reason);
+    await sleep(100);
+    if(kind==='constructor')assert.equal(await b.js(`diagnosticConstructors`),1);
+    if(kind==='timeout')assert.equal(await b.js(`diagnosticLoads`),1);
+    if(kind==='import')assert.equal(f.requests.filter(r=>r.path===f.fault.path).length,1);
+    assert.deepEqual(b.exceptions,[]);
+  });
+});
 
 test('playback choices: sticky variants across days/warmup/reload/player, explicit links and aborted loads',async t=>{
   const f=await fixture(t),b=await f.chrome();
@@ -3699,7 +3900,10 @@ test('built root: desktop/375 landing, variants, Fly/play/back and retired links
     assert.equal(await b.js(`document.documentElement.scrollWidth`),width);
     assert.ok(await b.js(`document.querySelector('.entry p').getBoundingClientRect().bottom<=innerHeight`));
     assert.equal(outside.length,before,'Landing has no provider requests');
-    assert.deepEqual(await b.js(`[localStorage.length,sessionStorage.length,document.cookie]`),[1,0,'']);
+    assert.deepEqual(await b.js(`[Object.keys(localStorage).sort(),sessionStorage.length,document.cookie]`),
+      [width===1440?['kotr27:playback:v1']:['kotr27:map-failure:v1','kotr27:playback:v1'],0,'']);
+    if(width===375)assert.equal(await b.js(`JSON.parse(localStorage.getItem('kotr27:map-failure:v1')).events.at(-1).reason`),
+      'Map library unavailable.','Only the preceding observed loader failure was persisted');
     const storage=await b.cmd('Runtime.evaluate',{expression:`Promise.all([indexedDB.databases(),caches.keys(),
       navigator.serviceWorker.getRegistrations()]).then(a=>a.map(x=>x.length))`,awaitPromise:true,returnByValue:true});
     assert.deepEqual(storage.result.value,[0,0,0],'No new storage or service-worker consent');

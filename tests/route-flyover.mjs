@@ -413,7 +413,7 @@ async function terrainFixture({initialView='aerial',loadDelay=0,load=true,
     .replace(/await import\('[^']+'\);/g,'')
     .replace('export async function mountRouteTerrain','async function mountRouteTerrain');
   let now=0, map, visibility='hidden', manualCalls=0,markerShift=0;
-  const timers=new Map(), frames=new Map(), transitions=[], statuses=[], poses=[], presented=[], surfaces=[];
+  const timers=new Map(), frames=new Map(), transitions=[], statuses=[], poses=[], presented=[], surfaces=[], diagnostics=[];
   const surface={events:new Map(),addEventListener(name,fn){this.events.set(name,fn);},
     removeEventListener(name,fn){assert.equal(this.events.get(name),fn);this.events.delete(name);}};
   const box={left:0,top:0,right:200,bottom:200,width:200,height:200};
@@ -491,11 +491,12 @@ async function terrainFixture({initialView='aerial',loadDelay=0,load=true,
   const camera=createRideCamera();
   camera.setView(initialView);
   const handle=await mount({container,analysis,snapshot,camera,presets,signal:controller.signal,
+    onDiagnostic:(type,data)=>diagnostics.push({type,data,removed:map?.removed??0}),
     onSurface:withFallback?s=>{surfaces.push(s);return acceptSurface(s);}:undefined,
     onPresent:s=>presented.push(s),
     onStatus:(state,message)=>statuses.push({state,message}),onManual(){manualCalls++;}});
   now=loadDelay;if(load)map.emit('style.load');
-  return {map,handle,camera,container,statuses,transitions,controller,gl,snapshot,timers,frames,poses,presented,surfaces,analysis,document,window,surface,
+  return {map,handle,camera,container,statuses,transitions,controller,gl,snapshot,timers,frames,poses,presented,surfaces,analysis,document,window,surface,diagnostics,
     shiftMarker(value){markerShift=value;},
     manualCalls:()=>manualCalls,
     async replace(){
@@ -840,6 +841,9 @@ test('ink handoff has a finite recovery lifetime and cancelled generations canno
   g.advance(flyoverLimits.coverageMs);
   assert.equal(g.map.removed,1);
   assert.match(g.statuses.at(-1).message,/Route ink did not recover/);
+  const failure=g.diagnostics.find(e=>e.type==='failure');
+  assert.equal(failure.data.reason,g.statuses.at(-1).message);
+  assert.equal(failure.removed,0);
   assert.equal(g.frames.size,0);
 });
 
@@ -1126,6 +1130,10 @@ test('genuine initialization allocation auth context and budget failures dispose
     assert.equal(f.statuses.at(-1).state,'unavailable',failure);
     assert.equal(f.container.style.visibility,'hidden',failure);
     assert.equal(f.map.removed,1);
+    const failureEvent=f.diagnostics.find(e=>e.type==='failure');
+    assert.ok(failureEvent,failure);
+    assert.equal(failureEvent.removed,0,'Failure evidence precedes SDK removal');
+    assert.equal(failureEvent.data.reason,f.statuses.at(-1).message,'Exact adapter reason retained');
     const count=f.statuses.length;
     f.map.imagery=true;f.map.emit('render');f.handle.update(f.snapshot,true);f.controller.abort();
     assert.equal(f.statuses.length,count,'Late events cannot resurrect failed terrain');
@@ -1136,6 +1144,34 @@ test('genuine initialization allocation auth context and budget failures dispose
     assert.deepEqual(Object.keys(f.document.events),[]);
     assert.equal(f.gl.maxParallelImageRequests,16);
   }
+});
+
+test('diagnostics retain native proof before invalidation, sample source/tile streams and fallback rejection',async()=>{
+  const f=await terrainFixture({withFallback:true});
+  f.map.emit('render');f.advance(1000);f.map.emit('render');
+  const proof=JSON.parse(f.container.dataset.frame);
+  for(let i=0;i<10000;i++){
+    f.map.emit('sourcedata',{sourceId:'satellite',isSourceLoaded:true});
+    f.map.emit('error',{sourceId:'satellite',error:{name:'Error',status:503,message:'TOKEN-SENTINEL'}});
+  }
+  assert.ok(f.diagnostics.filter(e=>e.type==='source').length<20);
+  assert.ok(f.diagnostics.filter(e=>e.type==='tile-error').length<20);
+  assert.equal(f.diagnostics.filter(e=>e.type==='failure').length,1,'Burst errors persist only one nonfatal sample');
+  assert.equal(f.diagnostics.find(e=>e.type==='failure').data.fatal,false);
+  f.map.emit('render');f.advance(1000);f.map.emit('render');
+  const before=JSON.parse(f.container.dataset.frame);
+  f.map.emit('webglcontextlost');
+  const failure=f.diagnostics.find(e=>e.type==='failure'&&e.data.reason==='WebGL context lost.');
+  assert.equal(failure.removed,0);
+  assert.equal(failure.data.proof.current,before.current);
+  assert.equal(failure.data.proof.road,proof.road);
+  assert.doesNotMatch(JSON.stringify(f.diagnostics),/TOKEN-SENTINEL/);
+  assert.equal(f.map.removed,1);
+  const rejected=await terrainFixture({withFallback:true,acceptSurface:()=>false});
+  rejected.map.emit('render');
+  assert.equal(rejected.diagnostics.find(e=>e.type==='failure').data.reason,
+    'A current visible route fallback could not be established.');
+  assert.equal(rejected.map.removed,1);
 });
 
 test('stale Rider remains aerial and interactive beyond 13 seconds of missing DEM',async()=>{

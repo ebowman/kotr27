@@ -70,12 +70,13 @@ async function writeRelease(root, out, routePack) {
     'js/ride-clock.mjs': [],
     'js/ride-simulation.mjs': ['./ascent-estimator.mjs','./route-time.mjs','./ride-clock.mjs','./rider-scenario.mjs','./route-analysis.mjs'],
     'js/playback-preferences.mjs': ['./ride-simulation.mjs'],
+    'js/map-diagnostics.mjs': [],
     'js/route-flyover.mjs': ['./route-analysis.mjs'],
     'js/route-terrain-view.mjs': ['./route-flyover.mjs','../assets/terrain.js','./config.js'],
     'prototypes/rider-first/style.css': [],
     'prototypes/rider-first/app.mjs': ['../../js/route-analysis-loader.mjs','../../js/route-analysis.mjs',
       '../../js/route-catalog.mjs','../../js/route-pack-contract.mjs','../../js/route-terrain-view.mjs','../../js/ride-simulation.mjs',
-      '../../js/ride-insights.mjs','../../js/route-flyover.mjs','../../js/playback-preferences.mjs'],
+      '../../js/ride-insights.mjs','../../js/route-flyover.mjs','../../js/playback-preferences.mjs','../../js/map-diagnostics.mjs'],
     'js/home-entry.mjs': ['../prototypes/rider-first/app.mjs'],
   };
   for (const [file, deps] of Object.entries(graph)) {

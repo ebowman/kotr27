@@ -1,19 +1,32 @@
 import { cameraPose, cameraTransition, createRideCamera, createTerrainBudget, createRoutePresentation, createVisibilityPitch, routeVisibilityPitch, followBearing, routeBounds, routeSection, frameEvidence, riderTerrainCeiling, terrainDetailLimits, flyoverLimits as limits } from './route-flyover.mjs';
 
+const sourceCategory=id=>['satellite','sat-cover','rider-dem'].includes(id)?id:
+  /^route(?:-\d+)?$/.test(id)?'route':/^selected-section(?:-\d+)?$/.test(id)?'selected-section':'unknown';
 // One lazy map, no preloading/retries or independent playback clock.
 // Only approved, already verified geometry may reach this adapter.
 export async function mountRouteTerrain({container,analysis,snapshot,onStatus,onManual,onPresent,onSurface,signal,
-  camera=createRideCamera(),presets=false,onCamera}) {
+  camera=createRideCamera(),presets=false,onCamera,onDiagnostic}) {
+  // Diagnostics must never take ownership of renderer behavior. Only explicit
+  // public evidence crosses this callback, never the rider/model snapshot.
+  const emit=(type,data={})=>{
+    try {onDiagnostic?.(type,{owner:'adapter',route:analysis.identity?.routeId,...data});} catch { /* Evidence only. */ }
+  };
+  emit('sdk-loading');
   await import('../assets/terrain.js');
   if (signal.aborted) return;
   await import('./config.js');
   const tools=window.kotrTerrainTools;
   if (!await tools.loadSDK() || signal.aborted) {
-    if (!signal.aborted) onStatus('unavailable','Map library unavailable.');
+    if (!signal.aborted) {
+      emit('failure',{reason:'Map library unavailable.',fatal:true});
+      onStatus('unavailable','Map library unavailable.');
+    }
     return;
   }
   const gl=window.mapboxgl;
+  emit('sdk-ready',{sdkVersion:gl?.version});
   if (!gl?.supported() || !window.KOTR_CONFIG?.MAPBOX_TOKEN) {
+    emit('failure',{reason:'WebGL or provider configuration unavailable.',fatal:true});
     onStatus('unavailable','WebGL or provider configuration unavailable.'); return;
   }
   window.kotrDisposeTerrain?.();
@@ -31,6 +44,8 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   let imageryReady;
   let selectedView, transition;
   let inkTimer, inkRecovery, inkVersion=0, inkVerified=false, drawnInk;
+  let surfaceChanges=0,tileErrors=0,lastErrorSave=-Infinity;
+  const sourceProgress=new Map();
   const visibilityPitch=createVisibilityPitch();
   let visibilityState,visibilitySafety,lastVisibility=-Infinity,routeSpeed=0,velocityAt,velocityDistance;
   let bound=true, bindingGeneration=0, routeSource='route', sectionSource='selected-section';
@@ -120,7 +135,9 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   function announce(name,message) {
     const key=name+message;
     if (status===key) return;
-    status=key;if(bound)onStatus?.(name,message);
+    status=key;
+    emit('status',{state:name,proof,requests:budget.requests,uniqueRequests:budget.unique});
+    if(bound)onStatus?.(name,message);
   }
   function invalidate() {
     if (proof?.current) {
@@ -163,7 +180,12 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   function surface(terrain) {
     if(!onSurface)return;
     const name=terrain?'terrain':'outline';
-    if(container.dataset.surface!==name)status=undefined;
+    if(container.dataset.surface!==name) {
+      status=undefined;surfaceChanges++;
+      // Repeated recovery flicker is a count, not a per-render event stream.
+      if(surfaceChanges<=4 || Number.isInteger(Math.log2(surfaceChanges)))
+        emit('surface',{state:name,count:surfaceChanges,proof});
+    }
     if(onSurface({surface:name,snapshot:current,bindingGeneration,sequence})!==true) {
       fail('A current visible route fallback could not be established.');return;
     }
@@ -185,6 +207,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   for (const key of ['frame','pose','renderSequence','distance','requests','uniqueRequests','camera','input']) delete container.dataset[key];
   function dispose() {
     if (stopped) return;
+    emit('dispose',{proof,requests:budget.requests,uniqueRequests:budget.unique});
     stopped=true; clearDeadline(); clearTimeout(proofTimer); clearInkTimer();inkRecovery=undefined;cancelAnimationFrame(frame);
     deferred=undefined;
     resizeObserver?.disconnect();
@@ -203,8 +226,10 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   }
   window.kotrDisposeTerrain=dispose;
   signal.addEventListener('abort',dispose,{once:true});
-  function fail(reason) {
+  function fail(reason,error) {
     if (stopped) return;
+    emit('failure',{reason,fatal:true,proof,state:container.dataset.surface,errorType:error?.name,errorCode:error?.code,
+      requests:budget.requests,uniqueRequests:budget.unique});
     try {dispose();} finally {announce('unavailable',reason);}
   }
   function clearDeadline() {
@@ -321,6 +346,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
         return {url};
       },
     });
+    emit('renderer-created');
     if(typeof ResizeObserver!=='undefined') {
       resizeObserver=new ResizeObserver(safeResize);
       resizeObserver.observe(container);
@@ -331,11 +357,39 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     map.on('error',e=>{
       if (stopped) return;
       const code=e.error?.status;
+      tileErrors++;
+      if(tileErrors<=4 || Number.isInteger(Math.log2(tileErrors)))
+        emit('tile-error',{source:sourceCategory(e.sourceId),count:tileErrors,status:code??null,
+          errorType:e.error?.name,errorCode:e.error?.code});
       if (code===401 || code===403) fail('Online terrain authentication failed.');
       else if (!e.sourceId && !e.tile) fail('Online terrain renderer failed.');
-      else { invalidate();waiting(); } // Ordinary tile/network failures can recover.
+      else {
+        // An observed request failure is useful even if no fatal teardown ever
+        // follows (e.g. missing imagery). Persist at most once per five seconds,
+        // independently of the renderer's unchanged recovery/proof policy.
+        if(performance.now()-lastErrorSave>=5000) {
+          lastErrorSave=performance.now();
+          emit('failure',{reason:'Tile/source request error; renderer may recover.',fatal:false,
+            proof,source:sourceCategory(e.sourceId),count:tileErrors,status:code??null,
+            errorType:e.error?.name,errorCode:e.error?.code,
+            requests:budget.requests,uniqueRequests:budget.unique});
+        }
+        invalidate();waiting();
+      } // Ordinary tile/network failures can recover.
     });
     map.on('webglcontextlost',()=>fail('WebGL context lost.'));
+    // SDK source events expose readiness, not proof of HTTP success. Ignore
+    // URLs, resource timing and tile IDs; retain bounded aggregate samples.
+    for(const event of ['sourcedataloading','sourcedata'])map.on(event,e=>{
+      if(stopped)return;
+      const source=sourceCategory(e.sourceId),old=sourceProgress.get(source)??{count:0};
+      const count=old.count+1,loaded=e.isSourceLoaded;
+      if(count===1 || Number.isInteger(Math.log2(count)) ||
+        loaded!==old.loaded && performance.now()-(old.at??0)>=1000) {
+        emit('source',{source,count,loaded});old.at=performance.now();
+      }
+      sourceProgress.set(source,{...old,count,loaded});
+    });
     // Gestures need samples before the SDK calls them zooming/dragging.
     // A follow jumpTo/stop during recognition resets the native handler.
     // Hold only camera following, not the ride clock; actual pan/rotation
@@ -387,6 +441,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     // also waits for visible tiles, which must not own an initialization timer.
     map.once('style.load',()=>{
       if (stopped) return;
+      emit('style-ready');
       try {
         // As in the example adapter, retain a bounded coarse cover from the
         // SAME imagery source while oblique proxy regions refine. A loaded
@@ -474,7 +529,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
         });
       } catch { fail('Terrain setup unavailable.'); }
     });
-  } catch { fail('WebGL or terrain setup unavailable.'); }
+  } catch (error) { fail('WebGL or terrain setup unavailable.',error); }
   function installRoute() {
     // Route-owned sources get a fresh identity. A worker response for removed
     // geometry cannot populate the new route, even in a rapid A-B-A sequence.
@@ -510,6 +565,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   }
   function clearRoute() {
     if(stopped)return;
+    emit('route-detach',{proof,requests:budget.requests,uniqueRequests:budget.unique});
     bound=false;bindingGeneration++;
     deferred=undefined;
     drawnInk=undefined;
@@ -548,6 +604,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     analysis=next.analysis;current=next.snapshot;
     camera=next.camera??createRideCamera();
     onStatus=next.onStatus;onManual=next.onManual;onPresent=next.onPresent;onCamera=next.onCamera;onSurface=next.onSurface;
+    onDiagnostic=next.onDiagnostic;
     presentation=createRoutePresentation(analysis);
     manual=false;transition=undefined;bearing=undefined;selectedView=undefined;
     highlighted=undefined;refinements={};status=undefined;outageAt=undefined;

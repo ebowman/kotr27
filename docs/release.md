@@ -20,10 +20,23 @@ serving a retired UI. The release manifest still binds public bytes.
 
 Historical companion qualifications below are **not** playback-only acceptance.
 The current focused runners are `tests/playback-preferences.mjs`,
-`tests/ride-simulation.mjs`, `tests/ride-insights.mjs`, `tests/route-flyover.mjs`,
+`tests/ride-simulation.mjs`, `tests/ride-insights.mjs`, `tests/route-flyover.mjs`, `tests/map-diagnostics.mjs`,
 `tests/release.mjs` and `tests/rider-home.mjs`. The release test includes a real
 installed predecessor-worker transition with private/tile-storage sentinels.
 Native Safari and native fullscreen require separate available platforms.
+
+For a map failure, open playback **Settings → Copy diagnostics** (or **Download
+log** if clipboard access is unavailable). Share the JSON manually. Nothing is
+uploaded. The bounded log contains public route/render evidence, build and
+browser/layout context, not rider values or raw provider URLs/messages.
+`kotr27:map-failure:v1` retains only the latest failure before teardown; exports
+separate the current session from a prior failure and its original build.
+Request failures that may recover are labeled nonfatal; missing HTTP status
+remains unknown. Recording retains at most 96 events (including the initialization
+prefix), with a 64 KiB UTF-8 limit on the stored failure.
+If storage is unavailable, download before closing/reloading the page.
+Native latest Safari reproduction after publication remains necessary; automated
+Chrome checks are not a native Safari qualification.
 
 Prior progress-first explorer candidate:
 [kotr27-nvn.7 integrated qualification](route-flyover.md#integrated-release-qualification--kotr27-nvn7-2026-12-01).

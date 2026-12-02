@@ -6,8 +6,10 @@ import { createRideSimulation, createSimulationScheduler, rideRiderFromInput } f
 import { rideInsights, sectionName, routeProgress } from '../../js/ride-insights.mjs';
 import { routeSection, createRideCamera, rideViews, flyoverLimits } from '../../js/route-flyover.mjs';
 import { playbackPreferences, preferredRoute, routeChoice, publicRoute } from '../../js/playback-preferences.mjs';
+import { installMapDiagnostics } from '../../js/map-diagnostics.mjs';
 
 const $ = id => document.getElementById(id);
+const diagnostics = installMapDiagnostics();
 const NS = 'http://www.w3.org/2000/svg';
 const groups = [
   {label:'D0 Warm-up', routes:['rwgps-57874121']},
@@ -66,6 +68,7 @@ let presentedSeconds;
 let selectedChapterId, highlightedChapterId, insights, lastHUD = -Infinity;
 const mode = 'explore';
 let terrainReady = false, terrainFailure;
+let diagnosticCameraAt=-Infinity;
 const rideCamera = createRideCamera();
 function cameraControls(available = terrainReady) {
   $('zoom-help').title='Satellite imagery and approximate terrain only. Road surfaces and road cuts are not modeled; this is not literal rider eyesight.';
@@ -259,6 +262,7 @@ function renderInsights() {
 }
 function frameRoute(value) {
   if (!analysis) return;
+  diagnostics.record('camera',{camera:value,view:rideCamera.view,zoom:rideCamera.zoom});
   camera = value;
   $('player-map').dataset.framing = value;
   manual = false;
@@ -415,6 +419,7 @@ function tick(time) {
   else frame = requestAnimationFrame(tick);
 }
 function stopTerrain(resetFailure=true) {
+  diagnostics.record('dispose',{owner:'owner'});
   terrainDeadline?.();
   if(resetFailure)terrainFailure=undefined;
   else if(terrainHandle?.disposed)terrainFailure??='Renderer lifetime ended.';
@@ -479,13 +484,15 @@ async function terrain() {
   // initializes; fit its real marker before any asynchronous renderer work.
   frameFallback();
   status('Loading terrain · 2D route ready');
+  diagnostics.record('initializing',{owner:'owner',route:selected,camera,view:rideCamera.view});
   $('provider-credit').hidden = false;
   // The reused SDK loader itself has no timeout. Bound this prototype request.
   const deadline = setTimeout(() => {
     finishDeadline();
     if(!current())return;
     status('Terrain unavailable · 2D route preview');
-    terrainFailure='Renderer initialization timed out.';stopTerrain(false);
+    terrainFailure='Renderer initialization timed out.';
+    ownerFailure(terrainFailure);stopTerrain(false);
   },15000);
   const finishDeadline=()=>{
     clearTimeout(deadline);controller.signal.removeEventListener('abort',finishDeadline);
@@ -498,11 +505,23 @@ async function terrain() {
     if (!current()) {finishDeadline();return;}
     const binding={
       container:$('terrain'),analysis:selectedAnalysis,snapshot:snapshot(),signal:controller.signal,
-      camera:rideCamera,presets:true,onCamera:()=>{if(current())cameraControls();},
+      onDiagnostic:(type,data)=>type==='failure'?diagnostics.failure(data):diagnostics.record(type,data),
+      camera:rideCamera,presets:true,onCamera:()=>{
+        if(current())cameraControls();
+        if(performance.now()-diagnosticCameraAt>=500) {
+          diagnosticCameraAt=performance.now();
+          diagnostics.record('camera',{camera,view:rideCamera.view,zoom:rideCamera.zoom});
+        }
+      },
       onSurface:({surface,snapshot:s})=>{
-        if(!current() || s.identity.geometrySha256!==analysis.identity.geometrySha256 ||
-            s.distanceM!==distance || Number($('outline-rider')?.dataset.distance)!==distance)return false;
-        if(surface==='outline' && !frameFallback())return false;
+        const reject=reason=>{
+          diagnostics.record('fallback-rejected',{owner:'owner',reason});return false;
+        };
+        if(!current())return reject('Fallback owner no longer current.');
+        if(s.identity.geometrySha256!==analysis.identity.geometrySha256)return reject('Fallback geometry mismatch.');
+        if(s.distanceM!==distance)return reject('Fallback position mismatch.');
+        if(Number($('outline-rider')?.dataset.distance)!==distance)return reject('Fallback marker mismatch.');
+        if(surface==='outline' && !frameFallback())return reject('Fallback viewport unavailable.');
         const changed=$('terrain').dataset.surface!==surface;
         $('terrain').dataset.surface=surface;
         if(surface==='outline')status('2D route preview · terrain ink recovering');
@@ -511,10 +530,12 @@ async function terrain() {
       },
       onManual:()=>{
         if (!current()) return;
+        diagnostics.record('camera',{camera:'manual',view:rideCamera.view});
         manual = true;returnRider.hidden = false;cameraControls();
       },
       onStatus:(state,reason) => {
         if (!current()) return;
+        diagnostics.record('status',{owner:'owner',state,reason});
         if (state === 'ready' || state === 'available') {
           finishDeadline();terrainReady = true;$('player').classList.add('online');
           cameraControls(true);
@@ -539,6 +560,7 @@ async function terrain() {
       if(!terrainHandle.bindRoute(binding)) {
         finishDeadline();
         terrainFailure='Renderer lifetime ended.';
+        ownerFailure(terrainFailure);
         status('Terrain unavailable · turn terrain off and on to explicitly enable again.');
       }
       updatePosition(true);
@@ -551,10 +573,18 @@ async function terrain() {
     finishDeadline();
     if (!current()) return;
     status(`Terrain unavailable · 2D route preview. Details: ${errorDetail(error)}`);
-    terrainFailure='Renderer initialization failed.';stopTerrain(false);
+    terrainFailure='Renderer initialization failed.';
+    ownerFailure(terrainFailure,error);stopTerrain(false);
   }
 }
+function ownerFailure(reason,error) {
+  let proof;
+  try {proof=JSON.parse($('terrain').dataset.frame || 'null');} catch { /* Missing evidence stays unknown. */ }
+  diagnostics.failure({owner:'owner',reason,fatal:true,proof,errorType:error?.name,errorCode:error?.code,
+    route:selected,camera,view:rideCamera.view});
+}
 async function choose(id, explicit = false) {
+  diagnostics.record('route',{route:id});
   cancelScrub(false);
   const request = ++generation;
   pause();
