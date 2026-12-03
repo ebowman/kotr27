@@ -50,3 +50,45 @@ test('corrupt, unknown routes, unsupported schema, denied storage and quota fail
   const quota=playbackPreferences(()=>({setItem(){throw new DOMException('Full','QuotaExceededError');}}));
   assert.match(quota.save(defaultPlayback()).notice,/Could not save/);
 });
+
+test('unitless schema 1 profiles read as kg without rewriting storage',()=>{
+  const store=storage(),preferences=playbackPreferences(()=>store);
+  const legacy={schema:1,mass:'82.125',ftp:'243',route:routeGroups[1][0],variant:'Standard'};
+  const raw=JSON.stringify(legacy);
+  store.setItem(playbackKey,raw);
+  assert.deepEqual(preferences.read(),{value:{...legacy,enteredUnit:'kg',unit:'kg'},notice:''});
+  assert.equal(store.getItem(playbackKey),raw);
+});
+
+test('equivalent kg and lb entries validate; display unit changes preserve the exact entry',()=>{
+  const store=storage(),preferences=playbackPreferences(()=>store);
+  for (const [mass,enteredUnit] of [['136.0777110000','kg'],['300.0000000','lb']]) {
+    let state={...defaultPlayback(),mass,enteredUnit,ftp:'255',variant:'Standard',route:routeGroups[2][0]};
+    for (const unit of ['lb','kg','lb']) {
+      state={...state,unit};
+      assert.equal(preferences.save(state).ok,true);
+      const read=preferences.read();
+      assert.deepEqual(read,{value:state,notice:''});
+      state=read.value;
+    }
+  }
+  assert.equal(preferences.save({...defaultPlayback(),mass:'300'}).ok,false);
+  assert.equal(preferences.save({...defaultPlayback(),mass:'30',enteredUnit:'lb'}).ok,false);
+});
+
+test('invalid or incomplete explicit units are not interpreted as legacy kg',()=>{
+  const store=storage(),preferences=playbackPreferences(()=>store);
+  const state=defaultPlayback();
+  for (const key of ['enteredUnit','unit']) {
+    for (const bad of [null,'','stone',undefined]) {
+      const draft={...state,[key]:bad};
+      assert.equal(preferences.save(state).ok,true);
+      assert.equal(preferences.save(draft).ok,false);
+      assert.deepEqual(preferences.read().value,state);
+      const raw=JSON.stringify(draft);
+      store.setItem(playbackKey,raw);
+      assert.match(preferences.read().notice,/unavailable/);
+      assert.equal(store.getItem(playbackKey),raw);
+    }
+  }
+});

@@ -7,7 +7,7 @@ export const routeGroups = [
   ['rwgps-57873112','rwgps-57873019'],
   ['rwgps-57874050','rwgps-57874076'],
 ];
-export const defaultPlayback = () => ({schema:1,mass:'75',ftp:'220',
+export const defaultPlayback = () => ({schema:1,mass:'75',enteredUnit:'kg',unit:'kg',ftp:'220',
   route:'rwgps-57873019',variant:'Long'});
 export const publicRoute = id => routeGroups.some(group=>group.includes(id));
 export function preferredRoute(group, preference) {
@@ -19,12 +19,19 @@ export function routeChoice(state, route, explicit = false) {
   return {...state,route,variant:explicit && group.length > 1 ?
     (route === group[0] ? 'Standard' : 'Long') : state.variant};
 }
-function valid(value) {
-  return value?.schema === 1 && publicRoute(value.route) &&
-    ['Standard','Long'].includes(value.variant) &&
-    typeof value.mass === 'string' && value.mass.trim() !== '' &&
-    typeof value.ftp === 'string' && value.ftp.trim() !== '' &&
-    rideRiderFromInput({mass:value.mass,ftp:value.ftp,enteredUnit:'kg'}).status === 'available';
+function normalize(value) {
+  if (value?.schema !== 1) return null;
+  const {schema,mass,ftp,route,variant} = value;
+  // mass stays in its original enteredUnit; changing the display unit never
+  // requires persisting a rounded conversion. Old records had neither field.
+  const legacy = !Object.hasOwn(value,'enteredUnit') && !Object.hasOwn(value,'unit');
+  const enteredUnit = legacy ? 'kg' : value.enteredUnit;
+  const unit = legacy ? 'kg' : value.unit;
+  if (!publicRoute(route) || !['Standard','Long'].includes(variant) ||
+      !['kg','lb'].includes(unit) || typeof mass !== 'string' || !mass.trim() ||
+      typeof ftp !== 'string' || !ftp.trim() ||
+      rideRiderFromInput({mass,ftp,enteredUnit}).status !== 'available') return null;
+  return {schema,mass,enteredUnit,unit,ftp,route,variant};
 }
 // Storage is acquired inside each try: even reading window.localStorage may
 // throw. Never touch companion/private keys or silently migrate old consent.
@@ -34,17 +41,18 @@ export function playbackPreferences(storage = () => globalThis.localStorage) {
       try {
         const raw = storage().getItem(playbackKey);
         if (raw === null) return {value:defaultPlayback(),notice:''};
-        const value = JSON.parse(raw);
-        if (!valid(value)) throw Error('Unsupported settings');
-        return {value:{schema:1,mass:value.mass,ftp:value.ftp,route:value.route,variant:value.variant},notice:''};
+        const value = normalize(JSON.parse(raw));
+        if (!value) throw Error('Unsupported settings');
+        return {value,notice:''};
       } catch {
         return {value:defaultPlayback(),notice:'Saved playback settings unavailable. Using defaults on this visit.'};
       }
     },
     save(value) {
-      if (!valid(value)) return {ok:false,notice:'Invalid playback settings. Not saved.'};
+      const settings = normalize(value);
+      if (!settings) return {ok:false,notice:'Invalid playback settings. Not saved.'};
       try {
-        storage().setItem(playbackKey,JSON.stringify(value));
+        storage().setItem(playbackKey,JSON.stringify(settings));
         return {ok:true,notice:'Saved on this device.'};
       } catch {
         return {ok:false,notice:'Could not save on this device. Changes apply only to this visit.'};
