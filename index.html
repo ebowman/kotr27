@@ -119,21 +119,31 @@
       </div>
       <section id="tools-panel" class="glass" aria-label="Player settings" hidden>
         <div class="sheet-heading"><h2>Settings</h2><button id="tools-close" aria-label="Close settings">Close ×</button></div>
-        <fieldset><legend>Rider</legend>
-          <label for="rider-mass">Weight · kg</label><input id="rider-mass" type="text" inputmode="decimal" autocomplete="off">
-          <label for="rider-ftp">FTP · W</label><input id="rider-ftp" type="text" inputmode="decimal" autocomplete="off">
-          <button id="rider-save">Save rider</button><button id="rider-reset">Reset rider</button>
+        <fieldset class="rider-card"><legend>Rider profile</legend>
+          <div class="rider-fields">
+            <label for="rider-mass">Weight <span id="weight-label-unit" class="sr-only">kg</span>
+              <input id="rider-mass" type="text" inputmode="decimal" autocomplete="off" aria-describedby="rider-errors">
+            </label>
+            <div class="weight-units" role="radiogroup" aria-label="Weight unit">
+              <label><input type="radio" name="weight-unit" value="kg" checked><span>kg</span></label>
+              <label><input type="radio" name="weight-unit" value="lb"><span>lb</span></label>
+            </div>
+            <label for="rider-ftp">FTP · watts
+              <input id="rider-ftp" type="text" inputmode="decimal" autocomplete="off" aria-describedby="rider-errors">
+            </label>
+          </div>
           <p id="rider-errors" role="status"></p>
+          <div class="sheet-actions"><button id="rider-save">Save rider</button><button id="rider-reset">Reset rider</button></div>
+          <p id="storage-notice" role="status"></p>
+          <p class="sheet-note">Rider and route choices stay on this device.</p>
         </fieldset>
-        <p id="storage-notice" role="status"></p>
-        <p>Rider and ride choices stay on this device. No account.</p>
-        <p>Estimates at 75% FTP, not live readings or pacing advice. Bike + kit: 12 kg. Approximate satellite terrain, not road-level imagery.</p>
-        <label class="check"><input id="offline" type="checkbox"> 2D only (no terrain requests)</label>
-        <button id="restart">Restart ride</button>
-        <fieldset><legend>Map diagnostics</legend>
-          <button id="copy-diagnostics">Copy diagnostics</button>
-          <button id="download-diagnostics">Download log</button>
-          <p>Local only. Share the log yourself; no rider values included.</p>
+        <fieldset><legend>Playback</legend>
+          <p class="sheet-note">Estimates at 75% FTP, not live readings. Bike + kit: 12 kg.</p>
+          <div class="sheet-actions"><label class="check"><input id="offline" type="checkbox"> 2D map only</label><button id="restart">Restart ride</button></div>
+        </fieldset>
+        <fieldset class="map-diagnostics"><legend>Map diagnostics</legend>
+          <p class="sheet-note">Local log · no rider values.</p>
+          <div class="sheet-actions"><button id="copy-diagnostics">Copy diagnostics</button><button id="download-diagnostics">Download log</button></div>
           <p id="diagnostics-status" role="status" aria-live="polite"></p>
         </fieldset>
       </section>

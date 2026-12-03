@@ -219,10 +219,30 @@ dialog p{margin:18px 0 24px}
 .sheet-heading h2{font-size:1.1rem;margin:0}
 #tools-panel label{flex-wrap:wrap;min-height:44px}
 #tools-panel select{max-width:100%;min-width:0}
-#tools-panel fieldset{margin:16px 0;padding:12px;min-width:0;border:1px solid #688575}
-#tools-panel fieldset input{display:block;width:100%;height:44px;min-width:0;padding:8px;color:var(--ink);background:var(--stone);border:1px solid #688575}
-#tools-panel fieldset label{margin:8px 0 0}
-#tools-panel input[aria-invalid=true]{border:2px solid #ad640a}
+#tools-panel fieldset{margin:14px 0 0;padding:6px 0 0;min-width:0;border:0;border-top:1px solid #577268}
+#tools-panel legend{padding:0 8px 0 0;color:#d0dcd2;font-size:.75rem;font-weight:650;letter-spacing:.07em;text-transform:uppercase}
+#tools-panel .rider-card{padding:10px 12px 12px;border:1px solid #688575;border-radius:8px;background:#1a4036}
+#tools-panel .rider-card legend{padding:0 6px;color:var(--ochre)}
+.rider-fields{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:end;gap:8px}
+#tools-panel .rider-fields>label{display:grid;gap:4px;margin:0;font-size:.8125rem;font-weight:600}
+#tools-panel .rider-fields input[type=text]{width:100%;min-width:0;height:44px;padding:4px 8px;border:2px solid transparent;border-radius:5px;background:var(--stone);color:var(--ink);font:500 1rem/1.25 system-ui;font-variant-numeric:tabular-nums}
+.weight-units{display:flex;border-radius:5px;background:#103028;box-shadow:inset 0 0 0 1px #688575}
+#tools-panel .weight-units label{position:relative;margin:0;cursor:pointer}
+#tools-panel .weight-units input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.weight-units span{display:grid;min-width:44px;min-height:44px;place-items:center;border-radius:5px;font-weight:650}
+.weight-units input:checked+span{background:#d7e3d6;color:var(--ink);box-shadow:inset 0 -3px currentColor}
+@media(forced-colors:active){.weight-units input:checked+span{border:2px solid Highlight}}
+.weight-units input:focus-visible+span{outline:3px solid #ffe097;outline-offset:2px}
+.sheet-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#tools-panel .sheet-actions .check{margin:0 auto 0 0}
+#tools-panel .rider-card .sheet-actions{margin-top:12px}
+#tools-panel .sheet-actions button,#tools-panel .sheet-heading button{border-radius:5px}
+#tools-panel #rider-save{background:var(--ochre);border-color:var(--ochre);color:#163228;font-weight:700}
+#tools-panel .sheet-note{color:#c6d6cb;font-size:.8rem;margin:4px 0}
+#tools-panel .rider-card p:not(:empty){margin:8px 0 0}
+#tools-panel .map-diagnostics button{font-size:.8125rem;padding-inline:10px}
+@media(max-width:440px){.rider-fields{grid-template-columns:minmax(0,1fr) auto}.rider-fields>label:last-child{grid-column:1/-1}}
+#tools-panel .rider-fields input[aria-invalid=true]{border-color:#ad640a}
 #rider-errors{color:#ffe097;overflow-wrap:anywhere}
 #rider-errors:empty{display:none}
 #tools-panel summary{cursor:pointer;min-height:44px;padding:10px 0}

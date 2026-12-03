@@ -6,6 +6,7 @@ import { createRideSimulation, createSimulationScheduler, rideRiderFromInput } f
 import { rideInsights, sectionName, routeProgress } from '../../js/ride-insights.mjs';
 import { routeSection, createRideCamera, rideViews, flyoverLimits } from '../../js/route-flyover.mjs';
 import { playbackPreferences, preferredRoute, routeChoice, publicRoute } from '../../js/playback-preferences.mjs';
+import { displayMass } from '../../js/rider-scenario.mjs';
 import { installMapDiagnostics } from '../../js/map-diagnostics.mjs';
 import { gradientColumns, gradientColour, gradientScale } from '../../js/profile-gradient.mjs';
 
@@ -30,7 +31,17 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const preferences = playbackPreferences();
 const restored = preferences.read();
 let savedSettings = restored.value;
-$('rider-mass').value = savedSettings.mass;
+// Only a weight edit replaces the source quantity. The visible conversion is
+// a view, never input to storage, validation, or the simulation.
+const weight = {};
+const unitChoices = document.querySelectorAll('input[name="weight-unit"]');
+function showWeight({mass,enteredUnit,unit}) {
+  Object.assign(weight,{mass,enteredUnit,unit});
+  $('rider-mass').value = displayMass(mass,enteredUnit,unit);
+  $('weight-label-unit').textContent = unit;
+  for (const choice of unitChoices) choice.checked = choice.value === unit;
+}
+showWeight(savedSettings);
 $('rider-ftp').value = savedSettings.ftp;
 $('storage-notice').textContent = restored.notice;
 $('route-storage-notice').textContent = restored.notice;
@@ -361,10 +372,25 @@ function renderCockpit() {
     s.motion === 'finished' ? 'Finished · restart or seek' :
     notice || (playing ? 'Playing' : 'Paused'));
 }
+function draftRider() {
+  const {mass,enteredUnit} = weight, ftp = $('rider-ftp').value;
+  const rider = rideRiderFromInput({mass,enteredUnit,ftp});
+  // The shared simulator allows an example rider; Settings requires both
+  // entries, so a cleared field must not silently model the example.
+  const issues = [...(rider.issues || [])];
+  if (!mass) issues.push({field:'mass',message:'Enter rider weight.'});
+  if (!ftp) issues.push({field:'ftp',message:'Enter FTP in watts.'});
+  return issues.length ? {status:'unavailable',issues} : rider;
+}
+function showRiderErrors(rider) {
+  for (const [id,field] of [['rider-mass','mass'],['rider-ftp','ftp']])
+    $(id).setAttribute('aria-invalid',String(!!rider.issues?.some(issue=>issue.field === field)));
+  text('rider-errors',rider.issues?.map(issue=>issue.message.replace(/, or leave .* blank\.$/,'.')).join(' ') || '');
+}
 function buildModel(originM = distance) {
   scheduler = undefined;simulation = undefined;
   if (!analysis) {renderCockpit();return;}
-  const rider = rideRiderFromInput({mass:$('rider-mass').value,enteredUnit:'kg',ftp:$('rider-ftp').value});
+  const rider = draftRider();
   if (rider.status !== 'available') simulation = rider;
   else {
     try {
@@ -377,11 +403,7 @@ function buildModel(originM = distance) {
     scheduler = createSimulationScheduler(simulation,{rate:Number($('playback-rate').value)});
     distance = simulation.snapshot().distanceM;
   }
-  for (const [id,field] of [['rider-mass','mass'],['rider-ftp','ftp']]) {
-    $(id).setAttribute('aria-invalid',String(rider.issues?.some(issue=>issue.field === field) || false));
-    $(id).setAttribute('aria-describedby','rider-errors');
-  }
-  text('rider-errors',rider.status === 'available' ? '' : rider.issues.map(issue=>issue.message).join(' '));
+  showRiderErrors(rider);
   renderCockpit();
 }
 function updatePosition(force = false) {
@@ -911,30 +933,38 @@ $('playback-rate').addEventListener('change',()=>{
 });
 for (const id of ['rider-mass','rider-ftp'])
   $(id).addEventListener('input',()=>{
+    if (id === 'rider-mass') Object.assign(weight,{mass:$(id).value,enteredUnit:weight.unit});
     pause();notice = 'Rider changed · paused';
     text('storage-notice','Unsaved rider changes.');
     buildModel();updatePosition(true);
   });
+for (const choice of unitChoices) choice.addEventListener('change',()=>{
+  if (!choice.checked) return;
+  if (weight.mass && draftRider().issues?.some(issue=>issue.field === 'mass')) {
+    showWeight(weight);
+    text('storage-notice','Correct or clear the weight before switching units.');
+    return;
+  }
+  showWeight({...weight,unit:choice.value});
+  text('storage-notice','Unsaved rider changes.');
+});
 $('rider-save').addEventListener('click',()=>{
   pause();
-  const mass = $('rider-mass').value.trim(), ftp = $('rider-ftp').value.trim();
-  const rider = rideRiderFromInput({mass,ftp,enteredUnit:'kg'});
-  if (!mass || !ftp || rider.status !== 'available') {
-    for (const [id,field,value] of [['rider-mass','mass',mass],['rider-ftp','ftp',ftp]])
-      $(id).setAttribute('aria-invalid',String(!value || !!rider.issues?.some(issue=>issue.field === field)));
-    text('rider-errors',rider.issues?.map(issue=>issue.message).join(' ') || 'Enter weight and FTP before saving.');
+  const rider = draftRider();
+  if (rider.status !== 'available') {
+    showRiderErrors(rider);
     text('storage-notice','Invalid rider settings. Not saved.');
     return;
   }
-  savedSettings = {...savedSettings,mass,ftp};
+  savedSettings = {...savedSettings,...weight,ftp:$('rider-ftp').value.trim()};
   const result = preferences.save(savedSettings);
   text('storage-notice',result.notice);
   buildModel();updatePosition(true);
 });
 $('rider-reset').addEventListener('click',()=>{
   pause();
-  $('rider-mass').value = '75';$('rider-ftp').value = '220';
-  savedSettings = {...savedSettings,mass:'75',ftp:'220'};
+  savedSettings = {...savedSettings,mass:'75',enteredUnit:'kg',unit:'kg',ftp:'220'};
+  showWeight(savedSettings);$('rider-ftp').value = savedSettings.ftp;
   text('storage-notice',preferences.save(savedSettings).notice);
   notice = 'Default rider · paused';buildModel();updatePosition(true);
 });
