@@ -1,4 +1,5 @@
-import { cameraPose, cameraTransition, createRideCamera, createTerrainBudget, createRoutePresentation, createVisibilityPitch, routeVisibilityPitch, followBearing, routeBounds, routeSection, frameEvidence, riderTerrainCeiling, terrainDetailLimits, flyoverLimits as limits } from './route-flyover.mjs';
+import { cameraPose, cameraTransition, createRideCamera, createTerrainBudget, createRoutePresentation, createVisibilityPitch, routeVisibilityPitch, followBearing, routeBounds, routeSection, frameEvidence, markerOpacityReady, riderTerrainCeiling, terrainDetailLimits, flyoverLimits as limits } from './route-flyover.mjs';
+import { createTerrainPresentationState, transitionTerrainPresentation, terrainPresentationTiming } from './terrain-presentation-state.mjs';
 
 const sourceCategory=id=>['satellite','sat-cover','rider-dem'].includes(id)?id:
   /^route(?:-\d+)?$/.test(id)?'route':/^selected-section(?:-\d+)?$/.test(id)?'selected-section':'unknown';
@@ -37,18 +38,19 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   let resizeObserver,lastRatio=devicePixelRatio;
   let map, rider, ghost, ready=false, stopped=false, manual=false, current=snapshot;
   let deferred;
-  let refinements={}, lastPaint=-Infinity, lastProof=-Infinity, timer, updating=false;
+  let refinements={}, lastPaint=-Infinity, lastProof=-Infinity, updating=false;
   let bearing, frame, proofTimer, sequence=0, renderSequence=0, proofSequence=0, proof, status, outageAt;
-  let deadlineVersion=0;
   let highlighted;
   let imageryReady;
   let selectedView, transition;
-  let inkTimer, inkRecovery, inkVersion=0, inkVerified=false, drawnInk;
+  let policy=createTerrainPresentationState(performance.now()), policyTimer, policyVersion=0;
+  let drawnInk, exposed, ghostBox, markerObserver, receiptFrame, stagedCamera, cameraTask, verification=0;
+  let lastCheckpoint, drawStamp;
   let surfaceChanges=0,tileErrors=0,lastErrorSave=-Infinity;
   const sourceProgress=new Map();
   const visibilityPitch=createVisibilityPitch();
   let visibilityState,visibilitySafety,lastVisibility=-Infinity,routeSpeed=0,velocityAt,velocityDistance;
-  let bound=true, bindingGeneration=0, routeSource='route', sectionSource='selected-section';
+  let bound=true, bindingGeneration=1, routeSource='route', sectionSource='selected-section';
   const endpoints=[];
   const reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)');
   const orbit=()=>({center:map.getCenter().toArray(),zoom:map.getZoom(),pitch:map.getPitch(),bearing:map.getBearing()});
@@ -102,7 +104,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
         const step=1;
         consume(e);distance(camera.zoom+(['+','='].includes(e.key)?step:-step));
       } else if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)) {
-        consume(e);manual=true;transition=undefined;configureCameraInput(false);onManual();invalidate();waiting();
+        consume(e);inspectCamera();
         const offset={ArrowLeft:[-100,0],ArrowRight:[100,0],ArrowUp:[0,-100],ArrowDown:[0,100]}[e.key];
         map.panBy(offset,{duration:0});
       }
@@ -139,51 +141,140 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     emit('status',{state:name,proof,requests:budget.requests,uniqueRequests:budget.unique});
     if(bound)onStatus?.(name,message);
   }
+  function announceReady() {
+    announce('ready',manual ? 'Manual exploration · Return to rider to follow.' :
+      'Satellite terrain · orange route, white-ring rider. Compass: north; route direction shown below.');
+  }
   function invalidate() {
+    exposed=undefined;
+    ghostBox=undefined;
+    cancelAnimationFrame(receiptFrame);receiptFrame=undefined;
+    beacon.style.visibility='hidden';
+    ghostBeacon.style.visibility='hidden';
     if (proof?.current) {
       proof={...proof,current:false};
       container.dataset.frame=JSON.stringify(proof);
     }
   }
-  function clearInkTimer() {
-    clearTimeout(inkTimer);inkTimer=undefined;inkVersion++;
-  }
-  function inkDeadline() {
-    clearInkTimer();
-    if(stopped || !bound || !inkRecovery)return;
-    const now=performance.now();
-    if(document.hidden) {inkRecovery.pausedAt??=now;return;}
-    if(inkRecovery.pausedAt!==undefined) {
-      const gap=now-inkRecovery.pausedAt;
-      inkRecovery.started+=gap;
-      if(inkRecovery.settledAt!==undefined)inkRecovery.settledAt+=gap;
-      inkRecovery.pausedAt=undefined;
+  const envelope=()=>({attempt:policy.attempt,binding:policy.binding,
+    identity:policy.identity,request:policy.request});
+  function dispatch(event) {
+    const result=transitionTerrainPresentation(policy,event);
+    policy=result.state;
+    if(event.type==='tick' && result.actions.some(a=>a.type==='release-renderer'))
+      emit('failure',{reason:'Terrain did not recover · current 2D route remains available.',fatal:true,
+        proof,requests:budget.requests,uniqueRequests:budget.unique});
+    for(const action of result.actions) {
+      if(action.type==='select-surface')surface(action.surface==='terrain','lifecycle');
+      if(action.type==='release-renderer' && !stopped) {
+        disposeRenderer();
+        if(policy.lifecycle==='failed')announce('unavailable','Terrain did not recover · current 2D route remains available.');
+      }
     }
-    // A worker still loading route tiles, or the bounded camera correction,
-    // has not yet had a settled opportunity to draw. It is not a permanent
-    // ink failure after 2.5s. Retain the existing 12s *active* load budget as a
-    // hard cap on foreground recovery, even under repeated transitions/loading.
-    const recovering=map.isSourceLoaded?.(routeSource)===false || transition || visibilityState?.moving;
-    if(recovering)inkRecovery.settledAt=undefined;
-    else inkRecovery.settledAt??=now;
-    const remaining=Math.min(limits.loadMs-(now-inkRecovery.started),
-      inkVerified && inkRecovery.settledAt!==undefined ?
-        limits.coverageMs-(now-inkRecovery.settledAt) : Infinity);
-    if(remaining<=0) {fail('Route ink did not recover · current 2D route remains available.');return;}
-    const version=inkVersion,generation=bindingGeneration;
-    inkTimer=setTimeout(()=>{
-      if(version===inkVersion && generation===bindingGeneration)inkDeadline();
-    },remaining);
+    return result.accepted;
+  }
+  function clock() {
+    dispatch({type:'tick',attempt:policy.attempt,clockGeneration:policy.clockGeneration,now:performance.now()});
+  }
+  function armPolicy() {
+    clearTimeout(policyTimer);policyTimer=undefined;
+    const version=++policyVersion;
+    if(stopped)return;
+    const timing=terrainPresentationTiming(policy);
+    if(timing.updatingPosition)announce('verifying','Updating position');
+    else if(policy.lifecycle==='active' && policy.outageMs===null && policy.detail==='verified')
+      announceReady();
+    if(timing.wakeAfterMs!==null)policyTimer=setTimeout(()=>{
+      if(version!==policyVersion || stopped)return;
+      clock();armPolicy();
+    },timing.wakeAfterMs);
+  }
+  // document.timeline.currentTime is shared by callbacks in the same browser
+  // animation frame. Merely advancing performance.now (e.g. a timer or an SDK
+  // callback in the same batch) is NOT a composition opportunity.
+  const frameStamp=()=>document.timeline?.currentTime;
+  const markerBox=(element=beacon)=>{
+    const b=element.getBoundingClientRect();
+    return [b.left,b.top,b.width,b.height].join(',');
+  };
+  function checkpoint(stamp=frameStamp()) {
+    if(stopped)return;
+    clock();
+    if(stopped)return;
+    if(stamp!=null && stamp!==lastCheckpoint) {
+      const candidate=policy.candidate;
+      if(candidate && drawStamp!==stamp) {
+        if(exposed?.candidate===candidate && exposed.box===markerBox() &&
+            beacon.style.visibility==='visible' && !document.hidden &&
+            markerOpacityReady(beacon) && drawnInk?.key===transformKey())
+          dispatch({type:'presented',...candidate});
+        else {
+          request();
+          if(ready && bound && !document.hidden)map.triggerRepaint();
+        }
+      }
+      lastCheckpoint=stamp;
+    }
+    armPolicy();
+  }
+  function request() {
+    invalidate();
+    dispatch({type:'request',...envelope(),request:policy.request+1});
+    armPolicy();
+  }
+  function work() {
+    dispatch({type:'work',...envelope(),working:!!(!ready || !bound ||
+      map.isSourceLoaded?.(routeSource)===false || transition || visibilityState?.moving)});
+    dispatch({type:'inspection',...envelope(),inspecting:manual});
+    armPolicy();
+  }
+  function transformKey() {
+    return JSON.stringify([container.clientWidth,container.clientHeight,devicePixelRatio,
+      map.transform.projMatrix,map.getCenter().toArray(),map.getZoom(),map.getPitch(),map.getBearing()]);
+  }
+  function verifyMarkers(retained=false) {
+    const key=transformKey();
+    if(retained && (!drawnInk || drawnInk.key!==key || drawnInk.binding!==bindingGeneration))return;
+    // The pinned SDK queues _updateDOM during movement. Flush ONLY the SDK's
+    // own computed marker transform, not a fabricated projection/colour/depth.
+    // Queued SDK updates subsequently use the same latest _pos.
+    rider?._updateDOM?.();ghost?._updateDOM?.();
+    const measure=(position,element,pixels)=>frameEvidence(map,position,element,container,
+      imageryReady,'follow',pixels);
+    const evidence=measure(current.position,beacon,retained?drawnInk.rider:undefined);
+    const ghostEvidence=current.baseline?.position ?
+      measure(current.baseline.position,ghostBeacon,retained?drawnInk.ghost:undefined):null;
+    if(!retained)drawnInk={key,binding:bindingGeneration,rider:evidence.strokePixels,
+      ghost:ghostEvidence?.strokePixels??[]};
+    // Imagery refinement is detail quality, not a rider outage. Intrinsic SDK
+    // opacity remains mandatory; our imposed visibility never changes opacity
+    // or layout, so a hidden marker can be measured and can recover.
+    const truthful=e=>!!(e?.framed && e.aligned && e.elevation && e.clear && e.road);
+    const verified=!manual && truthful(evidence);
+    dispatch({type:'verify',...envelope(),draw:policy.draw,verification:++verification,
+      exposureGeneration:policy.exposureGeneration,verified});
+    beacon.style.visibility=policy.marker==='verified'?'visible':'hidden';
+    ghostBeacon.style.visibility=!manual && truthful(ghostEvidence)?'visible':'hidden';
+    exposed=policy.candidate ? {candidate:policy.candidate,box:markerBox()}:undefined;
+    ghostBox=ghostBeacon.style.visibility==='visible'?markerBox(ghostBeacon):undefined;
+    if(policy.candidate && receiptFrame===undefined) {
+      const candidate=policy.candidate;
+      receiptFrame=requestAnimationFrame(stamp=>{
+        if(stopped || policy.candidate!==candidate)return;
+        receiptFrame=undefined;checkpoint(stamp);
+      });
+    }
+    armPolicy();
+    return evidence;
   }
   // Only an owner with a synchronous, current-route visible SVG handoff may
   // cover this canvas. Quality warnings alone never swap presentation surfaces.
   function surface(terrain,reason,evidence) {
-    if(!onSurface)return;
     const name=terrain?'terrain':'outline';
     // The owner can set dataset.surface inside the handoff itself.
     const changed=container.dataset.surface!==name;
     if(changed)status=undefined;
-    if(onSurface({surface:name,snapshot:current,bindingGeneration,sequence})!==true) {
+    if(onSurface && onSurface({surface:name,snapshot:deferred?.snapshot??current,bindingGeneration,sequence})!==true) {
       fail('A current visible route fallback could not be established.');return;
     }
     container.style.visibility=terrain?'visible':'hidden';
@@ -193,25 +284,56 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       sequence,renderSequence,bindingGeneration,
       ...(evidence && {gate:{framed:evidence.framed,aligned:evidence.aligned,
         markerVisible:evidence.markerVisible,road:evidence.road}})});
-    if(terrain) {
-      inkVerified=true;clearInkTimer();inkRecovery=undefined;
-    } else {
-      inkRecovery??={started:performance.now()};
-      inkDeadline();
-    }
   }
   const beacon=document.createElement('div'); beacon.className='route-rider';
+  beacon.style.visibility='hidden';
   beacon.setAttribute('aria-label','Selected rider position');
   const ghostBeacon=document.createElement('div');ghostBeacon.className='route-ghost';
   ghostBeacon.setAttribute('aria-label','Diamond baseline rider');
-  ghostBeacon.hidden=true;
+  ghostBeacon.style.visibility='hidden';
   ghostBeacon.innerHTML='<svg viewBox="-22 -22 44 44" aria-hidden="true"><path class="ghost-diamond" d="M0,-20 L20,0 L0,20 L-20,0 Z"/></svg>';
   for (const key of ['frame','pose','renderSequence','distance','requests','uniqueRequests','camera','input']) delete container.dataset[key];
+  // Initializing already selects current2D; there is no transition to report.
+  container.dataset.surface='outline';
+  container.style.visibility='hidden';
+  // SDK opacity timers / deferred DOM tasks can run after our render handler.
+  // Mutation delivery precedes composition: reject changed intrinsic evidence
+  // without sampling a discarded colour buffer or flashing a stale overlay.
+  if(typeof MutationObserver!=='undefined') {
+    markerObserver=new MutationObserver(()=>{
+      if(stopped || !bound || !ready)return;
+      const stale=exposed && (exposed.box!==markerBox() || !markerOpacityReady(beacon)) ||
+        ghostBox!==undefined && (ghostBox!==markerBox(ghostBeacon) || !markerOpacityReady(ghostBeacon));
+      if(stale) {
+        clock();
+        if(stopped)return;
+        request();
+        if(!document.hidden)map.triggerRepaint();
+      }
+    });
+    for(const element of [beacon,ghostBeacon])
+      markerObserver.observe(element,{attributes:true,attributeFilter:['style','class','hidden']});
+  }
+  dispatch({type:'enable',identity:analysis.identity,request:0});
+  dispatch({type:'visibility',hidden:!!document.hidden});
+  armPolicy();
   function dispose() {
+    if(stopped)return;
+    clock();
+    if(stopped)return;
+    dispatch({type:'exit'});
+    disposeRenderer();
+  }
+  function disposeRenderer() {
     if (stopped) return;
     emit('dispose',{proof,requests:budget.requests,uniqueRequests:budget.unique});
-    stopped=true; clearDeadline(); clearTimeout(proofTimer); clearInkTimer();inkRecovery=undefined;cancelAnimationFrame(frame);
+    stopped=true; clearTimeout(proofTimer);
+    clearTimeout(policyTimer);policyVersion++;
+    cancelAnimationFrame(frame);cancelAnimationFrame(receiptFrame);
+    if(cameraTask!==undefined)map?._cancelRenderFrame?.(cameraTask);
+    drawnInk=stagedCamera=undefined;
     deferred=undefined;
+    markerObserver?.disconnect();
     resizeObserver?.disconnect();
     window.removeEventListener?.('resize',safeResize);
     cancelPinch();
@@ -232,15 +354,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     if (stopped) return;
     emit('failure',{reason,fatal:true,proof,state:container.dataset.surface,errorType:error?.name,errorCode:error?.code,
       requests:budget.requests,uniqueRequests:budget.unique});
-    try {dispose();} finally {announce('unavailable',reason);}
-  }
-  function clearDeadline() {
-    clearTimeout(timer);timer=null;deadlineVersion++;
-  }
-  function deadline(ms,reason) {
-    clearDeadline();
-    const version=deadlineVersion;
-    timer=setTimeout(()=>{if(version===deadlineVersion)fail(reason);},ms);
+    try {dispatch({type:'renderer-failed',...envelope()});} finally {announce('unavailable',reason);}
   }
   function waiting() {
     if (!bound) return;
@@ -251,8 +365,9 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       announce('verifying','Terrain detail unverified · exploration remains available.');
   }
   function inspectCamera() {
+    checkpoint();
     manual=true;transition=undefined;configureCameraInput(false);onManual();
-    status=undefined;invalidate();waiting();
+    status=undefined;request();work();waiting();
   }
   function inspectFramedZoom() {
     // Overview/section zoom explores the fitted viewport, not the rider.
@@ -267,17 +382,21 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     return heights.length ? position.toAltitude()-Math.max(...heights) : null;
   }
   function visibility() {
+    if(stopped)return;
+    clock();
+    if(stopped)return;
+    dispatch({type:'visibility',hidden:!!document.hidden});
+    invalidate();drawnInk=undefined;armPolicy();
     if (document.hidden) {
       cancelPinch();
       touching=false;pointing=false;
       cancelAnimationFrame(frame);frame=undefined;
       clearTimeout(proofTimer);proofTimer=undefined;
-      inkDeadline();
+      cancelAnimationFrame(receiptFrame);receiptFrame=undefined;
       invalidate();
     } else if(!stopped && ready && bound) {
       // Re-arm only the unspent active budget, and request a fresh draw even
       // when the owner remains paused. Never reveal pre-hide proof.
-      inkDeadline();
       refresh();
       if(!stopped)map.triggerRepaint();
     }
@@ -290,6 +409,8 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   document.addEventListener('mouseup',releasePointer);
   function resize() {
     if(stopped || !map)return;
+    checkpoint();if(stopped)return;
+    request();drawnInk=undefined;
     const ratio=devicePixelRatio;
     // v2.15 resize() early-returns for DPI-only changes. A synchronous CSS
     // width nudge makes the public resize path refresh all buffers, then
@@ -312,7 +433,6 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   function safeResize() {
     try {resize();} catch {fail('Terrain resize allocation failed.');}
   }
-  deadline(limits.loadMs,'Online terrain did not become ready within 12 seconds.');
   try {
     window.addEventListener?.('resize',safeResize);
     map=new gl.Map({
@@ -376,7 +496,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
             errorType:e.error?.name,errorCode:e.error?.code,
             requests:budget.requests,uniqueRequests:budget.unique});
         }
-        invalidate();waiting();
+        waiting();
       } // Ordinary tile/network failures can recover.
     });
     map.on('webglcontextlost',()=>fail('WebGL context lost.'));
@@ -391,6 +511,10 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
         emit('source',{source,count,loaded});old.at=performance.now();
       }
       sourceProgress.set(source,{...old,count,loaded});
+      if(bound && source==='route') {
+        clock();
+        if(!stopped)work();
+      }
     });
     // Gestures need samples before the SDK calls them zooming/dragging.
     // A follow jumpTo/stop during recognition resets the native handler.
@@ -435,7 +559,9 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       nativeZoom=false;
       if (!stopped && !updating) refresh();
     });
-    map.on('move',()=>{if (!stopped) invalidate();});
+    map.on('move',()=>{
+      if (!stopped) {checkpoint();if(!stopped){request();drawnInk=undefined;}}
+    });
     map.on('moveend',()=>{
       if (manual && bound && !stopped) map.triggerRepaint();
     });
@@ -467,6 +593,8 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
         map.on('render',()=>{
           if (stopped || !ready || !bound || document.hidden) return;
           try {
+            checkpoint();
+            if(stopped)return;
             const generation=bindingGeneration;
             if(lastRatio!==devicePixelRatio) {safeResize();if(!stopped)map.triggerRepaint();return;}
             const now=performance.now();
@@ -480,13 +608,21 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
             invalidate();
             // Read the draw before any subsequent camera update. Feedback is
             // fenced by this route binding and cannot publish old-route proof.
-            const evidence=frameEvidence(map,current.position,beacon,container,imageryReady,manual?'manual':'follow');
-            drawnInk={pixels:evidence.strokePixels??[],width:container.clientWidth,height:container.clientHeight};
-            // This runs synchronously after the GPU draw, before composition
-            // and before the slower quality/status proof throttle.
-            surface(manual || evidence.framed && evidence.aligned && evidence.markerVisible && evidence.road,
-              manual?'manual-view':'render-gate',manual?undefined:evidence);
+            // Native pixel coordinates belong only to the last-draw cache,
+            // not the throttled proof repeatedly serialized into the DOM.
+            if(policy.lifecycle==='initializing') {
+              const base=frameEvidence(map,null,null,null,imageryReady,'manual');
+              if(base.ok)dispatch({type:'renderer-ready',...envelope()});
+            }
             if(stopped)return;
+            drawStamp=frameStamp();
+            dispatch({type:'draw',...envelope(),draw:renderSequence});
+            work();
+            const measured=policy.lifecycle==='active'?verifyMarkers():null;
+            const {strokePixels,...evidence}=manual ?
+              frameEvidence(map,null,null,null,imageryReady,'manual') :
+              measured??frameEvidence(map,current.position,beacon,container,imageryReady);
+            dispatch({type:'quality',...envelope(),detail:evidence.ok?'verified':'warning'});
             if(!manual && !['overview','section'].includes(current.cameraMode)) {
               // An unfinished GeoJSON worker tile is not terrain occlusion.
               // Keep its proof false; lowering pitch cannot manufacture ink.
@@ -526,8 +662,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
               return;
             }
             outageAt=undefined;
-            announce('ready',manual ? 'Manual exploration · Return to rider to follow.' :
-              'Satellite terrain · orange route, white-ring rider. Compass: north; route direction shown below.');
+            if(manual || policy.outageMs===null)announceReady();
           } catch { fail('Rendered terrain could not be verified.'); }
         });
       } catch { fail('Terrain setup unavailable.'); }
@@ -559,23 +694,28 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       mark.title=text==='S' ? 'Source route start' : 'Source route finish';
       endpoints.push(new gl.Marker({element:mark,offset}).setLngLat([point.lon,point.lat]).addTo(map));
     }
-    clearDeadline();
     refresh(true);
     if(stopped)return;
-    if(!onSurface)container.style.visibility='visible';
+    if(policy.lifecycle==='active')container.style.visibility='visible';
     announce('available',onSurface && container.dataset.surface==='outline' ?
       '2D route preview · terrain ink loading.' : 'Terrain detail loading · exploration available.');
   }
   function clearRoute() {
     if(stopped)return;
+    checkpoint();if(stopped)return;
     emit('route-detach',{proof,requests:budget.requests,uniqueRequests:budget.unique});
     bound=false;bindingGeneration++;
     deferred=undefined;
     drawnInk=undefined;
-    clearInkTimer();inkRecovery=undefined;inkVerified=false;
+    request();
+    stagedCamera=undefined;
+    manual=false;
+    dispatch({type:'inspection',...envelope(),inspecting:false});
+    dispatch({type:'work',...envelope(),working:true});
     visibilityPitch.reset();visibilityState=visibilitySafety=undefined;lastVisibility=-Infinity;routeSpeed=0;
     velocityAt=velocityDistance=undefined;
     cancelAnimationFrame(frame);frame=undefined;
+    cancelAnimationFrame(receiptFrame);receiptFrame=undefined;
     clearTimeout(proofTimer);proofTimer=undefined;
     invalidate();proof=undefined;
     container.style.visibility='hidden';
@@ -592,8 +732,9 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     } catch {fail('Terrain route detachment unavailable.');}
     finally {updating=false;}
     for(const key of ['frame','pose','renderSequence','distance','camera','input','section','transition','visibility'])delete container.dataset[key];
-    // A route-load gap is bounded, not an offscreen cache-retention mode.
-    if(!stopped)deadline(limits.loadMs,'Selected route binding did not become ready.');
+    // The SAME active-time watchdog bounds route-load gaps; they cannot reset
+    // a prior outage or consume the budget while the document is hidden.
+    armPolicy();
   }
   function bindRoute(next) {
     if(stopped)return false; // In particular, never reset an exhausted budget.
@@ -611,9 +752,12 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     presentation=createRoutePresentation(analysis);
     manual=false;transition=undefined;bearing=undefined;selectedView=undefined;
     highlighted=undefined;refinements={};status=undefined;outageAt=undefined;
-    lastPaint=lastProof=-Infinity;sequence=renderSequence=proofSequence=0;
+    lastPaint=lastProof=-Infinity;sequence=proofSequence=0;
     routeSource=`route-${bindingGeneration}`;sectionSource=`selected-section-${bindingGeneration}`;
     bound=true;
+    dispatch({type:'bind',attempt:policy.attempt,binding:bindingGeneration,
+      identity:analysis.identity,request:0});
+    armPolicy();
     try {if(ready)installRoute();}
     catch {fail('Terrain route binding unavailable.');}
     return !stopped;
@@ -624,6 +768,11 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   function update(s,force=false,options=refinements) {
     if(stopped || !bound || !s.position ||
         ['geometrySha256','revisionId','routeId'].some(key=>s.identity?.[key]!==analysis.identity[key]))return;
+    checkpoint();if(stopped)return;
+    if([s.position,s.baseline?.position].some(p=>p?.identity &&
+        ['geometrySha256','revisionId','routeId'].some(key=>p.identity[key]!==analysis.identity[key]))) {
+      fail('Selected marker geometry identity does not match the route binding.');return;
+    }
     refinements=options;
     force=force || deferred?.force || false;
     if (!ready || document.hidden) {
@@ -655,6 +804,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     if (!stopped && presentation.pending(now)) frame=requestAnimationFrame(tick);
   }
   function paint(s,now,force=false,reset=false) {
+    checkpoint();if(stopped)return;
     const elapsed=now-lastPaint;
     const relocated=Math.abs(s.distanceM-current.distanceM)>200 ||
       s.identity?.geometrySha256!==current.identity?.geometrySha256;
@@ -667,10 +817,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       velocityAt=now;velocityDistance=s.distanceM;
     }
     current=s;
-    // Discontinuous owner updates can run after the SDK's RAF. Until its next
-    // actual draw, the already-updated SVG is the truthful current surface.
-    if(onSurface && (relocated || reset || sequence===0))
-      surface(false,sequence===0?'initial-paint':relocated?'owner-relocation':'owner-reset');
+    request();
     if(stopped)return;
     lastPaint=now;
     try {
@@ -684,7 +831,6 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
       if(presets && (!manual || force))configureCameraInput(s.cameraMode==='follow');
       const pose=cameraPose(analysis,s,{...refinements,zoom:camera.zoom,...(presets?{view:camera.view}:{})});
       rider.setLngLat([s.position.lon,s.position.lat]);
-      ghostBeacon.hidden=!s.baseline?.position;
       if (s.baseline?.position) {
         ghost.setLngLat([s.baseline.position.lon,s.baseline.position.lat]);
         ghostBeacon.dataset.distance=String(s.baseline.distanceM);
@@ -696,7 +842,8 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
           {type:'FeatureCollection',features:[]});
         container.dataset.section=highlighted || '';
       }
-      if ((!manual || force) && ((now>=wheelUntil && !map.isZooming() && !touching && !pointing) || force)) {
+      const applyCamera=()=>{
+       if ((!manual || force) && ((now>=wheelUntil && !map.isZooming() && !touching && !pointing) || force)) {
         manual=false;
         if (reset || changed) bearing=undefined;
         if (s.cameraMode==='follow') pose.bearing=followBearing(pose.bearing,bearing,elapsed);
@@ -743,30 +890,43 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
             fail('A safe terrain camera position could not be established.');return;
           }
         }
+       }
+      };
+      // A renderer-first owner must not destroy the drawn transform before
+      // same-draw remeasurement. Stage camera work into the SDK's next render
+      // task queue (before its DOM queue and native draw), never another clock.
+      if(drawStamp!=null && drawStamp===frameStamp() && map._requestRenderFrame) {
+        stagedCamera=applyCamera;
+        if(cameraTask===undefined)cameraTask=map._requestRenderFrame(()=>{
+          cameraTask=undefined;
+          checkpoint();
+          if(stopped || !bound || document.hidden)return;
+          const apply=stagedCamera;stagedCamera=undefined;
+          if(!apply)return;
+          request();drawnInk=undefined;updating=true;
+          try {apply();work();}
+          catch {fail('Selected route camera unavailable.');}
+          finally {updating=false;}
+        });
+      } else {
+        stagedCamera=undefined;
+        drawnInk=undefined;
+        applyCamera();
       }
       container.dataset.transition=String(!!transition);
       sequence++;
       container.dataset.pose=JSON.stringify({sequence,at:now,distanceM:s.distanceM,manual});
       container.dataset.distance=String(s.distanceM);
-      invalidate();
       onPresent?.(s);
-      // An owner RAF can follow the SDK RAF in the same composition batch.
-      // These are pixels from the still-displayed draw, used ONLY to reject
-      // exposure after a DOM marker move, never to mint current DEM/ink proof.
-      if(onSurface && !manual && container.dataset.surface==='terrain') {
-        const box=container.getBoundingClientRect(),dot=beacon.getBoundingClientRect();
-        const x=dot.left+dot.width/2-box.left,y=dot.top+dot.height/2-box.top;
-        if(!drawnInk)surface(false,'owner-no-draw');
-        else if(drawnInk.width!==container.clientWidth || drawnInk.height!==container.clientHeight)
-          surface(false,'owner-size-changed');
-        else if(!drawnInk.pixels.some(p=>Math.hypot(p.x-x,p.y-y)<=1.5))surface(false,'owner-marker-off-ink');
-      }
+      work();
+      if(drawnInk && policy.lifecycle==='active')verifyMarkers(true);
       map.triggerRepaint();
     } catch { fail('Selected route position or camera unavailable.'); }
     finally { updating=false; }
   }
   function setZoom(value) {
     if (stopped || !ready || !bound) return;
+    checkpoint();if(stopped)return;
     camera.setZoom(value);
     inspectFramedZoom();
     // Button/slider zoom is immediate: no competing native animation and no
@@ -777,5 +937,9 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     onCamera?.(camera.zoom);
     refresh();
   }
-  return {update,dispose,setZoom,resize,clearRoute,bindRoute,get disposed(){return stopped;}};
+  return {update,dispose,setZoom,resize,clearRoute,bindRoute,checkpoint,
+    get presentation(){return {...policy,identity:policy.identity && {...policy.identity},
+      candidate:policy.candidate && {...policy.candidate,identity:{...policy.candidate.identity}},
+      ...terrainPresentationTiming(policy)};},
+    get disposed(){return stopped;}};
 }

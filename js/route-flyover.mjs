@@ -415,12 +415,12 @@ function renderedRoadInk(map,xy) {
 }
 // Stricter than "some road within eight pixels": the marker CENTER must be on
 // the actual stroke. Return null for no ink/unknown, never coerce it to zero.
-export function routeStrokeDistance(map,xy,inkPixels) {
+export function routeStrokeDistance(map,xy,inkPixels,radius=3) {
   const gl=map.painter?.context?.gl,t=map.transform;
   if(!gl||gl.isContextLost()||!Number.isFinite(xy.x+xy.y))return null;
   const sx=gl.drawingBufferWidth/t.width,sy=gl.drawingBufferHeight/t.height;
-  const left=Math.max(0,Math.floor((xy.x-3)*sx)),right=Math.min(gl.drawingBufferWidth,Math.ceil((xy.x+3)*sx));
-  const bottom=Math.max(0,Math.floor((t.height-xy.y-3)*sy)),top=Math.min(gl.drawingBufferHeight,Math.ceil((t.height-xy.y+3)*sy));
+  const left=Math.max(0,Math.floor((xy.x-radius)*sx)),right=Math.min(gl.drawingBufferWidth,Math.ceil((xy.x+radius)*sx));
+  const bottom=Math.max(0,Math.floor((t.height-xy.y-radius)*sy)),top=Math.min(gl.drawingBufferHeight,Math.ceil((t.height-xy.y+radius)*sy));
   const w=right-left,h=top-bottom;
   if(w<=0||h<=0)return null;
   const pixels=new Uint8Array(w*h*4),previous=gl.getParameter(gl.FRAMEBUFFER_BINDING);
@@ -443,7 +443,15 @@ export function routeStrokeDistance(map,xy,inkPixels) {
 }
 // HTTP success/queued tiles and the marker's delayed opacity alone are not
 // paint evidence. Require current DEM bindings and actual rendered depth too.
-export function frameEvidence(map, p, marker, container, imageryReady, mode='follow') {
+export function markerOpacityReady(marker) {
+  // Pinned SDK CSS transitions opacity for 200ms. Computed opacity can still
+  // be 1 when the SDK has just changed its target to occluded/fogged. Reject
+  // that target immediately, and also wait for the computed recovery to finish.
+  const target=marker.style?.opacity;
+  return (target===undefined || target==='' || Number(target)===1) &&
+    Number(getComputedStyle(marker).opacity)===1;
+}
+export function frameEvidence(map, p, marker, container, imageryReady, mode='follow', retainedInk) {
   if (mode==='manual') {
     // Manual exploration proves the visible terrain, NOT an off-screen rider.
     // Require every current proxy's DEM binding and the existing whole-view
@@ -469,12 +477,21 @@ export function frameEvidence(map, p, marker, container, imageryReady, mode='fol
   const aligned=Math.hypot(dot.left+dot.width/2-box.left-xy.x,dot.top+dot.height/2-box.top-xy.y)<2;
   const depth=terrainDepthEvidence(map,p,xy,z);
   const elevation=depth.covered && Number.isFinite(z) && Math.abs(z-p.rawElevationM)<=300;
-  const markerVisible=Number(getComputedStyle(marker).opacity)===1;
+  const markerVisible=markerOpacityReady(marker);
   const clear=depth.visible && markerVisible;
   const center={x:dot.left+dot.width/2-box.left,y:dot.top+dot.height/2-box.top};
   const strokePixels=[];
-  const strokeDistance=routeStrokeDistance(map,center,strokePixels);
-  const road=strokeDistance!==null&&strokeDistance<=1.5&&renderedRoadEvidence(map,xy);
+  // Cache a bounded neighbourhood from this draw for a later owner marker
+  // move. This extends sample coverage, NOT the <=1.5px acceptance tolerance.
+  // Retained ink is captured only inside the actual render callback. A late
+  // owner may remeasure against that draw while its transform/depth is intact,
+  // never reread the unpreserved default colour buffer after composition.
+  const nearest=retainedInk && Math.min(...retainedInk.map(p=>Math.hypot(p.x-center.x,p.y-center.y)));
+  const strokeDistance=retainedInk ? (Number.isFinite(nearest)?nearest:null) :
+    routeStrokeDistance(map,center,strokePixels,8);
+  const road=strokeDistance!==null&&strokeDistance<=1.5&&
+    (retainedInk ? retainedInk.filter(p=>Math.abs(p.x-xy.x)<=8 && Math.abs(p.y-xy.y)<=8).length>=2 &&
+      map.queryRenderedFeatures({layers:['route']}).length>0 : renderedRoadEvidence(map,xy));
   return {mode,framed,aligned,elevation,clear,markerVisible,road,strokeDistance,strokePixels,depthGap:depth.gap,imagery:imageryReady(),
     ok:framed && aligned && elevation && clear && road && imageryReady()};
 }
