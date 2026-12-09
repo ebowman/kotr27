@@ -1056,6 +1056,14 @@ test('only a survived composition candidate clears recovery; stale good draws ca
   assert.equal(f.handle.presentation.everPresented,true);
   f.map.road=false;f.map.emit('render');
   const started=f.handle.presentation.now;
+  const outage=f.handle.presentation.outageMs;
+  f.document.hidden=true;f.document.events.visibilitychange();
+  f.advance(4*60*60*1000);
+  assert.equal(f.handle.presentation.lifecycle,'active','Four hidden hours cannot consume active recovery');
+  assert.equal(f.handle.presentation.outageMs,outage);
+  assert.equal(f.timers.size,0,'Hidden outage has no live deadline timer');
+  f.document.hidden=false;f.document.events.visibilitychange();
+  const resumed=f.handle.presentation.now;
   for(let i=0;i<20 && !f.handle.disposed;i++) {
     // A good intermediate render then a bad current owner in the SAME batch.
     f.map.road=true;f.shiftMarker(0);f.map.emit('render');
@@ -1063,7 +1071,8 @@ test('only a survived composition candidate clears recovery; stale good draws ca
     f.advance(200);
   }
   assert.equal(f.handle.presentation.lifecycle,'failed');
-  assert.ok(f.handle.presentation.now-started<=flyoverLimits.coverageMs+200);
+  assert.ok(resumed-started>=4*60*60*1000);
+  assert.ok(f.handle.presentation.now-resumed<=flyoverLimits.coverageMs+200);
   assert.equal(f.surfaces.filter(s=>s.surface==='outline').length,1);
   const calls=f.surfaces.length;
   f.map.road=true;f.map.emit('render');f.handle.update(f.snapshot,true);

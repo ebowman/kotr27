@@ -1,4 +1,190 @@
-# Full companion qualification · kotr27-800.21
+# Supported-player terrain qualification · kotr27-oan.5
+
+Observed **2026-12-09** in `/Users/eric.bowman/Projects/src/kotr27`,
+`fix/pui-owner-ink-handoff`, HEAD `55c086a7a2b43a338c491530125c8f94e2fd1dc5`.
+**Implementer evidence awaiting independent review, not epic PASS or Safari
+certification.** Only `tests/rider-home.mjs`, `tests/route-flyover.mjs` and this
+document changed. No production correction, staging, commit, closure or
+publication. `.5` remains in progress. Nonprogress recovery allowance: **0/2
+consumed**; ordinary test-integration corrections made measurable progress.
+Final comparison with the parent's 301-file baseline found only the three
+owned paths and the passive `.beads/issues.jsonl` changed; no missing files,
+HEAD/branch unchanged, index empty. The export was not directly edited or
+staged; Beads created/read-verified only the discovered `kotr27-vn5` record.
+
+## Retained candidate and evidence
+
+- Normal production build: `/tmp/kotr27-oan5-public-20261209`.
+- Independent byte-identical second build: `/tmp/kotr27-oan5-repro-20261209`.
+- Evidence: `/tmp/kotr27-oan5-evidence-20261209` (outside the public build).
+- **41 files, 38 manifest resources**, release
+  `58cf4c0ed162ced369a4bb5293b0e2ce505fc6f631e6c106eea368142982a7d6`.
+- Entry SHA-256:
+  `5dba3e6e66db5d3313e043dcb8611a1c41a9ee54f6e474b9f11b0cbed0367a8b`.
+- Installed headless **Chrome 159**, actual SDK/WebGL renderer
+  `ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Max, Unspecified Version)`.
+  These are native GPU pixels, not synthetic map images. RAF ordering,
+  worker delays and fault injection are deliberately controlled schedules.
+  Fractional DPR/viewport sizes are browser emulation, not device certification.
+
+Fixtures serve the supported `/kotr27/` entry. Test-only exports, hooks and the
+negative-control source substitution exist **only in each server's memory**;
+neither retained artifact nor checkout is overwritten. The original control
+loads exact `cb4af63` app, adapter, flyover helper (including its original small
+ink cache), and CSS bodies, rewriting imports into the served asset graph.
+It is an architectural control, not a cache-radius experiment.
+
+## Architectural failing-before and current composition
+
+`built architecture` deterministically runs **both** owner-first and SDK-first
+RAF batches, with real timestamps/native draws. Three alternating actual DOM
+marker displacements/restorations exercise rejecting/passing measurements,
+followed by moving playback. Mutation observers distinguish genuine surface
+changes from same-value attribute writes. Samples after complete callback
+batches/microtasks measure the current DOM marker against native-colour pixels
+captured during the actual draw; raw render observations are retained
+separately. Compositor PNGs independently confirm what was displayed.
+
+Latest retained four-control run (after adding GPU/browser provenance):
+
+| Implementation / order | Batch samples | Composed SVG samples | Exposed native samples | Maximum exposed native ink distance |
+|---|---:|---:|---:|---:|
+| Original / owner-first | 321 | 106 | 215 | 0.170 CSS px |
+| Original / SDK-first | 323 | 109 | 214 | 0.170 CSS px |
+| Current / owner-first | 631 | **0** | **516** | **0.170 CSS px** |
+| Current / SDK-first | 328 | **0** | **207** | **0.200 CSS px** |
+
+The original is explicitly expected to exhibit terrain/outline transitions:
+the current zero-handoff assertion would fail on those original samples.
+Current pending screenshots retain **7,888–7,961 distinct colours** in the
+same broad imagery patch; original fallback screenshots have **181–182**.
+These are actual 2703×1470 compositor PNGs at 1081×588/DPR2.5, not a hidden
+canvas readback or a dataset-only oracle. See `architecture-{original,current}-
+{owner,sdk}.json` and corresponding `*-pending-*.png` / `*-recovered.png`.
+
+Current assertions require one map, identical canvas/source objects, monotonic
+finite lifetime request accounting, no SVG visibility, explicit hidden pending
+marker/Updating position, recovery after **every** negative interval, and
+repeated moving native marker exposure. Every exposed composition must have
+exact cockpit distance/current route identity and actual native route-colour
+ink **≤1.5 CSS px**. Raw off-ink draws (106/105 in the current controls) remain
+in the evidence; they are not falsely counted as exposed bad compositions.
+Permanent hiding or permanent 2D cannot satisfy the positive assertions.
+
+## Integrated scenarios and finite failure
+
+- **Delayed SDK CSS:** enduring regression ported from the `.2` external smoke
+  into the shared fixture/sampler. After five paused seconds, actual SDK opacity
+  changes toward `.2`; computed values `.823`, `.436`, `.213`, `.2` were sampled
+  with **zero renders**, marker hidden and canvas visible. CSS recovery alone
+  stays hidden; a fresh native draw restores strict ink at unchanged distance.
+  Delayed SDK positional DOM work and independent rider/ghost proof negatives
+  are additionally covered by deterministic adapter tests.
+- **Rapid views/zoom and resize:** actual 1081/DPR2.5, 375/DPR1.25 and desktop
+  resize/manual Return: 408 composition observations, 404 exposed, maximum
+  native ink **0.985 CSS px**, same map and exact paused position. Retained
+  `qualification-transitions.json` and `qualification-resize-*.png`.
+- **Cold worker seeks:** real route source tile dispatch held 3.5 seconds at
+  1440 and 375; native markers recover beyond the old 2.5-second deadline
+  without swapping the healthy canvas. Native hidden-tab variants resume
+  current identity/distance and preserve source objects. Permanent source
+  withholding produces one removal within **12–13 active seconds**, current
+  moving SVG/HUD/profile, not an endless loading exemption. See `ink-*.json`.
+- **Lifecycle:** actual `WEBGL_lose_context.loseContext()` and
+  `gl.isContextLost()` assertion, one removal/current SVG fallback; late saved
+  render/source callbacks, seek and route changes cannot re-enter. Trusted
+  Retry creates attempt 2. Repeated failure stays latched; deliberate off/on
+  and exit/reentry are separately explicit actions.
+- **Sustained current-marker outage:** built owner fails once after 2,500.9 ms
+  settled recovery (4,292.2 ms total active outage in this run), without
+  pausing playback. Diagnostic surface count remains **1** through transient
+  verification changes, becomes **2** at terminal loss, and records attempt,
+  request and draw causality rather than an earlier good proof.
+- **Never-presented intermediate successes:** deterministic adapter schedule
+  makes good draws stale before presentation; they cannot reset the outage.
+  Added **four simulated hidden hours** consume no active budget and leave
+  no deadline timer. After return the settled bound still expires once;
+  frames/tasks/timers are empty, and late success/rebind cannot revive it.
+  Four hours is simulated clock coverage, not a four-hour browser soak.
+- **One owner clock:** trusted continuous profile drag/release/cancel,
+  keyboard, route/reentry/hidden cancellation fencing pass at 1440 and 375.
+  Nine seek commits each; raw missing-ink draws remain logged with no exposed
+  surface failures. Route/revision fences, privacy, fixed cache/request bounds,
+  unsupported/private selection and bounded diagnostics/export are covered by
+  the focused unit and actual built-owner suites. Chase at 1081/DPR2.5 runs
+  35 seconds with zero unintended surface rejections (`chase-handoff.json`).
+
+## Moving-camera obligation resolved, not baselined away
+
+`.2` intentionally stages renderer-first camera work via the SDK's next render
+task. `setZoom` updates intent immediately, but synchronous `getZoom()` can
+still report the preceding draw. The test now waits for **actual native zoom**
+and retains `far.zoom < held.zoom - .4`, scale, unchanged pitch/rate,
+advancing distance/clock, pause/resume and no snapback checks. Application
+responsiveness is bounded at 1.5 seconds; no timeout/camera/ink tolerance was
+changed in production.
+
+Final desktop and phone observations: immediate zoom **15.6**, applied farther
+zoom **15.1** after **51.4 / 55.2 ms**. Actual playback rates **16.09 / 16.03**
+for selected 16; native rendered frames **521 / 544**. Repeated buttons, trusted
+wheel/keyboard/pinch, actual maximum zoom 16, seek and Return all pass.
+`252291c` was **not** treated as a pre-epic/unrelated baseline.
+`kotr27-g5g` was neither claimed nor closed.
+
+## Exact final validation
+
+From the physical checkout:
+
+```sh
+node tools/build-release.mjs /tmp/kotr27-oan5-public-20261209
+node tools/build-release.mjs /tmp/kotr27-oan5-repro-20261209
+diff -qr /tmp/kotr27-oan5-public-20261209 /tmp/kotr27-oan5-repro-20261209
+
+node --test tests/terrain-presentation-state.mjs tests/route-flyover.mjs tests/route-playback.mjs tests/ride-simulation.mjs tests/playback-preferences.mjs tests/map-diagnostics.mjs tests/rider-preferences.mjs tests/release.mjs
+
+KOTR_INTEGRATION_BUILD=/tmp/kotr27-oan5-public-20261209 \
+RIDE_EXPLORER_EVIDENCE_DIR=/tmp/kotr27-oan5-evidence-20261209 \
+node --test --test-name-pattern='built architecture|built settled opacity|built qualification transitions|built moving camera|built owner lifecycle|built ink recovery|built transactional scrub|built Details keyboard entry|built bob pending|built chase handoff|built map diagnostics' tests/rider-home.mjs
+
+node --check tests/rider-home.mjs
+node --check tests/route-flyover.mjs
+git diff --check -- tests/rider-home.mjs tests/route-flyover.mjs docs/final-qualification.md
+```
+
+Results: byte-identical builds; **196/196** focused checks (including all six
+release checks), **33/33** integrated browser checks, syntax/diff clean.
+The four `built architecture` cases were rerun with the same environment after
+adding observation-only browser/GPU provenance: **4/4**, producing the retained
+table above. Use new external destinations when rebuilding; existing evidence
+is deliberately retained for review and `.6`, with no server left running.
+
+During integration, outdated cold-worker/per-frame SVG expectations and the
+chase hook's renamed argument were corrected. A new sampler's disposed-canvas
+guard and test-only CDP object return were corrected before the final run.
+No failed intermediate check is represented as having passed.
+
+**Separate baselined failures, not mandatory criteria silently waived:**
+the exploratory combined unit runs also included `tests/route-catalog.mjs`
+(124/125 total) and later `tests/route-pack.mjs` (167/169 total).
+Catalog's entry case expects retired copy; two pack fixture cases copy absent
+`explore.html` and fail ENOENT before their privacy assertions. Both test files
+are byte-identical to `cb4af63`, whose entry already lacks that copy and whose
+tree already lacks `explore.html`. Discovered **kotr27-vn5**, open/unclaimed,
+records this separate debt. Actual supported-release allowlisting, dependency
+closure, seven identities/assets, privacy/export and no-logging-request checks
+passed above. Legacy Explore browser debt `kotr27-lxd` remains separate; no
+retired UI restored.
+
+**Limits / handoff:** no outstanding observed `.5` acceptance failure in the
+focused final runs; fresh independent review remains required. Native Safari
+at the reported scenario is **not run or qualified** and remains the separate
+mandatory `.6` / epic acceptance obligation. Historical companion evidence
+below is preserved with its own provenance and must not be relabeled as
+current supported-player qualification.
+
+---
+
+# Full companion qualification · kotr27-800.21 (historical)
 
 Observed 2026-11-25, physical checkout `kotr27`, branch `epic/kotr27-800`,
 baseline `f633dc9460b28ff7f97ea03edf0a6788cf5d966d`.

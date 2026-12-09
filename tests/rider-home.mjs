@@ -19,7 +19,7 @@ import { positionAt } from '../js/route-analysis.mjs';
 import { syntheticGPX, syntheticFIT } from './local-route-fixtures.mjs';
 import { gradientColour, gradientScale } from '../js/profile-gradient.mjs';
 
-async function fixture(t,{cameraBaseline,layoutBaseline,appBaseline}={}) {
+async function fixture(t,{cameraBaseline,layoutBaseline,appBaseline,architectureBaseline}={}) {
   const tmp=await mkdtemp(join(tmpdir(),'kotr-home-'));
   const out=process.env.KOTR_INTEGRATION_BUILD||join(tmp,'public'),cleanup=[];
   let server;
@@ -36,6 +36,26 @@ async function fixture(t,{cameraBaseline,layoutBaseline,appBaseline}={}) {
   // retired UI. This export exists only in this isolated served test artifact.
   const appPath=names.find(p=>/^js\/rider-home\..*\.mjs$/.test(p));
   files.set(appPath,Buffer.from(files.get(appPath)+'\nexport { frameRoute as frameForTest, diagnostics };'));
+  if(architectureBaseline) {
+    // Exact pre-epic bodies (including its original ink cache), in memory only.
+    // Rewrite imports to this isolated served graph, never the checkout/build.
+    for(const [source,stem] of [
+      ['prototypes/rider-first/app.mjs','js/rider-home'],
+      ['js/route-terrain-view.mjs','js/route-terrain-view'],
+      ['js/route-flyover.mjs','js/route-flyover'],
+      ['prototypes/rider-first/style.css','assets/rider-home'],
+    ]) {
+      const path=names.find(p=>p.startsWith(stem+'.'));
+      let old=execFileSync('git',['show',`${architectureBaseline}:${source}`],{encoding:'utf8'});
+      old=old.replace(/(['"])(\.\.?\/[^'"]+\.(?:mjs|js))\1/g,(_,quote,spec)=>{
+        const basename=spec.split('/').at(-1),extension=extname(basename);
+        const target=names.find(p=>p.split('/').at(-1).startsWith(basename.slice(0,-extension.length)+'.')&&p.endsWith(extension));
+        assert.ok(target,`Original dependency is in the release graph: ${spec}`);
+        return quote+'../'+target+quote;
+      });
+      files.set(path,Buffer.from(old));
+    }
+  }
   if(appBaseline) {
     const path=names.find(p=>/^js\/rider-home\..*\.mjs$/.test(p));
     const current=files.get(path).toString();
@@ -698,9 +718,14 @@ test('built owner lifecycle: pending marker keeps terrain, current clock, restra
   // A quality/source warning alone cannot fabricate a renderer failure.
   await b.js(`observedTerrain.fire('error',{sourceId:'satellite',error:{status:503,message:'Temporary tile error'}});void 0;`);
   assert.equal(await b.js('owner.terrainHandle.presentation.lifecycle'),'active');
-  await b.js(`window.failedMap=observedTerrain;
-    observedTerrain.getCanvas().dispatchEvent(new Event('webglcontextlost',{cancelable:true}));`);
+  await b.js(`window.failedMap=observedTerrain;window.nativeContextLost=false;
+    const gl=observedTerrain.painter.context.gl;
+    observedTerrain.getCanvas().addEventListener('webglcontextlost',()=>window.nativeContextLost=gl.isContextLost());
+    const extension=gl.getExtension('WEBGL_lose_context');
+    if(!extension)throw Error('Actual native context-loss extension unavailable');
+    extension.loseContext();`);
   await until(()=>b.js('owner.terrainHandle.presentation.lifecycle==="failed"'));
+  assert.equal(await b.js('nativeContextLost'),true,'Actual GPU context loss, not only a dispatched DOM event');
   const terminal=await b.js('owner.diagnostics.report().lastFailure.events.at(-1)');
   assert.equal(terminal.trigger,'renderer-failed');assert.equal(terminal.lifecycle,'failed');
   assert.equal(terminal.reason,'WebGL context lost.');
@@ -2637,8 +2662,16 @@ test('built moving camera: trusted wheel/buttons/keyboard/pinch retain zoom and 
     const rate=(Number(held.seconds)-Number(wheel.seconds))/((held.at-wheel.at)/1000);
     assert.ok(Math.abs(rate-Number(held.rate))<1,JSON.stringify({rate,selected:held.rate}));
     await pointer('zoom-farther');
+    const intentAt=await state();
+    // A renderer-first input stages its camera command for the next SDK draw.
+    // Observe the applied native zoom, not synchronous command intent. Keep
+    // the magnitude, actual scale, clock and responsiveness requirements.
+    await until(async()=> (await state()).zoom<held.zoom-.4);
     const far=await state();assert.ok(far.zoom<held.zoom-.4);assert.equal(far.playing,true);
+    assert.ok(far.at-intentAt.at<1500,'Button intent reaches native draw promptly');
+    assert.ok(Number(far.distance)>=Number(held.distance));assert.equal(far.pitch,held.pitch);
     await pointer('zoom-nearer');
+    await until(async()=>Math.abs((await state()).zoom-held.zoom)<.001);
     assert.ok(Math.abs((await state()).zoom-held.zoom)<.001);
     // Focus the actual canvas by a trusted click; never Escape a native select
     // (Escape bubbles into Back on this app).
@@ -2663,7 +2696,11 @@ test('built moving camera: trusted wheel/buttons/keyboard/pinch retain zoom and 
     }
     // Buttons reach a substantially closer scale while still moving, not just
     // a paused endpoint or a DOM value claiming that the camera changed.
-    for(let i=0;i<6 && (await state()).zoom<14.4;i++)await pointer('zoom-nearer');
+    for(let i=0;i<6 && (await state()).zoom<14.4;i++) {
+      const prior=(await state()).zoom;
+      await pointer('zoom-nearer');
+      await until(async()=>(await state()).zoom>prior+.4);
+    }
     const closeMoving=await state();
     assert.ok(closeMoving.zoom>=14.4 && closeMoving.scale>start.scale*3.4);
     await sleep(2500);await currentTerrain(b);
@@ -2695,7 +2732,9 @@ test('built moving camera: trusted wheel/buttons/keyboard/pinch retain zoom and 
     assert.equal((await state()).playing,true);
     await currentTerrain(b);
     assert.match(await b.js(`document.getElementById('terrain-status').textContent`),/Manual/);
-    await pointer('return-rider');assert.ok(Math.abs((await state()).zoom-near.zoom)<.001);
+    await pointer('return-rider');
+    await until(async()=>Math.abs((await state()).zoom-near.zoom)<.001);
+    assert.ok(Math.abs((await state()).zoom-near.zoom)<.001);
     assert.equal((await state()).playing,true);
     await pointer('play');
     await currentTerrain(b);
@@ -2704,7 +2743,9 @@ test('built moving camera: trusted wheel/buttons/keyboard/pinch retain zoom and 
     // assumed integer starting point after the SDK's terrain adjustment.
     for(let i=0;i<16;i++) {
       if(await b.js(`document.getElementById('zoom-nearer').disabled`))break;
+      const prior=(await state()).zoom;
       await pointer('zoom-nearer');
+      await until(async()=>(await state()).zoom>prior+.001);
     }
     assert.ok(Math.abs((await state()).zoom-16)<.001,'Actual terrain-adjusted maximum zoom');
     assert.equal(await b.js(`document.getElementById('zoom-nearer').disabled`),true);
@@ -2740,6 +2781,7 @@ test('built moving camera: trusted wheel/buttons/keyboard/pinch retain zoom and 
     await pointer('back');
     assert.deepEqual(b.exceptions,[]);
     t.diagnostic(JSON.stringify({width,wheelZoom:wheel.zoom,heldZoom:held.zoom,actualRate:rate,
+      immediateZoom:intentAt.zoom,appliedFarZoom:far.zoom,appliedWaitMs:far.at-intentAt.at,
       selectedRate:held.rate,closeMovingZoom:closeMoving.zoom,renderFrames:evidence.frames.length,
       validProofs:evidence.proofs.filter(p=>p.ok).length,budget}));
   }
@@ -2964,13 +3006,18 @@ function observeBobPixels({compositionFrames=true,onComposition=()=>{}}={}) {
         inkDistance:center&&draw?.pixels.length?Math.min(...draw.pixels.map(p=>Math.hypot(p.x-center.x,p.y-center.y))):null,
         drawnRoute:draw?.route,drawnSequence:draw?.sequence,sequence:JSON.parse(el.dataset.pose||'{}').sequence};
     }
+    const canvas=m.getCanvas(),canvasStyle=canvas&&getComputedStyle(canvas);
     const value={at:performance.now(),phase,label:window.bobLabel,
+      canvasVisible:!!canvas?.isConnected&&canvasStyle.visibility==='visible'&&canvasStyle.opacity==='1',
+      svgVisible:getComputedStyle(document.getElementById('player-map')).visibility==='visible',
+      requests:Number(el.dataset.requests),
       route:document.getElementById('player-route').value,...sample};
     bobCompositions.push(value);
     onComposition(value);
     if(bobCompositions.length>20000)throw Error('Composition evidence budget exceeded');
     return value;
   }
+  window.sampleBobComposition=composition;
   if(compositionFrames&&!window.bobCompositionInstalled) {
     window.bobCompositionInstalled=true;
     const raf=window.requestAnimationFrame;
@@ -3026,6 +3073,237 @@ function observeBobPixels({compositionFrames=true,onComposition=()=>{}}={}) {
   });
 }
 
+// Controlled scheduling, real timestamps, SDK tasks, DOM, worker and GPU.
+// Sample after the complete batch/microtasks separately from raw render events.
+function orderedTerrainRAF(ownerLast) {
+  const native=requestAnimationFrame.bind(window),cancel=cancelAnimationFrame.bind(window);
+  let id=0,pump;const callbacks=new Map();
+  window.qualificationOrders=[];
+  window.requestAnimationFrame=fn=>{
+    const key=++id,owner=/rider-home\.|route-terrain-view\./.test(new Error().stack.split('\n')[2]);
+    callbacks.set(key,{fn,owner});
+    if(!pump)pump=native(now=>{
+      pump=undefined;
+      const batch=[...callbacks].sort((a,b)=>(ownerLast?1:-1)*(a[1].owner-b[1].owner));
+      if(batch.some(([,c])=>c.owner)&&batch.some(([,c])=>!c.owner))
+        qualificationOrders.push(batch.map(([,c])=>c.owner?'owner':'sdk'));
+      for(const [key,c]of batch)if(callbacks.delete(key))c.fn(now);
+      queueMicrotask(()=>window.sampleBobComposition?.('batch-composition'));
+    });
+    return key;
+  };
+  window.cancelAnimationFrame=key=>{
+    callbacks.delete(key);
+    if(!callbacks.size&&pump){cancel(pump);pump=undefined;}
+  };
+}
+
+async function composedTerrainPaint(b,name) {
+  const {data}=await b.cmd('Page.captureScreenshot',{format:'png'});
+  const dir=process.env.RIDE_EXPLORER_EVIDENCE_DIR;
+  if(dir) {
+    await mkdir(dir,{recursive:true});
+    await writeFile(join(dir,name+'.png'),Buffer.from(data,'base64'));
+  }
+  // Decode browser compositor output, not canvas.toDataURL (which could read
+  // a hidden canvas). A broad road-free patch distinguishes imagery from the
+  // flat SVG background even when the marker is deliberately absent.
+  const result=await b.cmd('Runtime.evaluate',{awaitPromise:true,returnByValue:true,expression:`
+    new Promise((resolve,reject)=>{
+      const image=new Image();image.onerror=reject;image.onload=()=>{
+        const c=document.createElement('canvas');c.width=image.width;c.height=image.height;
+        const ctx=c.getContext('2d');ctx.drawImage(image,0,0);
+        const r=document.getElementById('terrain').getBoundingClientRect();
+        const sx=image.width/innerWidth,sy=image.height/innerHeight;
+        const p=ctx.getImageData(Math.floor((r.x+r.width*.6)*sx),
+          Math.floor((r.y+r.height*.4)*sy),Math.floor(100*sx),Math.floor(60*sy)).data;
+        const colours=new Set();for(let i=0;i<p.length;i+=4)
+          colours.add(p[i]+','+p[i+1]+','+p[i+2]);
+        resolve({colours:colours.size,width:image.width,height:image.height});
+      };image.src='data:image/png;base64,${data}';
+    })`});
+  assert.ok(!result.exceptionDetails);
+  return result.result.value;
+}
+
+for(const baseline of [true,false])for(const ownerLast of [false,true])
+test(`built architecture ${baseline?'original-cb4af63':'current'} ${ownerLast?'sdk-first':'owner-first'}: composed surface, native ink and liveness`,async t=>{
+  const f=await fixture(t,{architectureBaseline:baseline?'cb4af63':undefined}),b=await f.chrome();
+  await b.cmd('Page.enable');
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width:1081,height:588,deviceScaleFactor:2.5,mobile:false});
+  await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+    (${orderedTerrainRAF.toString()})(${ownerLast});
+    window.qualificationMaps=[];
+    Object.defineProperty(window,'mapboxgl',{configurable:true,set(gl){
+      Object.defineProperty(window,'mapboxgl',{value:gl,configurable:true});
+      gl.Map=new Proxy(gl.Map,{construct(T,args){
+        const m=window.observedTerrain=new T(...args);qualificationMaps.push(m);return m;
+      }});
+    }});`});
+  await b.cmd('Page.navigate',{url:f.base+'?route=rwgps-57874024'});
+  await ready(b);await click(b,'fly');await currentTerrain(b);
+  await seek(b,210);await currentTerrain(b);
+  await b.js(`(${observeBobPixels.toString()})({compositionFrames:false});
+    window.qualificationCanvas=observedTerrain.getCanvas();
+    window.qualificationSources=['satellite','rider-dem','sat-cover'].map(id=>observedTerrain.getSource(id));
+    window.qualificationMutations=[];
+    const el=document.getElementById('terrain');
+    new MutationObserver(records=>qualificationMutations.push(...records.map(r=>({
+      name:r.attributeName,old:r.oldValue,value:r.target.getAttribute(r.attributeName),
+      canvas:getComputedStyle(qualificationCanvas).visibility,
+      svg:getComputedStyle(document.getElementById('player-map')).visibility
+    })))).observe(el,{attributes:true,attributeOldValue:true,attributeFilter:['style','data-surface']});
+    observedTerrain.triggerRepaint();`);
+  await until(()=>b.js('!!window.bobLastDraw'));
+  const painted=[];
+  for(let i=0;i<3;i++) {
+    // Actual DOM displacement, not a forged verdict or altered colour buffer.
+    await b.js(`window.bobLabel='negative-${i}';
+      document.querySelector('.route-rider').style.translate='30px 0';
+      observedTerrain.triggerRepaint();`);
+    await sleep(650);
+    const negative=await b.js(`({canvas:getComputedStyle(qualificationCanvas).visibility,
+      marker:getComputedStyle(document.querySelector('.route-rider')).visibility,
+      status:document.getElementById('terrain-status').textContent})`);
+    if(!baseline) {
+      assert.equal(negative.canvas,'visible');assert.equal(negative.marker,'hidden');
+      assert.equal(negative.status,'Updating position');
+    }
+    painted.push(await composedTerrainPaint(b,
+      `architecture-${baseline?'original':'current'}-${ownerLast?'sdk':'owner'}-pending-${i}`));
+    if(!baseline)assert.ok(painted.at(-1).colours>200,
+      'Actual composed image retains terrain detail while the marker is pending');
+    await b.js(`window.bobLabel='positive-${i}';
+      document.querySelector('.route-rider').style.translate='none';observedTerrain.triggerRepaint();`);
+    await currentTerrain(b);await sleep(250);
+  }
+  await b.js(`window.bobLabel='playback';window.qualificationOrders=[];`);
+  await click(b,'play');await sleep(2400);await click(b,'play');await currentTerrain(b);
+  await screenshot(b,`architecture-${baseline?'original':'current'}-${ownerLast?'sdk':'owner'}-recovered`);
+  const evidence=await b.js(`({samples:bobCompositions,raw:bobPixels,orders:qualificationOrders,
+    mutations:qualificationMutations,maps:qualificationMaps.length,
+    sameCanvas:qualificationCanvas===observedTerrain.getCanvas(),
+    sameSources:['satellite','rider-dem','sat-cover'].every((id,i)=>observedTerrain.getSource(id)===qualificationSources[i]),
+    requests:Number(document.getElementById('terrain').dataset.requests),
+    browser:navigator.userAgent,
+    renderer:(()=>{
+      const gl=observedTerrain.painter.context.gl,extension=gl.getExtension('WEBGL_debug_renderer_info');
+      return gl.getParameter(extension?extension.UNMASKED_RENDERER_WEBGL:gl.RENDERER);
+    })()})`);
+  const samples=evidence.samples.filter(s=>s.phase==='batch-composition');
+  const outlines=samples.filter(s=>s.surface==='outline'),live=samples.filter(s=>s.surface==='terrain'&&s.visible);
+  const summary={baseline,ownerLast,compositions:samples.length,outlines:outlines.length,live:live.length,
+    rawMissingInk:evidence.raw.filter(s=>s.inkDistance===null||s.inkDistance>1.5).length,
+    maxExposedInk:Math.max(...live.map(s=>s.inkDistance??Infinity)),orders:evidence.orders.length};
+  t.diagnostic(JSON.stringify(summary));
+  const dir=process.env.RIDE_EXPLORER_EVIDENCE_DIR;
+  if(dir)await writeFile(join(dir,`architecture-${baseline?'original':'current'}-${ownerLast?'sdk':'owner'}.json`),
+    JSON.stringify({summary,painted,...evidence},null,2));
+  assert.ok(evidence.orders.length>10,'Both callback kinds really ran in controlled batches');
+  assert.ok(evidence.orders.every(batch=>ownerLast?
+    batch.lastIndexOf('sdk')<batch.indexOf('owner'):batch.lastIndexOf('owner')<batch.indexOf('sdk')));
+  assert.ok(live.length>20,'Positive native liveness; permanent hiding/2D cannot pass');
+  assert.equal(evidence.maps,1);assert.ok(evidence.sameCanvas&&evidence.sameSources);
+  assert.ok(evidence.requests>0&&evidence.requests<=60000);
+  assert.ok(samples.every((s,i)=>!i||s.requests>=samples[i-1].requests),'Lifetime request budget never resets');
+  if(baseline) {
+    assert.ok(outlines.length>5,'Original per-frame surface switching is actually composed');
+    assert.ok(evidence.mutations.filter(s=>s.name==='data-surface'&&s.old!==s.value).length>5);
+    assert.ok(samples.some((s,i)=>i&&s.surface!==samples[i-1].surface),'Actual terrain/outline oscillation');
+  } else {
+    assert.equal(outlines.length,0,'Healthy canvas never hands off to SVG');
+    assert.ok(samples.every(s=>s.canvasVisible&&!s.svgVisible&&s.surface==='terrain'));
+    assert.equal(evidence.mutations.filter(s=>s.name==='data-surface'&&s.old!==s.value).length,0,
+      'Ignore same-value attribute writes, not genuine handoffs');
+    for(let i=0;i<3;i++)assert.ok(live.some(s=>s.label===`positive-${i}`),'Every pending interval recovers');
+    assert.ok(samples.every(s=>s.markerHidden ||
+      s.visible&&s.inkDistance!==null&&s.inkDistance<=1.5&&
+      s.distanceM===s.profileDistance&&s.drawnRoute===s.route),
+      'Every exposed composition has exact current distance/identity and native colour ink <=1.5 CSSpx');
+    const moving=live.filter(s=>s.label==='playback');
+    assert.ok(moving.length>20&&moving.at(-1).distanceM>moving[0].distanceM);
+  }
+  assert.deepEqual(b.exceptions,[]);
+});
+
+test('built settled opacity: delayed SDK CSS hides pending marker without a draw; fresh-only recovery',async t=>{
+  const {b}=await ownerTerrainFixture(t);
+  await click(b,'fly');await currentTerrain(b);await seek(b,210);await currentTerrain(b);
+  await sleep(5000);
+  await b.js(`(${observeBobPixels.toString()})({compositionFrames:false});
+    window.opacityRenders=0;observedTerrain.on('render',()=>opacityRenders++);
+    window.opacityMarker=observedTerrain._markers.find(m=>m.getElement().classList.contains('route-rider'));
+    window.opacityBehind=opacityMarker._behindTerrain;
+    window.opacityRepaint=observedTerrain.triggerRepaint;
+    observedTerrain.triggerRepaint=()=>observedTerrain;
+    window.opacityDistance=owner.distance;window.opacitySamples=[];
+    opacityMarker._behindTerrain=()=>true;opacityMarker._evaluateOpacity();`);
+  for(const delay of [30,50,70,100]) {
+    await sleep(delay);
+    await b.js(`opacitySamples.push({target:opacityMarker.getElement().style.opacity,
+      computed:getComputedStyle(opacityMarker.getElement()).opacity,
+      visibility:getComputedStyle(opacityMarker.getElement()).visibility,renders:opacityRenders,
+      canvas:getComputedStyle(observedTerrain.getCanvas()).visibility});`);
+  }
+  const fading=await b.js('opacitySamples');
+  assert.ok(fading.every(s=>Number(s.target)===.2&&s.visibility==='hidden'&&s.renders===0&&s.canvas==='visible'));
+  assert.ok(fading.some(s=>Number(s.computed)>.2&&Number(s.computed)<1),'Actual CSS transition sampled');
+  await b.js(`opacityMarker._behindTerrain=opacityBehind;opacityMarker._evaluateOpacity();`);
+  await sleep(250);
+  assert.equal(await b.js('getComputedStyle(opacityMarker.getElement()).opacity'),'1');
+  assert.equal(await b.js('opacityMarker.getElement().style.visibility'),'hidden');
+  assert.equal(await b.js('opacityRenders'),0);
+  await b.js(`observedTerrain.triggerRepaint=opacityRepaint;observedTerrain.triggerRepaint();`);
+  await currentTerrain(b);
+  assert.equal(await b.js('owner.distance===opacityDistance'),true);
+  const live=await b.js('bobCompositions.filter(s=>s.visible)');
+  assert.ok(live.length&&live.every(s=>s.inkDistance!==null&&s.inkDistance<=1.5&&s.distanceM===s.profileDistance));
+  t.diagnostic(JSON.stringify({fading,freshRecovery:live.length}));
+  assert.deepEqual(b.exceptions,[]);
+});
+
+test('built qualification transitions: rapid views, fractional DPR resize, manual Return and one position',async t=>{
+  const {b}=await ownerTerrainFixture(t);
+  await click(b,'fly');await currentTerrain(b);await seek(b,210);await currentTerrain(b);
+  await b.js(`(${observeBobPixels.toString()})({compositionFrames:false});
+    observedTerrain.triggerRepaint();window.transitionMap=observedTerrain;void 0;`);
+  await until(()=>b.js('!!window.bobLastDraw'));
+  await b.js(`(${observeBobPixels.toString()})();window.bobLabel='rapid';`);
+  await click(b,'play');
+  for(const view of ['side','chase','cinematic','aerial']) {
+    await click(b,'view-'+view);await sleep(90);
+    await click(b,'zoom-farther');await sleep(90);
+  }
+  await currentTerrain(b);await click(b,'play');
+  const distance=await b.js('owner.distance');
+  for(const [width,height,dpr] of [[1081,588,2.5],[375,812,1.25],[1280,800,1]]) {
+    await b.cmd('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:dpr,mobile:false});
+    await currentTerrain(b);await sleep(150);
+    assert.equal(await b.js('owner.distance'),distance);
+    assert.equal(await b.js('devicePixelRatio'),dpr);
+    await screenshot(b,`qualification-resize-${width}-${dpr}`);
+  }
+  const samples=await b.js('bobCompositions'),live=samples.filter(s=>s.visible);
+  assert.ok(live.length>10);
+  assert.ok(samples.every(s=>s.surface==='terrain'&&s.canvasVisible&&!s.svgVisible));
+  assert.ok(samples.every(s=>s.markerHidden||s.visible&&s.inkDistance!==null&&s.inkDistance<=1.5&&
+    s.distanceM===s.profileDistance&&s.drawnRoute===s.route),'Rapid views and resizes retain exposed-marker truth');
+  await b.js(`observedTerrain.getCanvas().focus()`);
+  for(const type of ['keyDown','keyUp'])await b.cmd('Input.dispatchKeyEvent',{
+    type,key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39});
+  await until(()=>b.js(`!document.getElementById('return-rider').hidden`));
+  assert.equal(await b.js('owner.terrainHandle.presentation.marker'),'unavailable');
+  await directPointer(b,'return-rider');await currentTerrain(b);
+  assert.equal(await b.js('owner.distance'),distance);
+  assert.equal(await b.js('ownerMaps.length===1&&observedTerrain===transitionMap'),true);
+  assert.equal(await b.js('ownerRemovals'),0);
+  const dir=process.env.RIDE_EXPLORER_EVIDENCE_DIR;
+  if(dir)await writeFile(join(dir,'qualification-transitions.json'),JSON.stringify({samples},null,2));
+  t.diagnostic(JSON.stringify({compositions:samples.length,live:live.length,
+    maxExposedInk:Math.max(...live.map(s=>s.inkDistance)),distance}));
+  assert.deepEqual(b.exceptions,[]);
+});
+
 test('built chase handoff 1081 DPR2.5: current native playback without recurring surface rejection',async t=>{
   const f=await fixture(t,{cameraBaseline:process.env.RIDE_CAMERA_BASELINE}),
     b=await f.chrome(undefined,{headless:!process.env.PUI_HEADFUL});
@@ -3033,7 +3311,7 @@ test('built chase handoff 1081 DPR2.5: current native playback without recurring
   // throttled diagnostic proof. Instrument only this owned in-memory build.
   const path=[...f.files.keys()].find(p=>/^js\/route-terrain-view\./.test(p));
   let adapter=f.files.get(path).toString();
-  const signature='function surface(terrain,reason,evidence) {';
+  const signature='function surface(terrain,reason,decision) {';
   assert.ok(adapter.includes(signature),'Handoff instrumentation must match the actual adapter');
   adapter=adapter.replace(signature,signature+'\n'+`
     if(window.handoffTrace && container.dataset.surface!==(terrain?'terrain':'outline')) {
@@ -3041,8 +3319,8 @@ test('built chase handoff 1081 DPR2.5: current native playback without recurring
       const x=dot.left+dot.width/2-box.left,y=dot.top+dot.height/2-box.top;
       const wide=window.bobLastDraw?.pixels??[];
       const distance=pixels=>pixels.length?Math.min(...pixels.map(p=>Math.hypot(p.x-x,p.y-y))):null;
-      handoffTrace.push({at:performance.now(),terrain,reason,gate:evidence,sequence,renderSequence,
-        distanceM:current.distanceM,x,y,smallDistance:distance(drawnInk?.pixels??[]),
+      handoffTrace.push({at:performance.now(),terrain,reason,gate:decision,sequence,renderSequence,
+        distanceM:current.distanceM,x,y,smallDistance:distance(drawnInk?.rider??[]),
         wideDistance:distance(wide.map(p=>({x:p.x-box.x,y:p.y-box.y}))),
         zoom:map.getZoom(),pitch:map.getPitch(),loaded:map.isSourceLoaded(routeSource)});
     }
@@ -3554,9 +3832,12 @@ test(`built ink recovery ${mode} ${width}: ${mode==='permanent'?'finite disposal
       await until(()=>b.js('document.hidden'));
     }
     const before=await b.js(`({p:inkProgress(),lifecycle:inkLifecycle,removals:inkRemovals,
-      surface:document.getElementById('terrain').dataset.surface,at:inkSeekAt})`);
-    assert.equal(before.surface,'outline','Cold worker gap must actually withhold native ink');
-    if(background)assert.equal(before.lifecycle.at(-1).surface,'outline','Real seek handoff must still be pending at hide');
+      surface:document.getElementById('terrain').dataset.surface,at:inkSeekAt,
+      canvas:getComputedStyle(observedTerrain.getCanvas()).visibility,
+      marker:getComputedStyle(document.querySelector('.route-rider')).visibility})`);
+    assert.equal(before.surface,'terrain','Cold worker gap cannot replace the healthy canvas');
+    assert.equal(before.canvas,'visible');assert.equal(before.marker,'hidden','Cold native ink is genuinely unavailable');
+    if(background)assert.equal(before.lifecycle.at(-1).surface,'terrain');
     await sleep(permanent?12500:4200);
     const hidden=await b.js(`({p:inkProgress(),removals:inkRemovals,removedAt:window.inkRemovedAt,
       status:document.getElementById('terrain-status').textContent,deadlines:terrainDeadlines,held:inkHeld})`);
@@ -3568,7 +3849,7 @@ test(`built ink recovery ${mode} ${width}: ${mode==='permanent'?'finite disposal
     }
     if(permanent) {
       assert.equal(hidden.removals,1);
-      assert.match(hidden.status,/Terrain unavailable · Route ink did not recover/);
+      assert.match(hidden.status,/Terrain unavailable · Terrain did not recover/);
       assert.equal(await b.js(`document.querySelectorAll('#terrain canvas').length`),0);
       assert.ok(hidden.removedAt-before.at>=12000&&hidden.removedAt-before.at<13000,
         'Hard active cap, not an endless loading exemption');
@@ -3615,14 +3896,15 @@ test(`built ink recovery ${mode} ${width}: ${mode==='permanent'?'finite disposal
     assert.equal(after.seconds,after.p.clock.elapsedSeconds);
     assert.equal(after.hudDistance,after.p.distance.coveredKm.toLocaleString('en-GB',{
       minimumFractionDigits:1,maximumFractionDigits:1,useGrouping:false}));
-    const native=after.samples.filter(s=>s.surface==='terrain'&&s.distanceM===before.p.distanceM&&
+    const native=after.samples.filter(s=>s.surface==='terrain'&&s.visible&&s.distanceM===before.p.distanceM&&
       (!background||s.at>after.lifecycle.at(-1).at));
     assert.ok(native.length,'Current NATIVE surface must return, not just a functional 2D clock');
     assert.ok(native[0].at-before.at>2500,'Native recovery must genuinely exceed the old terminal deadline');
-    assert.ok(after.samples.filter(s=>s.surface==='outline').length,'Actual current SVG presentation observed');
-    assert.ok(after.samples.every(s=>s.visible&&s.inkDistance!==null&&s.inkDistance<=1.5&&
+    assert.equal(after.samples.filter(s=>s.surface==='outline').length,0,'No per-frame SVG handoff');
+    assert.ok(after.samples.some(s=>s.markerHidden),'Bounded pending marker actually sampled');
+    assert.ok(after.samples.every(s=>s.markerHidden||s.visible&&s.inkDistance!==null&&s.inkDistance<=1.5&&
       s.distanceM===s.profileDistance&&(s.surface!=='terrain'||s.drawnRoute===s.route)),
-      'Every sampled presented surface, including current SVG, retains strict ink and identity');
+      'Every exposed marker retains strict native ink and identity');
     assert.ok(native.every(s=>s.visible&&s.inkDistance!==null&&s.inkDistance<=1.5&&
       s.distanceM===s.profileDistance&&s.drawnRoute===s.route),JSON.stringify(native));
     assert.deepEqual(b.exceptions,[]);
