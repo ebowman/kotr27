@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createMapDiagnostics, diagnosticKey, diagnosticLimits, browserContext, publicProof } from '../js/map-diagnostics.mjs';
+import { createTerrainPresentationState, transitionTerrainPresentation } from '../js/terrain-presentation-state.mjs';
 
 const memory=()=>{
   const values=new Map([['private','untouched']]),writes=[];
@@ -92,6 +93,40 @@ test('hostile persistence is bounded, validated and reprojected, never re-export
   }
 });
 
+test('restore bounds sanitized bytes, rejecting expansion without rewriting or reporting success',()=>{
+  const empty=Object.fromEntries(
+    'owner reason route camera view state source errorType sdkVersion trigger evidence lifecycle previousLifecycle marker previousMarker detail previousDetail'
+      .split(' ').map(k=>[k,'']));
+  const numeric=Object.fromEntries(
+    'sequence renderSequence bindingGeneration ownerAttempt attempt binding request draw verification exposureGeneration outageMs settledMs'
+      .split(' ').map(k=>[k,1e12]));
+  for(const count of [80,96])for(const contract of [{},{presentationContract:1,counters:{}}]) {
+    const storage=memory();
+    const raw=JSON.stringify({schema:1,session:'1'.repeat(32),started:0,context:{},...contract,
+      events:Array.from({length:count},(_,i)=>({...empty,...numeric,proof:{view:'',mode:''},
+        seq:i+1,ms:i,type:i===count-1?'failure':'marker'}))});
+    assert.ok(Buffer.byteLength(raw)<diagnosticLimits.bytes,'Incoming bytes are within the bound');
+    storage.values.set(diagnosticKey,raw);
+    const restored=createMapDiagnostics({storage:()=>storage}),report=restored.report();
+    if(count===96) {
+      assert.equal(report.priorFailure,null,'Oversized projection must not become retained evidence');
+      assert.equal(report.storage,'unavailable-or-invalid','Use the existing honest invalid-log outcome');
+    } else {
+      assert.ok(report.priorFailure,'Smaller projected logs remain readable');
+      assert.equal(report.storage,'available');
+      const projectedBytes=Buffer.byteLength(JSON.stringify(report.priorFailure));
+      assert.ok(projectedBytes>Buffer.byteLength(raw),'Empty enums actually expand to unknown');
+      assert.ok(projectedBytes<=diagnosticLimits.bytes);
+      assert.equal(report.priorFailure.events.at(-1).type,'failure');
+    }
+    assert.equal(report.lastFailure,null);
+    restored.record('camera',{view:'side'});
+    assert.equal(restored.report().current.events.at(-1).type,'camera','Current memory logging remains usable');
+    assert.equal(storage.values.get(diagnosticKey),raw,'Never trim or repair the stored input');
+    assert.deepEqual(storage.writes,[]);
+  }
+});
+
 test('absent/denied/quota storage does not stop memory logging or falsely report saved',()=>{
   for(const storage of [()=>undefined,()=>{throw Error('denied');},
     ()=>({getItem(){throw Error('denied');},setItem(){throw Error('denied');}}),
@@ -113,4 +148,115 @@ test('browser/version is parsed without storing the raw user agent',()=>{
     ['FxiOS/145.0 Mobile/secret','Firefox','145.0'],['Chrome/142.0 Edg/142.0','Edge','142.0'],
     ['custom-private-SENTINEL','unknown','unknown'],
   ])assert.deepEqual(browserContext(ua),{browser,version});
+});
+
+// Real policy decisions, projected through the same public event contract.
+// Built-browser cases below the unit layer exercise the actual adapter emitter.
+function trace(d) {
+  let state=createTerrainPresentationState();
+  const identity={routeId:'private-SENTINEL',revisionId:'SENTINEL',geometrySha256:'SENTINEL'};
+  const send=(type,extra={})=>{
+    const previous=state,event={type,attempt:state.attempt,binding:state.binding,
+      identity:state.identity??identity,request:state.request,draw:state.draw,
+      verification:state.verification,exposureGeneration:state.exposureGeneration,...extra};
+    const result=transitionTerrainPresentation(state,event);state=result.state;
+    const data={...state,previousLifecycle:previous.lifecycle,previousMarker:previous.marker,
+      previousDetail:previous.detail,trigger:type,accepted:result.accepted,evidence:'unknown',
+      eventAttempt:event.attempt,eventBinding:event.binding,eventRequest:event.request,
+      eventDraw:event.draw,eventVerification:event.verification,eventExposureGeneration:event.exposureGeneration};
+    const kind=previous.lifecycle!==state.lifecycle?'lifecycle':
+      previous.marker!==state.marker?'marker':previous.detail!==state.detail?'quality':'policy';
+    d.record(kind,data);
+    if(previous.lifecycle!=='failed' && state.lifecycle==='failed')
+      d.failure({...data,reason:'Terrain did not recover · current 2D route remains available.',fatal:true});
+    for(const a of result.actions)if(a.type==='select-surface')
+      d.record('surface',{...data,state:a.surface==='terrain'?'terrain':'outline',reason:'lifecycle'});
+    return result;
+  };
+  return {send,get state(){return state;}};
+}
+
+test('alternating pending/verified checks and quality warnings export zero additional surface changes',()=>{
+  const storage=memory(),d=createMapDiagnostics({storage:()=>storage,now:()=>0}),t=trace(d);
+  t.send('enable');t.send('renderer-ready');
+  const start=d.report().current.counters;
+  for(let i=1;i<=10000;i++) {
+    t.send('draw',{draw:i});
+    t.send('verify',{verification:i,verified:true});
+    t.send('quality',{detail:i%2?'warning':'verified'});
+  }
+  const report=d.report();
+  assert.equal(report.current.counters.surfaceChanges-start.surfaceChanges,0);
+  assert.equal(report.current.counters.lifecycleChanges-start.lifecycleChanges,0);
+  assert.equal(report.current.counters.markerChanges-start.markerChanges,19999);
+  assert.equal(report.current.counters.verificationChecks,10000);
+  assert.equal(report.current.counters.verifiedChecks,10000);
+  assert.equal(report.current.counters.presentationReceipts,0,'Checks are not composed frames');
+  assert.equal(report.current.counters.qualityChanges,10000);
+  assert.ok(report.current.events.length<=diagnosticLimits.events);
+  assert.ok(Buffer.byteLength(JSON.stringify(report.current))<=diagnosticLimits.bytes);
+  assert.equal(storage.writes.length,0,'No per-frame persistence');
+  assert.doesNotMatch(d.json(),/SENTINEL|geometrySha256|candidate/);
+});
+
+test('actual terminal tick survives saturation, late success stays failed, retry and binding are distinct',()=>{
+  let clock=0;
+  const storage=memory(),d=createMapDiagnostics({storage:()=>storage,now:()=>clock,session:'1'.repeat(32)}),t=trace(d);
+  t.send('enable');t.send('renderer-ready');t.send('draw',{draw:1});
+  t.send('verify',{verification:1,verified:true});
+  clock=12000;t.send('tick',{clockGeneration:t.state.clockGeneration,now:clock});
+  const terminal=d.report().current.events.find(e=>e.type==='failure');
+  assert.equal(terminal.trigger,'tick');assert.equal(terminal.outageMs,12000);
+  assert.equal(terminal.lifecycle,'failed');assert.equal(terminal.draw,1);
+  assert.equal(terminal.evidence,'unknown');assert.ok(!terminal.proof);
+  for(let i=0;i<1000;i++)t.send('verify',{verification:i+2,verified:true});
+  assert.equal(t.state.lifecycle,'failed');
+  assert.equal(d.report().current.counters.surfaceChanges,2);
+  assert.equal(d.report().current.counters.rejectedEvents,1000);
+  t.send('retry');t.send('renderer-ready');
+  const attempt=t.state.attempt;
+  t.send('bind',{binding:t.state.binding+1,request:12,
+    identity:{routeId:'private-route-B-SENTINEL',revisionId:'new-SENTINEL',geometrySha256:'new-SENTINEL'}});
+  assert.equal(t.state.attempt,attempt);
+  assert.equal(attempt,2);
+  for(let i=0;i<10000;i++){clock++;d.record('layout',{width:1000+i});}
+  const current=d.report().current;
+  assert.deepEqual(current.events.find(e=>e.type==='failure'),terminal);
+  assert.ok(current.events.some(e=>e.trigger==='bind' && e.binding===3 && e.request===12));
+  assert.ok(current.events.length<=96);
+  assert.equal(d.report().lastFailure.events.at(-1).attempt,1);
+  assert.equal(d.report().lastFailure.events.at(-1).lifecycle,'failed');
+  assert.equal(current.counters.surfaceChanges,3);
+  const reload=createMapDiagnostics({storage:()=>storage,session:'2'.repeat(32)}).report();
+  assert.deepEqual(reload.priorFailure.events.at(-1),terminal);
+  assert.equal(reload.lastFailure,null);assert.equal(reload.current.counters.surfaceChanges,0);
+  assert.notEqual(reload.current.session,reload.priorFailure.session);
+  assert.doesNotMatch(d.json(),/SENTINEL/);
+});
+
+test('new contract hostile fields remain finite, historical proof is never exported current, legacy stays readable',()=>{
+  const storage=memory(),d=createMapDiagnostics({storage:()=>storage});
+  const hostile={trigger:'https://SENTINEL',attempt:Infinity,binding:-1,ownerAttempt:'SENTINEL',
+    request:1,draw:7,verification:9,exposureGeneration:2,eventDraw:6,outageMs:'SENTINEL',settledMs:42,
+    lifecycle:'active',marker:'pending',detail:'warning',accepted:true,
+    proof:{current:true,road:true,pixels:Array(1000).fill('SENTINEL'),coordinates:'SENTINEL'},
+    evidence:'retained-proof'};
+  for(let i=0;i<1000;i++)d.record('status',hostile);
+  d.failure({...hostile,fatal:true,reason:'WebGL context lost.'});
+  const current=d.report().current,last=current.events.at(-1);
+  assert.equal(last.proof.current,false);assert.equal(last.proof.road,true);
+  for(const key of ['attempt','binding','ownerAttempt','outageMs'])assert.equal(last[key],null);
+  assert.equal(last.trigger,'unknown');assert.equal(last.eventDraw,6);
+  assert.ok(Buffer.byteLength(JSON.stringify(current))<=diagnosticLimits.bytes);
+  assert.doesNotMatch(d.json(),/SENTINEL|coordinates|pixels/);
+  const raw=JSON.parse(storage.values.get(diagnosticKey));
+  raw.counters={markerChanges:'SENTINEL',surfaceChanges:1e15,secret:'SENTINEL'};
+  storage.values.set(diagnosticKey,JSON.stringify(raw));
+  const reloaded=createMapDiagnostics({storage:()=>storage}).report().priorFailure;
+  assert.equal(reloaded.counters.markerChanges,null);assert.equal(reloaded.counters.surfaceChanges,null);
+  delete raw.presentationContract;delete raw.counters;
+  raw.events=[{seq:1,ms:0,type:'failure',reason:'WebGL context lost.',proof:{current:true,road:true}}];
+  storage.values.set(diagnosticKey,JSON.stringify(raw));
+  const legacy=createMapDiagnostics({storage:()=>storage}).report().priorFailure;
+  assert.ok(legacy);assert.ok(!('counters' in legacy),'Never invent legacy counters');
 });

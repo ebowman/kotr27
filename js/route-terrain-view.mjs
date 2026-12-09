@@ -138,7 +138,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     const key=name+message;
     if (status===key) return;
     status=key;
-    emit('status',{state:name,proof,requests:budget.requests,uniqueRequests:budget.unique});
+    emit('status',{state:name,proof,evidence:'retained-proof',requests:budget.requests,uniqueRequests:budget.unique});
     if(bound)onStatus?.(name,message);
   }
   function announceReady() {
@@ -158,14 +158,39 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   }
   const envelope=()=>({attempt:policy.attempt,binding:policy.binding,
     identity:policy.identity,request:policy.request});
-  function dispatch(event) {
+  const policyEvidence=()=>({
+    attempt:policy.attempt,binding:policy.binding,request:policy.request,draw:policy.draw,
+    sequence,renderSequence,bindingGeneration,
+    verification:policy.verification,exposureGeneration:policy.exposureGeneration,
+    lifecycle:policy.lifecycle,marker:policy.marker,detail:policy.detail,
+    outageMs:policy.outageMs,settledMs:policy.settledMs,
+    hidden:policy.hidden,inspecting:policy.inspecting,working:policy.working,
+  });
+  const diagnosticProof=e=>({
+    ...Object.fromEntries(['ok','framed','aligned','elevation','clear','road','imagery','depth','markerVisible']
+      .filter(k=>typeof e[k]==='boolean').map(k=>[k,e[k]])),
+    sequence,renderSequence,bindingGeneration,
+  });
+  function dispatch(event,diagnostic={}) {
+    const previous=policy;
     const result=transitionTerrainPresentation(policy,event);
     policy=result.state;
-    if(event.type==='tick' && result.actions.some(a=>a.type==='release-renderer'))
-      emit('failure',{reason:'Terrain did not recover · current 2D route remains available.',fatal:true,
-        proof,requests:budget.requests,uniqueRequests:budget.unique});
+    const observation={...policyEvidence(),previousLifecycle:previous.lifecycle,
+      previousMarker:previous.marker,previousDetail:previous.detail,
+      eventAttempt:event.attempt,eventBinding:event.binding,eventRequest:event.request,
+      eventDraw:event.draw,eventVerification:event.verification,eventExposureGeneration:event.exposureGeneration,
+      trigger:event.type,accepted:result.accepted,evidence:'unknown',...diagnostic};
+    const kind=previous.lifecycle!==policy.lifecycle?'lifecycle':
+      previous.marker!==policy.marker?'marker':previous.detail!==policy.detail?'quality':'policy';
+    // Ticks/no-op work projections are not draw or verification observations.
+    if(kind!=='policy' || ['enable','enter','retry','bind','request','draw','verify','presented'].includes(event.type))
+      emit(kind,observation);
+    if(previous.lifecycle!=='failed' && policy.lifecycle==='failed')
+      emit('failure',{...observation,
+        reason:diagnostic.reason??'Terrain did not recover · current 2D route remains available.',fatal:true,
+        proof,evidence:'retained-proof',requests:budget.requests,uniqueRequests:budget.unique});
     for(const action of result.actions) {
-      if(action.type==='select-surface')surface(action.surface==='terrain','lifecycle');
+      if(action.type==='select-surface')surface(action.surface==='terrain','lifecycle',observation);
       if(action.type==='release-renderer' && !stopped) {
         disposeRenderer();
         if(policy.lifecycle==='failed')announce('unavailable','Terrain did not recover · current 2D route remains available.');
@@ -252,7 +277,9 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     const truthful=e=>!!(e?.framed && e.aligned && e.elevation && e.clear && e.road);
     const verified=!manual && truthful(evidence);
     dispatch({type:'verify',...envelope(),draw:policy.draw,verification:++verification,
-      exposureGeneration:policy.exposureGeneration,verified});
+      exposureGeneration:policy.exposureGeneration,verified},
+      {evidence:retained?'retained-draw':'current-draw',
+        proof:{...diagnosticProof(evidence),current:verified}});
     beacon.style.visibility=policy.marker==='verified'?'visible':'hidden';
     ghostBeacon.style.visibility=!manual && truthful(ghostEvidence)?'visible':'hidden';
     exposed=policy.candidate ? {candidate:policy.candidate,box:markerBox()}:undefined;
@@ -269,7 +296,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   }
   // Only an owner with a synchronous, current-route visible SVG handoff may
   // cover this canvas. Quality warnings alone never swap presentation surfaces.
-  function surface(terrain,reason,evidence) {
+  function surface(terrain,reason,decision) {
     const name=terrain?'terrain':'outline';
     // The owner can set dataset.surface inside the handoff itself.
     const changed=container.dataset.surface!==name;
@@ -279,11 +306,12 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
     }
     container.style.visibility=terrain?'visible':'hidden';
     container.dataset.surface=name;
-    if(changed)emit('surface',{state:name,count:++surfaceChanges,reason,
-      camera:manual?'manual':current.cameraMode,view:camera.view,zoom:camera.zoom,
-      sequence,renderSequence,bindingGeneration,
-      ...(evidence && {gate:{framed:evidence.framed,aligned:evidence.aligned,
-        markerVisible:evidence.markerVisible,road:evidence.road}})});
+    if(changed) {
+      const {proof:ignored,...cause}=decision??{};
+      emit('surface',{...cause,evidence:'unknown',state:name,count:++surfaceChanges,reason,
+        camera:manual?'manual':current.cameraMode,view:camera.view,zoom:camera.zoom,
+        sequence,renderSequence,bindingGeneration});
+    }
   }
   const beacon=document.createElement('div'); beacon.className='route-rider';
   beacon.style.visibility='hidden';
@@ -326,7 +354,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   }
   function disposeRenderer() {
     if (stopped) return;
-    emit('dispose',{proof,requests:budget.requests,uniqueRequests:budget.unique});
+    emit('dispose',{...policyEvidence(),proof,evidence:'retained-proof',requests:budget.requests,uniqueRequests:budget.unique});
     stopped=true; clearTimeout(proofTimer);
     clearTimeout(policyTimer);policyVersion++;
     cancelAnimationFrame(frame);cancelAnimationFrame(receiptFrame);
@@ -352,9 +380,9 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   signal.addEventListener('abort',dispose,{once:true});
   function fail(reason,error) {
     if (stopped) return;
-    emit('failure',{reason,fatal:true,proof,state:container.dataset.surface,errorType:error?.name,errorCode:error?.code,
-      requests:budget.requests,uniqueRequests:budget.unique});
-    try {dispatch({type:'renderer-failed',...envelope()});} finally {announce('unavailable',reason);}
+    try {dispatch({type:'renderer-failed',...envelope()},
+      {reason,state:container.dataset.surface,errorType:error?.name,errorCode:error?.code});}
+    finally {announce('unavailable',reason);}
   }
   function waiting() {
     if (!bound) return;
@@ -492,7 +520,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
         if(performance.now()-lastErrorSave>=5000) {
           lastErrorSave=performance.now();
           emit('failure',{reason:'Tile/source request error; renderer may recover.',fatal:false,
-            proof,source:sourceCategory(e.sourceId),count:tileErrors,status:code??null,
+            ...policyEvidence(),proof,evidence:'retained-proof',source:sourceCategory(e.sourceId),count:tileErrors,status:code??null,
             errorType:e.error?.name,errorCode:e.error?.code,
             requests:budget.requests,uniqueRequests:budget.unique});
         }
@@ -622,7 +650,8 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
             const {strokePixels,...evidence}=manual ?
               frameEvidence(map,null,null,null,imageryReady,'manual') :
               measured??frameEvidence(map,current.position,beacon,container,imageryReady);
-            dispatch({type:'quality',...envelope(),detail:evidence.ok?'verified':'warning'});
+            dispatch({type:'quality',...envelope(),detail:evidence.ok?'verified':'warning'},
+              {evidence:'current-draw',proof:{...diagnosticProof(evidence),current:false}});
             if(!manual && !['overview','section'].includes(current.cameraMode)) {
               // An unfinished GeoJSON worker tile is not terrain occlusion.
               // Keep its proof false; lowering pitch cannot manufacture ink.
@@ -703,7 +732,7 @@ export async function mountRouteTerrain({container,analysis,snapshot,onStatus,on
   function clearRoute() {
     if(stopped)return;
     checkpoint();if(stopped)return;
-    emit('route-detach',{proof,requests:budget.requests,uniqueRequests:budget.unique});
+    emit('route-detach',{...policyEvidence(),proof,evidence:'retained-proof',requests:budget.requests,uniqueRequests:budget.unique});
     bound=false;bindingGeneration++;
     deferred=undefined;
     drawnInk=undefined;

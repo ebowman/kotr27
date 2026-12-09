@@ -114,6 +114,9 @@ function presentTerrain() {
   text('terrain-status',status);
 }
 let diagnosticCameraAt=-Infinity;
+// Export-only session sequence. Adapter policy attempts are local to a mount;
+// this distinguishes explicit new owners/retries without changing that policy.
+let diagnosticOwnerAttempt=0;
 const rideCamera = createRideCamera();
 function cameraControls(available = terrainReady) {
   $('zoom-help').title='Satellite imagery and approximate terrain only. Road surfaces and road cuts are not modeled; this is not literal rider eyesight.';
@@ -572,6 +575,8 @@ async function terrain() {
     return;
   }
   const request=generation, selectedAnalysis=analysis;
+  if(!terrainController)diagnosticOwnerAttempt++;
+  const ownerAttempt=diagnosticOwnerAttempt;
   const controller = terrainController ?? new AbortController();
   terrainController = controller;
   const ownsAttempt=()=>!controller.signal.aborted && terrainController===controller &&
@@ -582,7 +587,7 @@ async function terrain() {
   frameFallback();
   terrainPhase='initializing';
   presentTerrain();
-  diagnostics.record('initializing',{owner:'owner',route:selected,camera,view:rideCamera.view});
+  diagnostics.record('initializing',{owner:'owner',ownerAttempt,route:selected,camera,view:rideCamera.view});
   $('provider-credit').hidden = false;
   // Bound cold entry including async import/SDK work, which precedes the
   // adapter's own watchdog. Stop at actual base-renderer availability, not a
@@ -617,7 +622,8 @@ async function terrain() {
     if (!current()) return;
     const binding={
       container:$('terrain'),analysis:selectedAnalysis,snapshot:snapshot(),signal:controller.signal,
-      onDiagnostic:(type,data)=>type==='failure'?diagnostics.failure(data):diagnostics.record(type,data),
+      onDiagnostic:(type,data)=>type==='failure'?diagnostics.failure({...data,ownerAttempt}):
+        diagnostics.record(type,{...data,ownerAttempt}),
       camera:rideCamera,presets:true,onCamera:()=>{
         if(current())cameraControls();
         if(performance.now()-diagnosticCameraAt>=500) {
@@ -686,7 +692,8 @@ async function terrain() {
 function ownerFailure(reason,error) {
   let proof;
   try {proof=JSON.parse($('terrain').dataset.frame || 'null');} catch { /* Missing evidence stays unknown. */ }
-  diagnostics.failure({owner:'owner',reason,fatal:true,proof,errorType:error?.name,errorCode:error?.code,
+  diagnostics.failure({owner:'owner',ownerAttempt:diagnosticOwnerAttempt,reason,fatal:true,proof,
+    evidence:'retained-proof',errorType:error?.name,errorCode:error?.code,
     route:selected,camera,view:rideCamera.view});
 }
 async function choose(id, explicit = false) {
@@ -798,6 +805,7 @@ $('fly').addEventListener('click',enter);
 $('back').addEventListener('click',back);
 $('retry-terrain').addEventListener('click',()=>{
   if(!terrainFailure || !analysis || routeLoading || !inPlayer || $('offline').checked)return;
+  diagnostics.record('intent',{owner:'owner',trigger:'retry',ownerAttempt:diagnosticOwnerAttempt});
   // Explicit new lifecycle; preserve position, playback, selected camera and
   // the sole scheduler. Route/source/camera callbacks cannot call this path.
   $('play').focus({preventScroll:true});

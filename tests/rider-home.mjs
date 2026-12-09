@@ -294,6 +294,13 @@ test('built map diagnostics: real injected context failure persists before remov
   assert.equal(failure.reason,'WebGL context lost.');
   assert.equal(failure.owner,'adapter');assert.equal(failure.proof.road,before.road);
   assert.equal(failure.proof.proofSequence,before.proofSequence);
+  assert.equal(failure.proof.current,false,'Retained proof never claims the failure is a current successful draw');
+  assert.equal(failure.evidence,'retained-proof');assert.equal(failure.trigger,'renderer-failed');
+  assert.equal(failure.lifecycle,'failed');assert.equal(failure.previousLifecycle,'active');
+  for(const key of ['attempt','ownerAttempt','binding','request','draw','verification','exposureGeneration','settledMs'])
+    assert.equal(typeof failure[key],'number',`${key} survived the real built export`);
+  assert.equal(removed.saved.presentationContract,1);
+  assert.ok(removed.saved.counters.verificationChecks>0);
   assert.ok(removed.saved.events.some(e=>e.type==='sdk-ready'));
   assert.ok(removed.saved.events.some(e=>e.type==='renderer-created'));
   assert.ok(removed.saved.events.some(e=>e.type==='tile-error'&&e.status===503));
@@ -624,6 +631,7 @@ test('built owner lifecycle: pending marker keeps terrain, current clock, restra
   const {f,b}=await ownerTerrainFixture(t);
   await click(b,'fly');await currentTerrain(b);await seek(b,210);await currentTerrain(b);
   await until(()=>b.js('owner.terrainHandle.presentation.everPresented'));
+  const initialDiagnostics=await b.js('owner.diagnostics.report().current');
   await b.js(`(${observeBobPixels.toString()})({compositionFrames:false});
     window.ownerStatusChanges=[];
     new MutationObserver(()=>ownerStatusChanges.push({
@@ -669,17 +677,33 @@ test('built owner lifecycle: pending marker keeps terrain, current clock, restra
   assert.ok(pending.changes.length<=3,'No per-frame status/quality announcement storm');
   assert.ok(notices[0].at-pending.pendingAt+pending.pendingElapsed>=390,
     'Warning uses cumulative active outage, not time since the test injected drift');
+  const pendingEvidence=await b.js(`owner.diagnostics.report().current.events.filter(e=>e.trigger==='verify').at(-1)`);
+  assert.equal(pendingEvidence.marker,'pending');
+  assert.ok(pendingEvidence.proof.aligned===false || pendingEvidence.proof.road===false,
+    'Export retains the actual rejecting measurement, not an earlier throttled good proof');
+  assert.ok(['current-draw','retained-draw'].includes(pendingEvidence.evidence));
   await b.js(`ownerDot.getBoundingClientRect=ownerRect;observedTerrain.triggerRepaint();`);
   await currentTerrain(b);await sleep(500);await click(b,'play');
   const exposed=await b.js('bobPixels.filter(p=>p.visible)');
   assert.ok(exposed.length>10,'Healthy playback actually exposes markers again');
   assert.ok(exposed.every(p=>p.inkDistance!==null&&p.inkDistance<=1.5&&p.distanceM===p.profileDistance));
+  const recoveredDiagnostics=await b.js('owner.diagnostics.report().current');
+  assert.equal(recoveredDiagnostics.counters.surfaceChanges,initialDiagnostics.counters.surfaceChanges);
+  assert.equal(recoveredDiagnostics.counters.lifecycleChanges,initialDiagnostics.counters.lifecycleChanges);
+  assert.ok(recoveredDiagnostics.counters.markerChanges>initialDiagnostics.counters.markerChanges+5);
+  assert.ok(recoveredDiagnostics.counters.verificationChecks>initialDiagnostics.counters.verificationChecks+5);
+  assert.ok(recoveredDiagnostics.counters.presentationReceipts>initialDiagnostics.counters.presentationReceipts);
+  assert.ok(recoveredDiagnostics.events.some(e=>e.trigger==='verify' &&
+    ['current-draw','retained-draw'].includes(e.evidence) && typeof e.proof.road==='boolean'));
   // A quality/source warning alone cannot fabricate a renderer failure.
   await b.js(`observedTerrain.fire('error',{sourceId:'satellite',error:{status:503,message:'Temporary tile error'}});void 0;`);
   assert.equal(await b.js('owner.terrainHandle.presentation.lifecycle'),'active');
   await b.js(`window.failedMap=observedTerrain;
     observedTerrain.getCanvas().dispatchEvent(new Event('webglcontextlost',{cancelable:true}));`);
   await until(()=>b.js('owner.terrainHandle.presentation.lifecycle==="failed"'));
+  const terminal=await b.js('owner.diagnostics.report().lastFailure.events.at(-1)');
+  assert.equal(terminal.trigger,'renderer-failed');assert.equal(terminal.lifecycle,'failed');
+  assert.equal(terminal.reason,'WebGL context lost.');
   assert.equal(await b.js('ownerRemovals'),1);
   assert.equal(await b.js(`document.getElementById('retry-terrain').hidden`),false);
   assert.equal(await b.js(`getComputedStyle(document.getElementById('player-map')).visibility`),'visible');
@@ -691,8 +715,23 @@ test('built owner lifecycle: pending marker keeps terrain, current clock, restra
   await b.js(`for(const callback of failedMap.ownerLateCallbacks)callback({sourceId:'route'});void 0;`);
   assert.equal(await b.js('ownerMaps.length'),1,'Route/seek/late callbacks do not retry');
   assert.equal(await b.js(`document.getElementById('player').classList.contains('online')`),false);
+  await b.js(`for(let i=0;i<1000;i++)owner.diagnostics.record('layout',{width:1280,height:800});`);
+  const saturated=await b.js('owner.diagnostics.report().current');
+  assert.equal(saturated.counters.surfaceChanges,initialDiagnostics.counters.surfaceChanges+1);
+  assert.deepEqual(saturated.events.find(e=>e.type==='failure' && e.fatal),terminal);
+  assert.ok(saturated.events.length<=96);
   await directPointer(b,'retry-terrain');await currentTerrain(b);
   assert.equal(await b.js('ownerMaps.length'),2);
+  const retried=await b.js('owner.diagnostics.report()');
+  const newAttempt=retried.current.events.filter(e=>e.type==='lifecycle').at(-1);
+  assert.ok(newAttempt.ownerAttempt>terminal.ownerAttempt);
+  assert.equal(newAttempt.lifecycle,'active');
+  assert.equal(retried.lastFailure.events.at(-1).ownerAttempt,terminal.ownerAttempt);
+  assert.ok(retried.current.events.some(e=>e.type==='intent' && e.trigger==='retry'));
+  t.diagnostic(JSON.stringify({exportBefore:initialDiagnostics.counters,
+    exportRecovered:recoveredDiagnostics.counters,exportFailed:saturated.counters,
+    terminal:{trigger:terminal.trigger,ownerAttempt:terminal.ownerAttempt,draw:terminal.draw},
+    retryOwnerAttempt:newAttempt.ownerAttempt}));
   // A failed explicit retry latches too; no recursive retry loop.
   await b.js(`observedTerrain.getCanvas().dispatchEvent(new Event('webglcontextlost',{cancelable:true}));`);
   await sleep(500);
@@ -708,6 +747,7 @@ test('built owner lifecycle: hidden return, manual Return, route loading and uns
   const {f,b}=await ownerTerrainFixture(t);
   await click(b,'fly');await currentTerrain(b);await seek(b,210);await currentTerrain(b);
   const original=await b.js(`window.ownerOriginalMap=observedTerrain;owner.distance`);
+  const initialDiagnostics=await b.js('owner.diagnostics.report().current');
   const target=(await b.cmd('Target.getTargets')).targetInfos.find(t=>t.url===f.base);
   const other=await b.cmd('Target.createTarget',{url:'about:blank'});
   await until(()=>b.js('document.hidden'));await sleep(600);
@@ -735,6 +775,13 @@ test('built owner lifecycle: hidden return, manual Return, route loading and uns
   assert.equal(await b.js(`document.getElementById('terrain').dataset.frame??null`),null);
   await ready(b);await currentTerrain(b);
   assert.equal(await b.js('observedTerrain===ownerOriginalMap&&ownerMaps.length===1'),true);
+  const rebound=await b.js('owner.diagnostics.report().current');
+  const binding=rebound.events.filter(e=>e.trigger==='bind').at(-1);
+  assert.ok(binding);assert.equal(binding.route,'rwgps-57873112');
+  assert.equal(binding.ownerAttempt,initialDiagnostics.events.find(e=>e.type==='lifecycle').ownerAttempt);
+  assert.ok(binding.binding>1);assert.equal(binding.lifecycle,'active');assert.equal(binding.marker,'pending');
+  assert.equal(rebound.counters.surfaceChanges,initialDiagnostics.counters.surfaceChanges,
+    'Route loading CSS changes are not adapter lifecycle surface handoffs');
   const seekState=await b.js(`document.getElementById('seek').value=600;
     document.getElementById('seek').dispatchEvent(new Event('input'));
     ({surface:getComputedStyle(document.getElementById('terrain')).visibility,
@@ -783,6 +830,13 @@ test('built owner lifecycle: finite marker outage falls back once without pausin
   assert.equal(failed.surface,'hidden');assert.equal(failed.removals,1);assert.equal(failed.maps,1);
   assert.ok(failed.distance>failed.before&&failed.retry);assert.equal(failed.fallback,failed.distance);
   assert.equal(failed.playing,'Pause route preview');
+  const terminal=await b.js('owner.diagnostics.report().lastFailure.events.at(-1)');
+  assert.equal(terminal.trigger,'tick');assert.equal(terminal.lifecycle,'failed');
+  assert.equal(terminal.reason,'Terrain did not recover · current 2D route remains available.');
+  assert.ok(terminal.outageMs>=12000 || terminal.settledMs>=2500);
+  assert.equal(terminal.proof.current,false);
+  t.diagnostic(JSON.stringify({exportTerminal:{trigger:terminal.trigger,
+    outageMs:terminal.outageMs,settledMs:terminal.settledMs,request:terminal.request,draw:terminal.draw}}));
   await sleep(500);assert.equal(await b.js('ownerRemovals'),1);
   await directPointer(b,'retry-terrain');await currentTerrain(b);
   assert.equal(await b.js('ownerMaps.length'),2);

@@ -18,9 +18,26 @@ const reasons = [
   'Tile/source request error; renderer may recover.',
   'initial-paint','render-gate','manual-view','owner-relocation','owner-reset',
   'owner-no-draw','owner-size-changed','owner-marker-off-ink',
+  'lifecycle','Terrain did not recover · current 2D route remains available.',
+  'Selected marker geometry identity does not match the route binding.', 'Selected route camera unavailable.',
 ];
 const events = ['start','route','camera','layout','visibility','initializing','sdk-loading','sdk-ready',
-  'renderer-created','style-ready','source','tile-error','status','surface','fallback-rejected','route-detach','failure','dispose'];
+  'renderer-created','style-ready','source','tile-error','status','surface','fallback-rejected','route-detach','failure','dispose',
+  'lifecycle','marker','quality','policy','intent'];
+const triggers = ['enable','enter','retry','disable','exit','tick','visibility','bind','request',
+  'renderer-ready','renderer-failed','work','inspection','quality','draw','verify','presented'];
+const lifecycles = ['disabled','initializing','active','failed','disposed'];
+const markers = ['pending','verified','unavailable'];
+const counterKeys = ['lifecycleChanges','surfaceChanges','markerChanges','qualityChanges',
+  'draws','verificationChecks','verifiedChecks','presentationReceipts','requestInvalidations','rejectedEvents'];
+const counters = input => Object.fromEntries(counterKeys.map(k=>[k,number(input?.[k])]));
+const presentationNotes = 'Counters are session policy/callback observations, not CSS changes or compositor frames. '+
+  'surfaceChanges counts accepted lifecycle handoffs (legacy logs may include frame handoffs). '+
+  'attempt is mount-local; ownerAttempt distinguishes owner mounts/retries. Binding changes identify route revisions without exporting identity. '+
+  'request/requestInvalidations include owner updates and internal rechecks; sequence counts adapter paints, not a second owner clock. '+
+  'outageMs/settledMs are active policy time; null outageMs means no active outage when a policy state is present. '+
+  'Missing evidence/legacy counters are unknown. retained-proof is historical, never current. '+
+  'lastFailure is current-session failure history, priorFailure is retained from another session; neither describes the live view.';
 const routes = ['rwgps-57874121','rwgps-57873183','rwgps-57874024','rwgps-57873112',
   'rwgps-57873019','rwgps-57874050','rwgps-57874076'];
 const pick = (v, values) => values.includes(v) ? v : 'unknown';
@@ -58,9 +75,28 @@ function fields(input={}) {
     width:number(input.width,100000),height:number(input.height,100000),dpr:number(input.dpr,100),
     proof:publicProof(input.proof),
     sequence:number(input.sequence),renderSequence:number(input.renderSequence),bindingGeneration:number(input.bindingGeneration),
+    trigger:pick(input.trigger,triggers),
+    evidence:pick(input.evidence,['current-draw','retained-draw','retained-proof','unknown']),
+    lifecycle:pick(input.lifecycle,lifecycles),previousLifecycle:pick(input.previousLifecycle,lifecycles),
+    marker:pick(input.marker,markers),previousMarker:pick(input.previousMarker,markers),
+    detail:pick(input.detail,['unknown','verified','warning']),
+    previousDetail:pick(input.previousDetail,['unknown','verified','warning']),
+    accepted:typeof input.accepted==='boolean'?input.accepted:null,
+    hidden:typeof input.hidden==='boolean'?input.hidden:null,
+    inspecting:typeof input.inspecting==='boolean'?input.inspecting:null,
+    working:typeof input.working==='boolean'?input.working:null,
+    ownerAttempt:number(input.ownerAttempt),attempt:number(input.attempt),binding:number(input.binding),
+    request:number(input.request),draw:number(input.draw),verification:number(input.verification),
+    exposureGeneration:number(input.exposureGeneration),outageMs:number(input.outageMs),
+    settledMs:number(input.settledMs),
+    eventAttempt:number(input.eventAttempt),eventBinding:number(input.eventBinding),
+    eventRequest:number(input.eventRequest),eventDraw:number(input.eventDraw),
+    eventVerification:number(input.eventVerification),eventExposureGeneration:number(input.eventExposureGeneration),
     gate:Object.fromEntries(['framed','aligned','markerVisible','road']
       .filter(k=>typeof input.gate?.[k]==='boolean').map(k=>[k,input.gate[k]])),
   };
+  // Old proof is useful history, never proof of this event's current position.
+  if(input.evidence==='retained-proof' && input.proof)out.proof.current=false;
   // Absent evidence stays absent; no wholesale object copying, including on restore.
   return Object.fromEntries(Object.entries(out).filter(([key])=>Object.hasOwn(input,key)));
 }
@@ -93,13 +129,20 @@ function restore(raw) {
     return {seq,ms,type:e.type,...fields(e)};
   });
   // Re-project even well-formed persisted data: local storage is untrusted.
-  return {schema:1,session:value.session,started:value.started,context:context(value.context),events:timeline};
+  const projected={schema:1,session:value.session,started:value.started,context:context(value.context),events:timeline,
+    ...(value.presentationContract===1 && {presentationContract:1,counters:counters(value.counters)})};
+  // Sanitization can expand short invalid values into explicit unknowns. The
+  // retained representation must obey the byte bound too; never silently load
+  // an oversized projection or rewrite untrusted storage to make it fit.
+  if(new TextEncoder().encode(JSON.stringify(projected)).byteLength>diagnosticLimits.bytes)throw Error('invalid');
+  return projected;
 }
 export function createMapDiagnostics({storage=()=>globalThis.localStorage,now=()=>performance.now(),
   started=Date.now(),session=Array.from({length:32},()=>Math.floor(Math.random()*16).toString(16)).join(''),environment={},
   onStorage=()=>{}}={}) {
   const start=now(), timeline=[];
-  let seq=0,lastMs=0,prior=null,lastFailure=null,latestFallback,storageState='available';
+  let seq=0,lastMs=0,prior=null,lastFailure=null,latestFallback,terminal,storageState='available';
+  const totals=Object.fromEntries(counterKeys.map(k=>[k,0])),samples=new Map(),latest=new Map();
   try {
     const target=storage();
     if(!target)throw Error('unavailable');
@@ -110,18 +153,50 @@ export function createMapDiagnostics({storage=()=>globalThis.localStorage,now=()
   const env=context(environment);
   const current=()=>{
     const events=timeline.slice();
-    // Power-of-two samples can all be terrain reentries. Keep one extra
-    // accepted outline, in sequence, even if unrelated events aged it out.
-    if(latestFallback && !events.includes(latestFallback)) {
-      if(events.length===diagnosticLimits.events)events.splice(12,1);
-      events.push(latestFallback);
-      events.sort((a,b)=>a.seq-b.seq);
-    }
-    return {schema:1,session,started,context:env,events};
+    // Pin the actual terminal cause, not just a sampled prior successful proof.
+    const pins=[latestFallback,terminal,...latest.values()].filter(Boolean);
+    for(const e of pins)if(!events.includes(e))events.push(e);
+    events.sort((a,b)=>a.seq-b.seq);
+    const value={schema:1,session,started,context:env,presentationContract:1,counters:{...totals},events};
+    const evict=()=>{
+      let i=events.findIndex((e,i)=>i>=12 && !pins.includes(e) && i<events.length-1);
+      if(i<0)i=events.findIndex((e,i)=>!pins.includes(e) && i<events.length-1);
+      if(i<0)return false;
+      events.splice(i,1);return true;
+    };
+    while(events.length>diagnosticLimits.events)if(!evict())break;
+    while(new TextEncoder().encode(JSON.stringify(value)).byteLength>diagnosticLimits.bytes)
+      if(!evict())break;
+    return value;
   };
   function record(type,data={}) {
     if(!events.includes(type))return;
     const event={seq:++seq,ms:lastMs=Math.max(lastMs,Math.round(now()-start)),type,...fields(data)};
+    const increment=k=>{totals[k]=Math.min(1e12,totals[k]+1);};
+    if(type==='surface')increment('surfaceChanges');
+    if(['lifecycle','marker','quality','policy'].includes(type)) {
+      if(event.accepted===false)increment('rejectedEvents');
+      if(event.accepted===true) {
+        if(event.lifecycle!==event.previousLifecycle)increment('lifecycleChanges');
+        if(event.marker!==event.previousMarker)increment('markerChanges');
+        if(event.detail!==event.previousDetail)increment('qualityChanges');
+        const key={draw:'draws',verify:'verificationChecks',presented:'presentationReceipts',request:'requestInvalidations'}[event.trigger];
+        if(key)increment(key);
+        if(event.trigger==='verify' && event.marker==='verified')increment('verifiedChecks');
+      }
+      latest.set(type,event);
+      if(event.trigger==='verify')latest.set('verification',event);
+      // Counts are exact callback/policy observations, NOT compositor frames or
+      // CSS visibility changes. Only finite sampled events enter the ring.
+      const sample=samples.get(type)??{count:0,ms:-Infinity};
+      sample.count++;
+      const keep=type==='lifecycle' || sample.count<=4 ||
+        Number.isInteger(Math.log2(sample.count)) || event.ms-sample.ms>=500;
+      samples.set(type,sample);
+      if(!keep)return;
+      sample.ms=event.ms;
+    }
+    if(type==='failure' && event.fatal===true)terminal=event;
     if(type==='surface') {
       if(event.state==='outline')latestFallback=event;
       if(event.count>4 && !Number.isInteger(Math.log2(event.count)))return;
@@ -150,10 +225,10 @@ export function createMapDiagnostics({storage=()=>globalThis.localStorage,now=()
   record('start');
   return {record,failure,
     report:()=>({schema:1,localOnly:true,networkStatus:'Only observed SDK HTTP statuses; absent/CORS timing is unknown.',
-      storage:storageState,current:current(),priorFailure:prior,lastFailure}),
+      presentationNotes,storage:storageState,current:current(),priorFailure:prior,lastFailure}),
     json:()=>JSON.stringify({schema:1,localOnly:true,
       networkStatus:'Only observed SDK HTTP statuses; absent/CORS timing is unknown.',
-      storage:storageState,current:current(),priorFailure:prior,lastFailure},null,2),
+      presentationNotes,storage:storageState,current:current(),priorFailure:prior,lastFailure},null,2),
   };
 }
 
