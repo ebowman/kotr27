@@ -1,5 +1,190 @@
 # Route flyover
 
+## Terrain presentation policy contract — kotr27-oan.1
+
+`js/terrain-presentation-state.mjs` is a pure, non-integrated policy module.
+`tests/terrain-presentation-state.mjs` is its executable contract, **not**
+browser/native-renderer qualification. This section supersedes historical
+always-visible-marker/per-frame-whole-view-fallback requirements below. No
+production adapter, owner, release allowlist or scheduling changes occur here.
+
+### Approved presentation and ownership
+
+Keep active Mapbox visible through transient marker/route-ink mismatch. Hide the
+unverified rider (and any unverified companion overlay); never retain stale
+route/position proof. After **400 ms of active pending recovery**, show
+“Updating position”. A verified-but-not-yet-presented candidate does not clear
+that warning or the outage. The profile, HUD, simulation and current 2D model
+remain responsive to the sole authoritative owner clock, independent of this
+policy. The 2D surface must always use that owner's **current** data, not a
+stored fallback snapshot in the policy.
+
+The three axes are independent:
+
+* Lifecycle: `disabled`, `initializing`, `active`, `failed`, `disposed`.
+  Disabled/initializing/failed/disposed select current2D; active selects terrain.
+  `renderer-ready` means an actually usable base renderer, not style/source
+  readiness alone, and enters terrain once even if marker verification is
+  pending. A genuine renderer/resource-budget failure or expired recovery
+  latches failure and releases that attempt once. No automatic retry/remount.
+* Marker: `unavailable` outside live follow presentation or during deliberate
+  inspection; otherwise `pending` or `verified`. A verified candidate permits
+  exposing only the currently remeasured marker. `presented` separately records
+  usable progress; it does not manufacture verification.
+* Detail: `unknown`, `verified`, `warning`. Quality updates cannot hide terrain,
+  create marker proof, clear recovery, or fail a renderer.
+
+Only lifecycle transitions produce `select-surface` effects (`terrain` or
+`current2D`). Frame/draw/verification/source/request/binding/quality changes
+produce none. Selecting a surface already selected is unnecessary: a cold
+initialization failure releases its renderer without a redundant 2D switch.
+The owner applies `start-renderer`, `release-renderer` and `select-surface`;
+marker/status UI is a projection of state. Initial state already means current2D.
+
+### Small event interface and fencing
+
+`createTerrainPresentationState(now)` creates state.
+`transitionTerrainPresentation(state, event)` returns `{state, actions, accepted}`
+without mutating input; rejected late events retain the original state.
+Malformed sequences/identity/booleans, unknown events and backwards current
+time throw rather than silently succeeding.
+
+* `enable {identity, request}` from disabled; `retry` with the same fields from
+  failed; `enter` from disposed. Each creates a new attempt and binding.
+  Explicit `disable`/`exit` stop live work. Thus retry, off/on and exit/reentry
+  are the only recovery paths. These are synchronous owner intents, not async
+  renderer callbacks.
+* `bind {attempt, binding, identity, request}` accepts a strictly newer binding
+  only on a live attempt. It hides old overlays without a surface switch,
+  invalidates clock callbacks, retains the attempt and existing hard outage
+  budget, and starts source work. It never revives a failed attempt.
+* `request {attempt, binding, identity, request}` accepts a strictly increasing
+  owner request within a binding. Increment for any pose, seek, camera,
+  viewport/DPR or overlay invalidation, not just distance changes. Rebinding
+  may restart request numbering. Drawing/verification numbering remains
+  monotonic within the attempt.
+* `renderer-ready`, `renderer-failed`, `work {working}`, `inspection {inspecting}`,
+  `quality {detail}`, `draw {draw}`,
+  `verify {draw, verification, exposureGeneration, verified}` and
+  `presented {draw, verification, exposureGeneration}` all require the current
+  `{attempt, binding, identity, request}` envelope. Full identity compares
+  **routeId, revisionId, geometrySha256**. Source/camera work has `working:true`;
+  settled work has `false`. A renderer-global failure must be reported against
+  the live owner envelope; a delayed obsolete-route callback is not that event.
+* `draw` records an actual, strictly newer renderer draw and invalidates prior
+  marker proof. `verify` requires that exact actual draw and a strictly newer
+  verification sequence. `verified:true` is the adapter's **fresh actual
+  measurement**, retaining full colour/depth/identity checks and ≤1.5 CSSpx
+  actual stroke tolerance for exposed follow markers. Requests, cache hits,
+  source-ready, quality-ready, projected geometry or an earlier route proof
+  are never sufficient. This module stores no pixels, coordinates or payload.
+  An adapter can remeasure a new request against the same retained actual draw;
+  it must not simply relabel old proof with a new request/verification number.
+* `verify` also captures the current `exposureGeneration` **at measurement
+  time**, never at delayed delivery. Both edges of hide/show and enter/leave
+  inspection advance this generation, even when attempt, binding, request and
+  actual draw are unchanged. Undelivered pre-transition or suspended-period
+  verification is rejected, regardless of its verification sequence. Fresh
+  post-transition remeasurement can still qualify the same actual draw; do
+  not restamp an earlier measurement with the new generation.
+* A candidate contains only the fence, draw, verification, exposureGeneration
+  and sampled time.
+  `presented` must match this still-current, single-use candidate after a later
+  composition opportunity. Same-sample-time acknowledgements are rejected.
+  Request/draw/failed verification/rebind/visibility/inspection invalidates the candidate;
+  superseded receipts cannot reset recovery, including on the same draw.
+
+### Owner/adapter handoff, not a second scheduler
+
+The next children must provide a shared idempotent **start-of-frame checkpoint**
+before either the owner's RAF or the adapter's RAF mutates pose/marker/camera.
+At that checkpoint acknowledge a candidate only if it survived the preceding
+browser composition opportunity, still current and exposed. A render callback
+by itself is not a composition acknowledgement. A later clock sample alone is
+also not browser paint evidence: the integration owns this observation.
+
+For **owner-first** ordering: checkpoint → new owner request/pose → actual draw
+→ fresh verification → composition → next checkpoint acknowledgement.
+For **renderer-first** ordering: checkpoint → draw/verification → new owner
+request (invalidates earlier candidate) → synchronous adapter handoff remeasures
+the new marker against retained actual drawn ink → composition → checkpoint.
+This second same-draw verification is explicitly supported. If the new camera
+or marker cannot qualify against that actual draw, hide it and obtain another
+draw, without clearing recovery. Camera work must not erase every valid
+candidate before composition indefinitely. That handoff must use the retained
+draw's actual projection/ink, not a camera matrix changed since that draw.
+Stage camera application for its corresponding draw where necessary; do not
+invalidate the usable canvas on every owner callback before it can compose.
+Do not solve ordering by freezing
+simulation, exposing an old owner position, treating every GPU success as
+progress, or accepting permanent marker suppression.
+
+The two RAF traces exercise this protocol over 200 frames each. They establish
+the policy's usable interface, not that the current adapter implements it:
+actual DOM/ink/paint evidence and both RAF orders remain next-child integration
+and later browser acceptance obligations.
+
+### Exact active-time rules
+
+Use existing `flyoverLimits.loadMs = 12000` and `coverageMs = 2500`, imported
+without modifications. Cold initialization/first usable presentation has the
+12s active bound. After the first presented verified marker, an outage has the
+12s hard active bound and a 2.5s **continuous settled** bound, whichever expires
+first. `work:true` resets only the settled counter, never the hard counter.
+Binding and source/camera churn cannot extend the hard bound. A successful
+intermediate draw, even repeatedly verified, does not reset either bound.
+Only acknowledged presented progress ends an outage. A later invalidation
+starts another outage; these are usable-view bounds, not a maximum ride duration.
+Resource/request/cache lifetime ceilings remain adapter-owned and unchanged.
+
+Time is supplied only by fenced `tick {now, attempt, clockGeneration}` events
+using a monotonic millisecond clock. **Sample tick before every externally
+timed input**, including visibility, work transitions and presentation receipts;
+events following that tick execute synchronously at that sample. At exactly a
+deadline (`>=`, not `>`), tick fails the attempt before a receipt can forgive it.
+`terrainPresentationTiming(state)` returns `{updatingPosition, wakeAfterMs}`:
+the next warning/deadline wake, or null when suspended/healthy/terminal. The
+existing owner must arrange that wake even if no render/source callback arrives;
+the module creates no timers, RAFs or second playback clock.
+
+`visibility {hidden}` invalidates candidates and increments clockGeneration.
+On hide: sample tick, then mark hidden and cancel the wake. On show: sample tick
+**while still hidden**, then mark visible and schedule the remaining wake.
+This excludes the entire hidden interval without catchup. Callbacks capture
+attempt and clockGeneration; cancelled callbacks after hide/show/rebind/retry
+are rejected. Suspend overlay exposure while hidden even if diagnostic marker
+state is pending. A renderer-ready notification received hidden needs a fresh
+visible usability check, not resurrection of pre-hide proof.
+
+Explicit manual/offscreen `inspection:true` suspends follow-marker recovery
+and warning while active, without forgiving an existing outage. Returning to
+follow requires new verification and resumes the remaining budget. Inspection
+does not suspend cold renderer initialization; quality warnings alone never
+start an outage. Merely losing a follow rider offscreen is **not** intentional
+inspection. Fatal failure still latches while hidden or inspecting.
+
+Validation for this isolated contract: `node --test
+tests/terrain-presentation-state.mjs`, syntax checks of the two new modules,
+and `git diff --check`. Browser scheduling can delay a wake until the next
+available callback; no budget is enlarged to compensate. Composition receipts
+must be conservatively withheld if the integration cannot establish exposure.
+
+Corrected candidate validation: focused policy tests **20/20**, existing
+`node --test tests/route-flyover.mjs` **55/55**, both new-module
+`node --check` commands and `git diff --check` passed. The first focused run
+rejected an invalid test receipt (`draw:0`) in the cold hidden-state fixture;
+the fixture now uses a well-formed, unproven receipt and verifies rejection.
+Independent review then found delayed **verification** (rather than just
+delayed presentation) could cross visibility/inspection transitions. Four new
+regressions reproduced that failure before the fix: measurements captured
+before or during either suspension were accepted after resume. The
+exposure-generation correction rejects those measurements and their receipts,
+preserves the remaining budget, and permits fresh same-draw verification and
+presented recovery. Combined command
+`node --test tests/terrain-presentation-state.mjs tests/route-flyover.mjs`
+passes **75/75**. No production integration or native-browser result is
+claimed; fresh independent review is pending.
+
 ## Visible riding telemetry — kotr27-dwy, 2026-12-01
 
 ### Review correction — current candidate
