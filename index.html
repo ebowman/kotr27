@@ -76,6 +76,7 @@
     <div class="player-status glass">
       <span class="status-dot" aria-hidden="true"></span>
       <span id="terrain-status" role="status">Route outline · 2D preview</span>
+      <button id="retry-terrain" type="button" hidden>Retry terrain</button>
       <span id="ride-notice" role="status">Paused</span>
       <span id="player-storage-notice" role="status"></span>
     </div>
@@ -139,6 +140,7 @@
         </fieldset>
         <fieldset><legend>Playback</legend>
           <p class="sheet-note">Estimates at 75% FTP, not live readings. Bike + kit: 12 kg.</p>
+          <p class="sheet-note">Terrain stays visible while position is checked; the map rider may briefly disappear. The profile and ride values keep moving. If terrain fails, use Retry terrain or keep riding in 2D.</p>
           <div class="sheet-actions"><label class="check"><input id="offline" type="checkbox"> 2D map only</label><button id="restart">Restart ride</button></div>
         </fieldset>
         <fieldset class="map-diagnostics"><legend>Map diagnostics</legend>

@@ -79,7 +79,40 @@ document.addEventListener('click',event=>{
 let presentedSeconds;
 let selectedChapterId, highlightedChapterId, insights, lastHUD = -Infinity;
 const mode = 'explore';
-let terrainReady = false, terrainFailure;
+let terrainReady = false, terrainFailure, terrainPhase = 'disabled', terrainBindingPending = false;
+// Startup has no adapter yet. Once mounted, its policy is the sole lifecycle
+// authority; status messages and individual marker checks never select a map.
+function presentTerrain() {
+  const state = terrainHandle?.presentation;
+  if (state?.lifecycle === 'failed') terrainFailure ??= 'Terrain did not recover.';
+  const lifecycle = terrainFailure ? 'failed' : state?.lifecycle ?? terrainPhase;
+  const active = lifecycle === 'active' && inPlayer && !$('offline').checked &&
+    !routeLoading && !terrainBindingPending && !!analysis;
+  terrainReady = active;
+  $('player').classList.toggle('online',active);
+  $('terrain').style.visibility = active ? 'visible' : 'hidden';
+  $('terrain').dataset.surface = active ? 'terrain' : 'outline';
+  $('terrain').setAttribute('aria-hidden',String(!active));
+  $('player-map').style.visibility = active ? 'hidden' : 'visible';
+  $('player-map').setAttribute('aria-hidden',String(active || !analysis));
+  $('retry-terrain').hidden = !terrainFailure || !inPlayer || $('offline').checked;
+  $('retry-terrain').disabled = routeLoading || !analysis;
+  if (!active && analysis && projection) frameFallback();
+  cameraControls(active);
+  const status = routeLoading || terrainBindingPending && !terrainFailure && !$('offline').checked ? 'Loading selected route…' :
+    !analysis ? 'Selected route unavailable · return to Routes' :
+    $('offline').checked ? '2D route preview · terrain off' :
+    lifecycle === 'failed' ? `Terrain unavailable · ${terrainFailure} · 2D route preview. Retry terrain to try again.` :
+    lifecycle === 'initializing' ? 'Loading terrain · 2D route ready' :
+    active ? state?.updatingPosition ? 'Updating position' :
+      manual ? 'Manual terrain view · Return to rider to follow' :
+      state?.marker === 'verified' && state.detail === 'warning' ?
+        'Terrain detail unverified · exploration available' : 'Approximate terrain' :
+    '2D route preview';
+  // No per-frame live-region mutations, and no claim that a pending map marker
+  // represents the position. The accessible profile/HUD retain the owner clock.
+  text('terrain-status',status);
+}
 let diagnosticCameraAt=-Infinity;
 const rideCamera = createRideCamera();
 function cameraControls(available = terrainReady) {
@@ -99,6 +132,7 @@ for (const [id,delta] of [['zoom-nearer',.5],['zoom-farther',-.5]])
 for (const [view] of rideViews)
   $(`view-${view}`).addEventListener('click',()=>{
     if (!terrainReady) return;
+    terrainHandle?.checkpoint();
     rideCamera.setView(view);cameraControls();frameRoute('follow');
   });
 let manual = false;
@@ -303,6 +337,7 @@ function renderInsights() {
   highlightSection(insights.selected);
 }
 function frameRoute(value) {
+  terrainHandle?.checkpoint();
   if (!analysis) return;
   diagnostics.record('camera',{camera:value,view:rideCamera.view,zoom:rideCamera.zoom});
   camera = value;
@@ -388,6 +423,7 @@ function showRiderErrors(rider) {
   text('rider-errors',rider.issues?.map(issue=>issue.message.replace(/, or leave .* blank\.$/,'.')).join(' ') || '');
 }
 function buildModel(originM = distance) {
+  terrainHandle?.checkpoint();
   scheduler = undefined;simulation = undefined;
   if (!analysis) {renderCockpit();return;}
   const rider = draftRider();
@@ -407,6 +443,7 @@ function buildModel(originM = distance) {
   renderCockpit();
 }
 function updatePosition(force = false) {
+  terrainHandle?.checkpoint();
   if (!analysis) return;
   if (force) manual = false;
   returnRider.hidden = !manual && camera === 'follow';
@@ -448,8 +485,10 @@ function updatePosition(force = false) {
   $('cockpit').dataset.distance = String(distance);
   const sectionPadding = camera === 'section' ? surfacePadding(16,24) : undefined;
   terrainHandle?.update(snapshot(),force,{sectionPadding});
+  presentTerrain();
 }
 function pause() {
+  terrainHandle?.checkpoint();
   cancelScrub(false);
   scheduler?.pause();
   playing = false;cancelAnimationFrame(frame);
@@ -461,6 +500,8 @@ function pause() {
 }
 function tick(time) {
   if (!playing || !inPlayer) return;
+  // Acknowledge the preceding composition BEFORE advancing the owner model.
+  terrainHandle?.checkpoint(time);
   const {previous,current,alpha,notice:late} = scheduler.frame(time);
   // Interpolate only the adjacent fixed model steps, never extrapolate using
   // watts, speed or a second travel clock. All spatial consumers use this value.
@@ -475,17 +516,18 @@ function tick(time) {
 }
 function stopTerrain(resetFailure=true) {
   diagnostics.record('dispose',{owner:'owner'});
-  terrainDeadline?.();
+  // Superseding a route while the SDK is still loading is not a new budget.
+  if(resetFailure || terrainHandle || terrainFailure)terrainDeadline?.();
   if(resetFailure)terrainFailure=undefined;
   else if(terrainHandle?.disposed)terrainFailure??='Renderer lifetime ended.';
-  terrainReady = false;
-  cameraControls(false);
+  terrainPhase = 'disabled';
+  terrainBindingPending = false;
   manual = false;returnRider.hidden = camera === 'follow';
-  $('player').classList.remove('online');
   terrainController?.abort();terrainController = undefined;
   terrainHandle?.dispose();terrainHandle = undefined;
-  $('terrain').replaceChildren();$('terrain').style.visibility = 'hidden';
+  $('terrain').replaceChildren();
   for (const key of ['frame','pose','renderSequence','distance','requests','uniqueRequests','camera','input']) delete $('terrain').dataset[key];
+  presentTerrain();
 }
 // Fit only the existing SVG into genuinely unobscured space. This neither
 // moves the HUD nor changes the selected native camera/view/zoom.
@@ -521,43 +563,58 @@ async function terrain() {
   if (!inPlayer) {stopTerrain();return;}
   if ($('offline').checked) {
     stopTerrain();
-    $('terrain-status').textContent = '2D route preview · terrain off';
     return;
   }
   if (!analysis) return;
   if(terrainFailure) {
-    text('terrain-status','Terrain unavailable · turn terrain off and on to explicitly enable again.');
+    terrainBindingPending=false;
+    presentTerrain();
     return;
   }
   const request=generation, selectedAnalysis=analysis;
   const controller = terrainController ?? new AbortController();
   terrainController = controller;
-  const current=()=>!controller.signal.aborted && terrainController===controller &&
-    generation===request && analysis===selectedAnalysis && inPlayer && !$('offline').checked;
-  const status = text => {if (current()) $('terrain-status').textContent = text;};
+  const ownsAttempt=()=>!controller.signal.aborted && terrainController===controller &&
+    inPlayer && !$('offline').checked;
+  const current=()=>ownsAttempt() && generation===request && analysis===selectedAnalysis;
   // The current first-party surface is already usable while the SDK/source
   // initializes; fit its real marker before any asynchronous renderer work.
   frameFallback();
-  status('Loading terrain · 2D route ready');
+  terrainPhase='initializing';
+  presentTerrain();
   diagnostics.record('initializing',{owner:'owner',route:selected,camera,view:rideCamera.view});
   $('provider-credit').hidden = false;
-  // The reused SDK loader itself has no timeout. Bound this prototype request.
-  const deadline = setTimeout(() => {
-    finishDeadline();
-    if(!current())return;
-    status('Terrain unavailable · 2D route preview');
-    terrainFailure='Renderer initialization timed out.';
-    ownerFailure(terrainFailure);stopTerrain(false);
-  },15000);
-  const finishDeadline=()=>{
-    clearTimeout(deadline);controller.signal.removeEventListener('abort',finishDeadline);
-    if(terrainDeadline===finishDeadline)terrainDeadline=undefined;
-  };
-  terrainDeadline?.();terrainDeadline=finishDeadline;
-  controller.signal.addEventListener('abort',finishDeadline,{once:true});
+  // Bound cold entry including async import/SDK work, which precedes the
+  // adapter's own watchdog. Stop at actual base-renderer availability, not a
+  // source/status notification. Hidden time and route changes cannot reset it.
+  // After entry, only the adapter owns load/coverage recovery and route gaps.
+  if(!terrainHandle && !terrainDeadline) {
+    let deadline, remaining=flyoverLimits.loadMs, sampled=performance.now(), hidden=document.hidden;
+    const checkDeadline=()=>{
+      if(terrainDeadline!==finish)return;
+      const now=performance.now();
+      if(!hidden)remaining-=now-sampled;
+      sampled=now;hidden=document.hidden;
+      clearTimeout(deadline);
+      if(remaining<=0) {
+        finish();
+        terrainFailure='Renderer initialization timed out.';
+        ownerFailure(terrainFailure);stopTerrain(false);
+      } else if(!hidden)deadline=setTimeout(checkDeadline,remaining);
+    };
+    const finish=()=>{
+      clearTimeout(deadline);
+      document.removeEventListener('visibilitychange',checkDeadline);
+      if(terrainDeadline===finish)terrainDeadline=undefined;
+    };
+    terrainDeadline=finish;
+    document.addEventListener('visibilitychange',checkDeadline);
+    checkDeadline();
+  }
+  const finishDeadline=terrainDeadline??(()=>{});
   try {
     const { mountRouteTerrain } = await import('../../js/route-terrain-view.mjs');
-    if (!current()) {finishDeadline();return;}
+    if (!current()) return;
     const binding={
       container:$('terrain'),analysis:selectedAnalysis,snapshot:snapshot(),signal:controller.signal,
       onDiagnostic:(type,data)=>type==='failure'?diagnostics.failure(data):diagnostics.record(type,data),
@@ -569,44 +626,31 @@ async function terrain() {
         }
       },
       onSurface:({surface,snapshot:s})=>{
-        const reject=reason=>{
-          diagnostics.record('fallback-rejected',{owner:'owner',reason});return false;
-        };
-        if(!current())return reject('Fallback owner no longer current.');
-        if(s.identity.geometrySha256!==analysis.identity.geometrySha256)return reject('Fallback geometry mismatch.');
-        if(s.distanceM!==distance)return reject('Fallback position mismatch.');
-        if(Number($('outline-rider')?.dataset.distance)!==distance)return reject('Fallback marker mismatch.');
-        if(surface==='outline' && !frameFallback())return reject('Fallback viewport unavailable.');
-        const changed=$('terrain').dataset.surface!==surface;
-        $('terrain').dataset.surface=surface;
-        if(surface==='outline')status('2D route preview · terrain ink recovering');
-        else if(changed)status('Terrain route visible · detail verifying');
+        if(!ownsAttempt())return false;
+        if(surface==='terrain' && (!current() || terrainFailure ||
+          ['routeId','revisionId','geometrySha256'].some(key=>s.identity[key]!==analysis.identity[key])))return false;
+        // Lifecycle-only callback. A failure during route loading still belongs
+        // to this attempt, not the detached route. Never draw its old snapshot.
+        terrainPhase=surface==='terrain'?'active':'failed';
+        finishDeadline();
+        if(surface==='outline')terrainFailure??='Terrain did not recover.';
+        presentTerrain();
         return true;
       },
       onManual:()=>{
         if (!current()) return;
         diagnostics.record('camera',{camera:'manual',view:rideCamera.view});
-        manual = true;returnRider.hidden = false;cameraControls();
+        manual = true;returnRider.hidden = false;presentTerrain();
       },
       onStatus:(state,reason) => {
-        if (!current()) return;
+        if (!ownsAttempt() || state!=='unavailable' && !current()) return;
         diagnostics.record('status',{owner:'owner',state,reason});
-        if (state === 'ready' || state === 'available') {
-          finishDeadline();terrainReady = true;$('player').classList.add('online');
-          cameraControls(true);
-          status(state === 'available' ? reason : manual ? 'Manual terrain view' : 'Approximate terrain');
-        }
-        if (state === 'verifying') {
-          status(reason);
-        }
         if (state === 'unavailable') {
           terrainFailure=reason;
           finishDeadline();
-          terrainReady = false;$('player').classList.remove('online');
-          cameraControls(false);
           manual = false;returnRider.hidden = camera === 'follow';
-          status(`Terrain unavailable · ${reason} · 2D route preview`);
         }
+        presentTerrain();
       },
     };
     if (terrainHandle) {
@@ -616,18 +660,25 @@ async function terrain() {
         finishDeadline();
         terrainFailure='Renderer lifetime ended.';
         ownerFailure(terrainFailure);
-        status('Terrain unavailable · turn terrain off and on to explicitly enable again.');
       }
+      terrainBindingPending=false;
       updatePosition(true);
       return;
     }
     const handle = await mountRouteTerrain(binding);
-    if (!current()) {finishDeadline();handle?.dispose();}
-    else {terrainHandle = handle;updatePosition(true);}
+    if (!current()) handle?.dispose();
+    else {
+      terrainHandle = handle;
+      terrainBindingPending=false;
+      if(!handle) {
+        finishDeadline();
+        terrainFailure??='Renderer unavailable.';
+      }
+      updatePosition(true);
+    }
   } catch (error) {
-    finishDeadline();
     if (!current()) return;
-    status(`Terrain unavailable · 2D route preview. Details: ${errorDetail(error)}`);
+    finishDeadline();
     terrainFailure='Renderer initialization failed.';
     ownerFailure(terrainFailure,error);stopTerrain(false);
   }
@@ -641,14 +692,13 @@ function ownerFailure(reason,error) {
 async function choose(id, explicit = false) {
   diagnostics.record('route',{route:id});
   cancelScrub(false);
-  const request = ++generation;
   pause();
+  const request = ++generation;
   if(inPlayer && !$('offline').checked && terrainHandle) {
-    terrainDeadline?.();
     terrainHandle.clearRoute();
-    terrainReady=false;cameraControls(false);$('player').classList.remove('online');
     manual=false;returnRider.hidden=true;
   } else stopTerrain(false);
+  terrainBindingPending=!!terrainHandle;
   rideCamera.reset();
   routeController?.abort();
   const controller = new AbortController();routeController = controller;
@@ -664,7 +714,7 @@ async function choose(id, explicit = false) {
   renderCockpit();
   $('fly').disabled = true;$('play').disabled = true;
   $('load-status').textContent = 'Loading the cleared route…';
-  if (inPlayer) $('terrain-status').textContent = 'Loading selected route…';
+  presentTerrain();
   try {
     const summary = pack.routes.find(r=>r.routeId===id);
     if (!summary) throw Error('Unavailable preview route');
@@ -709,13 +759,18 @@ async function choose(id, explicit = false) {
     if (inPlayer) void terrain();
   } catch (error) {
     if (request !== generation) return;
-    stopTerrain(false);
+    // A rejected route is not permission to dispose/restart a healthy renderer
+    // and reset its lifetime. clearRoute already removed all old overlays.
+    if(!terrainHandle) {
+      terrainController?.abort();terrainController=undefined;
+    }
     routeLoading = false;
     analysis = null;
+    terrainBindingPending=false;
     simulation = {status:'unavailable',issues:[{code:'route-load',message:errorDetail(error)}]};
     renderCockpit();
     $('load-status').textContent = 'Route unavailable. Reload to try this public preview again.';
-    $('terrain-status').textContent = 'Selected route unavailable · return to Routes';
+    presentTerrain();
     // Never let an old route stand in for the failed requested selection.
     $('play').disabled = true;
     $('landing-map').replaceChildren();$('player-map').replaceChildren();
@@ -741,9 +796,18 @@ function back() {
 }
 $('fly').addEventListener('click',enter);
 $('back').addEventListener('click',back);
+$('retry-terrain').addEventListener('click',()=>{
+  if(!terrainFailure || !analysis || routeLoading || !inPlayer || $('offline').checked)return;
+  // Explicit new lifecycle; preserve position, playback, selected camera and
+  // the sole scheduler. Route/source/camera callbacks cannot call this path.
+  $('play').focus({preventScroll:true});
+  stopTerrain();
+  void terrain();
+});
 $('landing-route').addEventListener('change',e=>choose(preferredRoute(groups[Number(e.target.value)].routes,savedSettings.variant)));
 $('player-route').addEventListener('change',e=>choose(e.target.value,true));
 $('play').addEventListener('click',()=>{
+  terrainHandle?.checkpoint();
   cancelScrub(false);
   if (playing) {pause();return;}
   if (!scheduler) return;
@@ -777,6 +841,7 @@ function currentScrub() {
 }
 function previewScrub(target) {
   if (!currentScrub() || !Number.isFinite(target)) return;
+  terrainHandle?.checkpoint();
   scrub.target = Math.max(0,Math.min(scrubLimit(),target));
   distance = scrub.target;
   scrubSnapshot = simulation?.status === 'available' ? simulation.preview(distance) : undefined;
@@ -802,6 +867,7 @@ function resumeScrub(wasPlaying) {
 }
 function finishScrub() {
   if (!currentScrub()) {cancelScrub(false);return;}
+  terrainHandle?.checkpoint();
   const saved = releaseScrub();
   distance = saved.target;
   selectedChapterId = undefined;
@@ -812,6 +878,7 @@ function finishScrub() {
 }
 function cancelScrub(restorePlayback = true) {
   if (!scrub) return;
+  terrainHandle?.checkpoint();
   cancelledPointerId = scrub.pointerId;
   const valid = currentScrub(), saved = releaseScrub();
   if (!valid) return;
@@ -923,6 +990,7 @@ $('restart').addEventListener('click',()=>{
   notice = 'Restarted · paused';updatePosition(true);renderCockpit();
 });
 $('playback-rate').addEventListener('change',()=>{
+  terrainHandle?.checkpoint();
   // Cancel an active scrub without resuming it. Otherwise retain the owner's
   // phase and single pending RAF; a rate change is not a Play/Pause command.
   cancelScrub(false);

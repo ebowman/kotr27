@@ -587,6 +587,255 @@ async function currentTerrain(b) {
   assert.ok(!r.exceptionDetails,JSON.stringify(r.exceptionDetails));return r.result.value;
 }
 
+// Observe the actual built owner and actual SDK; no replacement renderer,
+// synthetic availability or alternate playback clock.
+async function ownerTerrainFixture(t,{supported=true}={}) {
+  const f=await fixture(t),b=await f.chrome();
+  const app=[...f.files.keys()].find(p=>/^js\/rider-home\./.test(p));
+  f.files.set(app,Buffer.from(f.files.get(app)+'\nexport { terrainHandle, distance, simulation };'));
+  await b.cmd('Page.enable');
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width:1280,height:800,deviceScaleFactor:1,mobile:false});
+  await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+    window.ownerMaps=[];window.ownerRemovals=0;
+    Object.defineProperty(window,'mapboxgl',{configurable:true,set(gl){
+      Object.defineProperty(window,'mapboxgl',{value:gl,configurable:true});
+      ${supported?'':'gl.supported=()=>false;'}
+      gl.Map=new Proxy(gl.Map,{construct(T,args){
+        const map=window.observedTerrain=new T(...args),remove=map.remove,on=map.on;
+        ownerMaps.push(map);
+        map.ownerLateCallbacks=[];
+        map.on=function(type,fn){
+          if(['render','sourcedata'].includes(type)&&new Error().stack.split('\\n')[2].includes('route-terrain-view'))
+            this.ownerLateCallbacks.push(fn);
+          return on.apply(this,arguments);
+        };
+        map.remove=function(...args){ownerRemovals++;return remove.apply(this,args);};
+        return map;
+      }});
+    }});`});
+  await b.cmd('Page.navigate',{url:f.base});await ready(b);
+  const loaded=await b.cmd('Runtime.evaluate',{awaitPromise:true,expression:
+    `import(${JSON.stringify(f.base+app)}).then(m=>{window.owner=m;})`});
+  assert.ok(!loaded.exceptionDetails);
+  return {f,b};
+}
+
+test('built owner lifecycle: pending marker keeps terrain, current clock, restrained status; failure latches until Retry',async t=>{
+  const {f,b}=await ownerTerrainFixture(t);
+  await click(b,'fly');await currentTerrain(b);await seek(b,210);await currentTerrain(b);
+  await until(()=>b.js('owner.terrainHandle.presentation.everPresented'));
+  await b.js(`(${observeBobPixels.toString()})({compositionFrames:false});
+    window.ownerStatusChanges=[];
+    new MutationObserver(()=>ownerStatusChanges.push({
+      at:performance.now(),text:document.getElementById('terrain-status').textContent
+    })).observe(document.getElementById('terrain-status'),{childList:true,subtree:true,characterData:true});
+    window.ownerCanvas=observedTerrain.getCanvas();`);
+  await click(b,'play');
+  await sleep(350);
+  const before=await b.js('owner.distance');
+  // Real measurement negative. Layout drift cannot turn into verified proof.
+  await b.js(`window.ownerDot=document.querySelector('.route-rider');
+    window.ownerRect=ownerDot.getBoundingClientRect.bind(ownerDot);
+    ownerDot.getBoundingClientRect=()=>{
+      const r=ownerRect();return {...r.toJSON(),left:r.left+30,right:r.right+30};
+    };
+    window.ownerPendingAt=performance.now();
+    window.ownerPendingElapsed=owner.terrainHandle.presentation.outageMs??0;ownerStatusChanges=[];
+    observedTerrain.triggerRepaint();`);
+  await sleep(180);
+  assert.equal(await b.js(`document.getElementById('terrain-status').textContent`),'Approximate terrain',
+    'A brief marker mismatch is neither a quality warning nor a renderer failure');
+  await until(()=>b.js(`document.getElementById('terrain-status').textContent==='Updating position'`));
+  const pending=await b.js(`({
+    lifecycle:owner.terrainHandle.presentation.lifecycle,marker:owner.terrainHandle.presentation.marker,
+    visible:getComputedStyle(ownerDot).visibility,online:document.getElementById('player').classList.contains('online'),
+    canvas:ownerCanvas===observedTerrain.getCanvas(),surface:getComputedStyle(document.getElementById('terrain')).visibility,
+    svg:document.getElementById('player-map').getAttribute('aria-hidden'),distance:owner.distance,
+    hud:+document.getElementById('cockpit').dataset.distance,
+    profile:document.getElementById('player-profile').getAttribute('aria-valuetext'),
+    controls:['play','view-chase','zoom-farther'].every(id=>!document.getElementById(id).disabled),
+    changes:ownerStatusChanges,pendingAt:ownerPendingAt,pendingElapsed:ownerPendingElapsed
+  })`);
+  assert.equal(pending.lifecycle,'active');assert.equal(pending.marker,'pending');
+  assert.equal(pending.visible,'hidden');assert.equal(pending.surface,'visible');assert.equal(pending.svg,'true');
+  assert.ok(pending.online&&pending.canvas&&pending.controls);
+  assert.ok(pending.distance>before);assert.equal(pending.hud,pending.distance);
+  assert.match(pending.profile,/km/);
+  const ax=await b.cmd('Accessibility.getFullAXTree');
+  assert.equal(ax.nodes.some(n=>!n.ignored&&n.name?.value==='Selected rider position'),false,
+    'A pending marker makes no accessible verified-position claim');
+  const notices=pending.changes.filter(s=>s.text==='Updating position');
+  assert.equal(notices.length,1);
+  assert.ok(pending.changes.length<=3,'No per-frame status/quality announcement storm');
+  assert.ok(notices[0].at-pending.pendingAt+pending.pendingElapsed>=390,
+    'Warning uses cumulative active outage, not time since the test injected drift');
+  await b.js(`ownerDot.getBoundingClientRect=ownerRect;observedTerrain.triggerRepaint();`);
+  await currentTerrain(b);await sleep(500);await click(b,'play');
+  const exposed=await b.js('bobPixels.filter(p=>p.visible)');
+  assert.ok(exposed.length>10,'Healthy playback actually exposes markers again');
+  assert.ok(exposed.every(p=>p.inkDistance!==null&&p.inkDistance<=1.5&&p.distanceM===p.profileDistance));
+  // A quality/source warning alone cannot fabricate a renderer failure.
+  await b.js(`observedTerrain.fire('error',{sourceId:'satellite',error:{status:503,message:'Temporary tile error'}});void 0;`);
+  assert.equal(await b.js('owner.terrainHandle.presentation.lifecycle'),'active');
+  await b.js(`window.failedMap=observedTerrain;
+    observedTerrain.getCanvas().dispatchEvent(new Event('webglcontextlost',{cancelable:true}));`);
+  await until(()=>b.js('owner.terrainHandle.presentation.lifecycle==="failed"'));
+  assert.equal(await b.js('ownerRemovals'),1);
+  assert.equal(await b.js(`document.getElementById('retry-terrain').hidden`),false);
+  assert.equal(await b.js(`getComputedStyle(document.getElementById('player-map')).visibility`),'visible');
+  await seek(b,400);
+  assert.equal(await b.js(`+document.getElementById('outline-rider').dataset.distance===owner.distance`),true);
+  await frameForTest(b,f,'follow');
+  await select(b,'player-route','rwgps-57873112');await ready(b);
+  assert.ok(await b.js('failedMap.ownerLateCallbacks.length>0'));
+  await b.js(`for(const callback of failedMap.ownerLateCallbacks)callback({sourceId:'route'});void 0;`);
+  assert.equal(await b.js('ownerMaps.length'),1,'Route/seek/late callbacks do not retry');
+  assert.equal(await b.js(`document.getElementById('player').classList.contains('online')`),false);
+  await directPointer(b,'retry-terrain');await currentTerrain(b);
+  assert.equal(await b.js('ownerMaps.length'),2);
+  // A failed explicit retry latches too; no recursive retry loop.
+  await b.js(`observedTerrain.getCanvas().dispatchEvent(new Event('webglcontextlost',{cancelable:true}));`);
+  await sleep(500);
+  assert.equal(await b.js('ownerMaps.length'),2);assert.equal(await b.js('ownerRemovals'),2);
+  await click(b,'offline');await click(b,'offline');await currentTerrain(b);
+  assert.equal(await b.js('ownerMaps.length'),3);
+  await click(b,'back');await click(b,'fly');await currentTerrain(b);
+  assert.equal(await b.js('ownerMaps.length'),4);
+  assert.deepEqual(b.exceptions,[]);
+});
+
+test('built owner lifecycle: hidden return, manual Return, route loading and unsupported selection preserve one attempt',async t=>{
+  const {f,b}=await ownerTerrainFixture(t);
+  await click(b,'fly');await currentTerrain(b);await seek(b,210);await currentTerrain(b);
+  const original=await b.js(`window.ownerOriginalMap=observedTerrain;owner.distance`);
+  const target=(await b.cmd('Target.getTargets')).targetInfos.find(t=>t.url===f.base);
+  const other=await b.cmd('Target.createTarget',{url:'about:blank'});
+  await until(()=>b.js('document.hidden'));await sleep(600);
+  assert.equal(await b.js(`getComputedStyle(document.querySelector('.route-rider')).visibility`),'hidden');
+  await b.cmd('Target.activateTarget',{targetId:target.targetId});
+  await until(()=>b.js('!document.hidden'));
+  await b.cmd('Target.closeTarget',{targetId:other.targetId});await currentTerrain(b);
+  assert.equal(await b.js('owner.distance'),original);
+  await b.js(`observedTerrain.getCanvas().focus()`);
+  for(const type of ['keyDown','keyUp'])await b.cmd('Input.dispatchKeyEvent',{
+    type,key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39});
+  await until(()=>b.js(`!document.getElementById('return-rider').hidden`));
+  assert.equal(await b.js('owner.terrainHandle.presentation.marker'),'unavailable');
+  await directPointer(b,'return-rider');await currentTerrain(b);
+  assert.equal(await b.js('owner.distance'),original);
+  // Delay actual verified public bytes; old-route overlays must vanish now.
+  const pointer=JSON.parse(f.files.get([...f.files.keys()].find(p=>/^assets\/route-pack\./.test(p))));
+  const pack=JSON.parse(f.files.get(pointer.path));
+  f.fault.path=pack.catalog.routes.find(r=>r.id==='rwgps-57873112').revisions[0].profile.path;
+  f.fault.bytes=f.files.get(f.fault.path);f.fault.delayMs=700;
+  await select(b,'player-route','rwgps-57873112');
+  assert.equal(await b.js(`document.getElementById('terrain-status').textContent`),'Loading selected route…');
+  assert.equal(await b.js(`document.querySelectorAll('.route-rider,.route-endpoint,#outline-rider').length`),0);
+  assert.equal(await b.js(`getComputedStyle(document.getElementById('terrain')).visibility`),'hidden');
+  assert.equal(await b.js(`document.getElementById('terrain').dataset.frame??null`),null);
+  await ready(b);await currentTerrain(b);
+  assert.equal(await b.js('observedTerrain===ownerOriginalMap&&ownerMaps.length===1'),true);
+  const seekState=await b.js(`document.getElementById('seek').value=600;
+    document.getElementById('seek').dispatchEvent(new Event('input'));
+    ({surface:getComputedStyle(document.getElementById('terrain')).visibility,
+      marker:getComputedStyle(document.querySelector('.route-rider')).visibility,
+      pending:owner.terrainHandle.presentation.marker});`);
+  assert.equal(seekState.surface,'visible');
+  assert.equal(seekState.marker,'hidden');assert.equal(seekState.pending,'pending');
+  await b.js(`document.getElementById('seek').dispatchEvent(new Event('change'));`);
+  await currentTerrain(b);
+  // Unapproved/private identifiers cannot become provider geometry.
+  await b.js(`const option=new Option('Unsupported','private:not-approved');
+    document.getElementById('player-route').add(option);`);
+  await select(b,'player-route','private:not-approved');
+  await until(()=>b.js(`document.getElementById('terrain-status').textContent.includes('Selected route unavailable')`));
+  assert.equal(await b.js(`document.querySelectorAll('#outline-rider,.route-rider').length`),0);
+  assert.equal(await b.js(`getComputedStyle(document.getElementById('terrain')).visibility`),'hidden');
+  assert.equal(await b.js('ownerMaps.length'),1);
+  assert.equal(f.requests.some(r=>r.path.includes('private:')),false);
+  await select(b,'player-route','rwgps-57873112');await ready(b);await currentTerrain(b);
+  assert.equal(await b.js('observedTerrain===ownerOriginalMap&&ownerMaps.length===1'),true,
+    'Unsupported selection cannot reset the map/request budget');
+  assert.deepEqual(b.exceptions,[]);
+});
+
+test('built owner lifecycle: finite marker outage falls back once without pausing the ride',async t=>{
+  const {b}=await ownerTerrainFixture(t);
+  await click(b,'fly');await currentTerrain(b);await seek(b,210);await currentTerrain(b);
+  await until(()=>b.js('owner.terrainHandle.presentation.everPresented'));
+  await click(b,'play');
+  await b.js(`window.ownerOutageDistance=owner.distance;window.ownerOutageAt=performance.now();
+    const dot=document.querySelector('.route-rider'),rect=dot.getBoundingClientRect.bind(dot);
+    dot.getBoundingClientRect=()=>{const r=rect();return {...r.toJSON(),left:r.left+30,right:r.right+30};};`);
+  for(let i=0;i<135;i++) {
+    if(await b.js('owner.terrainHandle.presentation.lifecycle==="failed"'))break;
+    await sleep(100);
+  }
+  const failed=await b.js(`({
+    lifecycle:owner.terrainHandle.presentation.lifecycle,elapsed:performance.now()-ownerOutageAt,
+    distance:owner.distance,before:ownerOutageDistance,removals:ownerRemovals,maps:ownerMaps.length,
+    playing:document.getElementById('play').getAttribute('aria-label'),
+    surface:getComputedStyle(document.getElementById('terrain')).visibility,
+    fallback:+document.getElementById('outline-rider').dataset.distance,
+    retry:!document.getElementById('retry-terrain').hidden
+  })`);
+  assert.equal(failed.lifecycle,'failed');assert.ok(failed.elapsed<=13000);
+  assert.equal(failed.surface,'hidden');assert.equal(failed.removals,1);assert.equal(failed.maps,1);
+  assert.ok(failed.distance>failed.before&&failed.retry);assert.equal(failed.fallback,failed.distance);
+  assert.equal(failed.playing,'Pause route preview');
+  await sleep(500);assert.equal(await b.js('ownerRemovals'),1);
+  await directPointer(b,'retry-terrain');await currentTerrain(b);
+  assert.equal(await b.js('ownerMaps.length'),2);
+  assert.equal(await b.js(`document.getElementById('play').getAttribute('aria-label')`),'Pause route preview');
+  assert.deepEqual(b.exceptions,[]);
+});
+
+test('built owner lifecycle: offline during module load fences late success; unsupported WebGL stays usable in 2D',async t=>{
+  await t.test('offline mid-load',async t=>{
+    const {f,b}=await ownerTerrainFixture(t);
+    f.fault.path=[...f.files.keys()].find(p=>/^js\/route-terrain-view\./.test(p));
+    f.fault.bytes=f.files.get(f.fault.path);f.fault.delayMs=700;
+    await click(b,'fly');
+    assert.match(await b.js(`document.getElementById('terrain-status').textContent`),/Loading terrain/);
+    await click(b,'offline');await sleep(900);
+    assert.equal(await b.js('ownerMaps.length'),0);
+    assert.match(await b.js(`document.getElementById('terrain-status').textContent`),/terrain off/);
+    await click(b,'play');await sleep(250);assert.ok(await b.js('owner.distance>0'));
+    await click(b,'offline');await currentTerrain(b);
+    assert.equal(await b.js('ownerMaps.length'),1);assert.deepEqual(b.exceptions,[]);
+  });
+  await t.test('unsupported WebGL',async t=>{
+    const {b}=await ownerTerrainFixture(t,{supported:false});
+    await click(b,'fly');await until(()=>b.js(`!document.getElementById('retry-terrain').hidden`));
+    assert.equal(await b.js('ownerMaps.length'),0);
+    assert.match(await b.js(`document.getElementById('terrain-status').textContent`),/Terrain unavailable/);
+    await seek(b,200);await click(b,'play');await sleep(250);
+    assert.equal(await b.js(`+document.getElementById('outline-rider').dataset.distance===owner.distance`),true);
+    await directPointer(b,'retry-terrain');await until(()=>b.js(`!document.getElementById('retry-terrain').hidden`));
+    assert.equal(await b.js('ownerMaps.length'),0);assert.deepEqual(b.exceptions,[]);
+  });
+});
+
+test('built owner lifecycle: route changes cannot extend cold-entry deadline or resurrect timed-out SDK work',async t=>{
+  const {f,b}=await ownerTerrainFixture(t);
+  f.fault.path=[...f.files.keys()].find(p=>/^js\/route-terrain-view\./.test(p));
+  f.fault.bytes=f.files.get(f.fault.path);f.fault.delayMs=14000;
+  await b.js(`window.ownerColdStart=performance.now();document.getElementById('fly').click();`);
+  await sleep(3500);
+  await select(b,'player-route','rwgps-57873112');await ready(b);
+  await sleep(8500);
+  await until(()=>b.js(`!document.getElementById('retry-terrain').hidden`));
+  assert.ok(await b.js('performance.now()-ownerColdStart<13000'),
+    'Route replacement must not give cold entry another 12 seconds');
+  assert.match(await b.js(`document.getElementById('terrain-status').textContent`),/initialization timed out/);
+  await sleep(2200);
+  assert.equal(await b.js('ownerMaps.length'),0,'Late module success does not mount an expired attempt');
+  await directPointer(b,'retry-terrain');await currentTerrain(b);
+  assert.equal(await b.js('ownerMaps.length'),1);
+  assert.equal(await b.js('owner.terrainHandle.presentation.identity.routeId'),'rwgps-57873112');
+  assert.deepEqual(b.exceptions,[]);
+});
+
 // Public-map-only, bounded diagnostics. Never record credentials/query strings,
 // private geometry, or rewrite an SDK result. Keep the final pre-disposal state.
 function observeTerrainDeadlines() {
@@ -2655,7 +2904,9 @@ function observeBobPixels({compositionFrames=true,onComposition=()=>{}}={}) {
       const hit=center?document.elementFromPoint(center.x,center.y):null;
       const draw=window.bobLastDraw;
       sample={surface:'terrain',center,profileDistance,distanceM:Number(el.dataset.distance),
+        markerHidden:!!dot&&getComputedStyle(dot).visibility==='hidden',
         visible:!!dot&&getComputedStyle(dot).opacity==='1'&&(hit===dot||dot.contains(hit)),
+        hit:hit?.id||hit?.getAttribute('class'),opacity:dot&&getComputedStyle(dot).opacity,
         inkDistance:center&&draw?.pixels.length?Math.min(...draw.pixels.map(p=>Math.hypot(p.x-center.x,p.y-center.y))):null,
         drawnRoute:draw?.route,drawnSequence:draw?.sequence,sequence:JSON.parse(el.dataset.pose||'{}').sequence};
     }
@@ -2712,7 +2963,7 @@ function observeBobPixels({compositionFrames=true,onComposition=()=>{}}={}) {
       distanceM,profileDistance:Number(document.getElementById('cockpit').dataset.distance),
       gps,zoom:m.getZoom(),pitch:m.getPitch(),terrain:m.queryTerrainElevation(gps),
       route:document.getElementById('player-route').value,
-      visible:getComputedStyle(el).visibility==='visible'&&getComputedStyle(marker.getElement()).opacity==='1',
+      visible:getComputedStyle(marker.getElement()).visibility==='visible'&&getComputedStyle(marker.getElement()).opacity==='1',
       visibility:JSON.parse(el.dataset.visibility||'{}'),
       routeSourceLoaded:m.isSourceLoaded(m.getLayer('route').source),
       proof:JSON.parse(el.dataset.frame||'{}'),transition:el.dataset.transition,
@@ -2720,6 +2971,107 @@ function observeBobPixels({compositionFrames=true,onComposition=()=>{}}={}) {
     if(bobPixels.length>10000)bobPixels.shift();
   });
 }
+
+test('built chase handoff 1081 DPR2.5: current native playback without recurring surface rejection',async t=>{
+  const f=await fixture(t,{cameraBaseline:process.env.RIDE_CAMERA_BASELINE}),
+    b=await f.chrome(undefined,{headless:!process.env.PUI_HEADFUL});
+  // Capture the rejecting call site/current evidence, NOT the previous
+  // throttled diagnostic proof. Instrument only this owned in-memory build.
+  const path=[...f.files.keys()].find(p=>/^js\/route-terrain-view\./.test(p));
+  let adapter=f.files.get(path).toString();
+  const signature='function surface(terrain,reason,evidence) {';
+  assert.ok(adapter.includes(signature),'Handoff instrumentation must match the actual adapter');
+  adapter=adapter.replace(signature,signature+'\n'+`
+    if(window.handoffTrace && container.dataset.surface!==(terrain?'terrain':'outline')) {
+      const box=container.getBoundingClientRect(),dot=beacon.getBoundingClientRect();
+      const x=dot.left+dot.width/2-box.left,y=dot.top+dot.height/2-box.top;
+      const wide=window.bobLastDraw?.pixels??[];
+      const distance=pixels=>pixels.length?Math.min(...pixels.map(p=>Math.hypot(p.x-x,p.y-y))):null;
+      handoffTrace.push({at:performance.now(),terrain,reason,gate:evidence,sequence,renderSequence,
+        distanceM:current.distanceM,x,y,smallDistance:distance(drawnInk?.pixels??[]),
+        wideDistance:distance(wide.map(p=>({x:p.x-box.x,y:p.y-box.y}))),
+        zoom:map.getZoom(),pitch:map.getPitch(),loaded:map.isSourceLoaded(routeSource)});
+    }
+  `);
+  f.files.set(path,Buffer.from(adapter));
+  await b.cmd('Page.enable');
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width:1081,height:588,deviceScaleFactor:2.5,mobile:false});
+  await b.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+    window.handoffTrace=[];
+    ${process.env.PUI_OWNER_LAST?`
+    // Controlled alternate RAF ordering only. Keep real RAF timestamps and
+    // real SDK draws; callbacks created in a batch run in the next batch.
+    const nativeRAF=requestAnimationFrame.bind(window),nativeCancel=cancelAnimationFrame.bind(window);
+    let rafID=0,pump;const callbacks=new Map();
+    window.puiRAFOrder=[];
+    window.requestAnimationFrame=fn=>{
+      const id=++rafID,owner=/rider-home\\.|route-terrain-view\\./.test(new Error().stack.split('\\n')[2]);
+      callbacks.set(id,{fn,owner});
+      if(!pump)pump=nativeRAF(now=>{
+        pump=undefined;
+        const batch=[...callbacks].sort((a,b)=>a[1].owner-b[1].owner);
+        puiRAFOrder.push(batch.map(([,c])=>c.owner?'owner':'sdk'));
+        if(puiRAFOrder.length>10000)puiRAFOrder.shift();
+        for(const [key,c]of batch)if(callbacks.delete(key))c.fn(now);
+      });
+      return id;
+    };
+    window.cancelAnimationFrame=id=>{
+      callbacks.delete(id);
+      if(!callbacks.size&&pump){nativeCancel(pump);pump=undefined;}
+    };
+    `:''}
+    Object.defineProperty(window,'mapboxgl',{configurable:true,set(gl){
+      Object.defineProperty(window,'mapboxgl',{value:gl,configurable:true});
+      gl.Map=new Proxy(gl.Map,{construct(T,args){return window.observedTerrain=new T(...args);}});
+    }});`});
+  await b.cmd('Page.navigate',{url:f.base+'?route=rwgps-57874024'});
+  await ready(b);await click(b,'fly');await currentTerrain(b);
+  // Start beyond the separately baselined start-endpoint overlap (kotr27-9xk).
+  await seek(b,Number(process.env.PUI_SEEK||20));await currentTerrain(b);
+  await click(b,'view-chase');await currentTerrain(b);
+  for(let n=0;n<Number(process.env.PUI_ZOOM_OUT||0);n++)await click(b,'zoom-farther');
+  await currentTerrain(b);
+  await b.js(`(${observeBobPixels.toString()})({compositionFrames:false});observedTerrain.triggerRepaint()`);
+  await until(()=>b.js('!!window.bobLastDraw'));
+  await b.js(`(${observeBobPixels.toString()})()`);
+  if(process.env.PUI_CPU)await b.cmd('Emulation.setCPUThrottlingRate',{rate:Number(process.env.PUI_CPU)});
+  await click(b,'play');
+  if(process.env.PUI_TRANSITIONS) {
+    for(let n=0;n<5;n++){await sleep(550);await click(b,'zoom-farther');}
+    for(let n=0;n<5;n++){await sleep(550);await click(b,'zoom-nearer');}
+    const own=(await b.cmd('Target.getTargets')).targetInfos.find(t=>t.url===f.base+'?route=rwgps-57874024');
+    const other=await b.cmd('Target.createTarget',{url:'about:blank'});
+    await until(()=>b.js('document.hidden'));await sleep(800);
+    await b.cmd('Target.activateTarget',{targetId:own.targetId});
+    await until(()=>b.js('!document.hidden'));
+    await b.cmd('Target.closeTarget',{targetId:other.targetId});
+    await currentTerrain(b);await click(b,'play');
+  }
+  await sleep(Number(process.env.PUI_PLAY_MS||35000));
+  await click(b,'play');await currentTerrain(b);
+  const evidence=await b.js(`({trace:handoffTrace,frames:bobPixels,samples:bobCompositions,ordering:window.puiRAFOrder,
+    status:document.getElementById('terrain-status').textContent,
+    camera:document.getElementById('terrain').dataset.camera})`);
+  assert.ok(evidence.trace.some(s=>s.reason==='lifecycle'&&s.terrain),
+    'A missing instrumentation hook must never count as zero rejection switches');
+  const rejects=evidence.trace.filter(s=>!s.terrain&&!['initial-paint','owner-reset','owner-relocation'].includes(s.reason));
+  t.diagnostic(JSON.stringify({rejects:rejects.length,reasons:rejects.reduce((a,s)=>(a[s.reason]=(a[s.reason]||0)+1,a),{}),
+    example:rejects.slice(0,6),camera:evidence.camera,status:evidence.status}));
+  const dir=process.env.RIDE_EXPLORER_EVIDENCE_DIR;
+  if(dir) {
+    await mkdir(dir,{recursive:true});
+    await writeFile(join(dir,'chase-handoff.json'),JSON.stringify(evidence,null,2));
+  }
+  assert.equal(rejects.length,0,'Steady chase playback must not repeatedly reject a valid current native surface');
+  assert.ok(evidence.samples.filter(s=>s.surface==='terrain').length>100);
+  assert.ok(evidence.samples.filter(s=>s.visible).length>100,'Healthy frames repeatedly expose markers');
+  assert.ok(evidence.samples.every(s=>s.surface==='terrain'&&s.markerHidden ||
+    s.visible&&s.inkDistance!==null&&s.inkDistance<=1.5&&
+    s.distanceM===s.profileDistance&&(s.surface!=='terrain'||s.drawnRoute===s.route)),
+    'Every exposed surface keeps current identity and strict native/SVG pixels');
+  assert.deepEqual(b.exceptions,[]);
+});
 
 test('built rendered bob: stroke pixels at bends, slopes, views, seeks and live playback',async t=>{
   const f=await fixture(t,{cameraBaseline:process.env.RIDE_CAMERA_BASELINE}),motion=[];
@@ -2857,21 +3209,24 @@ test('built rendered bob: stroke pixels at bends, slopes, views, seeks and live 
   const measured=frames.filter(p=>p.label);
   t.diagnostic(JSON.stringify({samples:measured.length,checkpoints:checkpoints.map(p=>({
     label:p.label,distanceM:p.distanceM,inkDistance:p.inkDistance,visible:p.visible,
-  })),failures:measured.filter(p=>p.inkDistance===null||p.inkDistance>1.5).length}));
+  })),rawMissingInk:measured.filter(p=>p.inkDistance===null||p.inkDistance>1.5).length}));
   assert.ok(measured.length>100);
   assert.ok(measured.every(p=>p.distanceM===p.profileDistance),'Same presented profile/map distance');
   assert.ok(measured.every(p=>!p.visibility.moving||!p.proof.current),'Never present recovering pitch as current terrain proof');
   assert.ok(measured.every(p=>Math.abs(p.visibility.velocity??0)<=16.0001),'Bounded pitch velocity');
   const surfaces=compositions.filter(p=>p.label);
   t.diagnostic(JSON.stringify({surfaces:surfaces.reduce((a,p)=>(a[p.surface]=(a[p.surface]||0)+1,a),{}),
-    failures:surfaces.filter(p=>p.surface!=='loading'&&(!p.visible||p.inkDistance===null||p.inkDistance>1.5||
+    failures:surfaces.filter(p=>p.surface!=='loading'&&!p.markerHidden&&(!p.visible||p.inkDistance===null||p.inkDistance>1.5||
       p.distanceM!==p.profileDistance||p.surface==='terrain'&&p.drawnRoute!==p.route)).slice(0,12)}));
   assert.ok(surfaces.every(p=>p.surface==='loading'?p.loading&&!p.staleTerrain:
+    p.surface==='terrain'&&p.markerHidden ||
     p.visible&&p.inkDistance!==null&&p.inkDistance<=1.5&&p.distanceM===p.profileDistance&&
       (p.surface!=='terrain'||p.drawnRoute===p.route)),
-    'Every native and owner RAF sample exposes a current visible route/marker within 1.5 CSS px, or explicit unbound loading');
-  assert.ok(measured.every(p=>p.displayed.visible&&p.displayed.inkDistance!==null&&p.displayed.inkDistance<=1.5),
-    'No missing-ink native draw may disappear from the established post-binding sampler');
+    'Every exposed marker stays within 1.5 CSS px; pending markers hide without replacing active terrain');
+  assert.ok(measured.filter(p=>p.visible).length>100,'Healthy native draws repeatedly expose markers');
+  assert.ok(measured.every(p=>p.displayed.markerHidden ||
+    p.displayed.visible&&p.displayed.inkDistance!==null&&p.displayed.inkDistance<=1.5),
+    'Missing-ink draws remain in the sampler, with only their unverified marker hidden');
   assert.deepEqual(b.exceptions,[]);
 });
 
@@ -3220,7 +3575,7 @@ test(`built ink recovery ${mode} ${width}: ${mode==='permanent'?'finite disposal
   } finally {if(other)await b.cmd('Target.closeTarget',{targetId:other.targetId});}
 });
 
-test('built bob fallback 375: real seek exposes a visible aligned current-route SVG then restores terrain',async t=>{
+test('built bob pending 375: real seek retains terrain, hides unverified rider then restores strict native ink',async t=>{
   const f=await fixture(t),motion=[];
   const b=await f.chrome((event,cmd)=>{
     if(event.method==='Page.screencastFrame') {
@@ -3255,9 +3610,12 @@ test('built bob fallback 375: real seek exposes a visible aligned current-route 
   t.diagnostic(JSON.stringify({samples:samples.length,outline:outlines.length,
     maxOutlineInk:Math.max(...outlines.map(p=>p.inkDistance??Infinity)),
     rawMissingInk:frames.filter(p=>p.inkDistance===null||p.inkDistance>1.5).length,
-    failures:samples.filter(p=>!p.visible||p.inkDistance===null||p.inkDistance>1.5||p.distanceM!==p.profileDistance)}));
-  assert.ok(outlines.length,'Actual worker-loading handoff exercised, not just settled native proof');
-  assert.ok(samples.every(p=>p.visible&&p.inkDistance!==null&&p.inkDistance<=1.5&&p.distanceM===p.profileDistance));
+    failures:samples.filter(p=>!p.markerHidden&&(!p.visible||p.inkDistance===null||p.inkDistance>1.5||p.distanceM!==p.profileDistance))}));
+  assert.equal(outlines.length,0,'A same-route seek never switches the surface');
+  assert.ok(samples.some(p=>p.markerHidden),'Actual pending marker exercised, not just settled native proof');
+  assert.ok(samples.filter(p=>p.visible).length>5,'Marker positively recovers');
+  assert.ok(samples.every(p=>p.markerHidden ||
+    p.visible&&p.inkDistance!==null&&p.inkDistance<=1.5&&p.distanceM===p.profileDistance));
   assert.deepEqual(b.exceptions,[]);
 });
 
@@ -4428,7 +4786,8 @@ test(`built transactional scrub ${width}: trusted continuous capture, cancel, ac
       JSON.stringify({toleranceCssPx:1.5,frames,...raw},null,2));
   }
   const currentSurface=p=>p.supported&&!p.loading&&['terrain','outline'].includes(p.surface)&&
-    p.visible&&p.inkDistance!==null&&p.inkDistance<=1.5&&
+    (p.surface==='terrain'&&p.markerHidden&&!p.visible ||
+      p.visible&&p.inkDistance!==null&&p.inkDistance<=1.5)&&
     p.route===p.expectedIdentity?.routeId&&p.geometry===p.expectedIdentity?.geometrySha256&&
     p.distanceM===p.profileDistance&&p.distanceM===p.expectedDistance&&
     (p.surface!=='terrain'||p.drawnRoute===p.route)&&
@@ -4437,14 +4796,15 @@ test(`built transactional scrub ${width}: trusted continuous capture, cancel, ac
     rawMissingNativeInk:raw.native.filter(p=>p.inkDistance===null||p.inkDistance>1.5).length,
     surfaceFailures:frames.filter(p=>!currentSurface(p)).slice(0,8)}));
   assert.ok(frames.length>2);
-  assert.ok(frames.some(p=>p.surface==='terrain')&&frames.some(p=>p.surface==='outline'),
-    'Exercise native presentation AND the actual missing-ink SVG handoff');
+  assert.ok(frames.some(p=>p.visible)&&frames.some(p=>p.markerHidden),
+    'Exercise native presentation AND actual pending marker frames');
+  assert.ok(frames.every(p=>p.surface==='terrain'),'Same-route scrub never hides the base map');
   assert.ok(frames.every(currentSurface),
-    'Every native/owner RAF scrub sample presents the supported current route/distance within 1.5 CSS px, with visible marker and usable camera controls');
+    'Every exposed scrub marker is current within 1.5 CSS px; pending markers hide with usable camera controls');
   // Loading is not a substitute for an established supported scrub surface.
   // These negative controls protect the assertion against weak any-surface,
   // DOM-existence, stale-identity or relaxed-tolerance replacements.
-  for(const sample of [frames.find(p=>p.surface==='terrain'),frames.find(p=>p.surface==='outline')])
+  for(const sample of [frames.find(p=>p.visible)])
     for(const bad of [{visible:false},{inkDistance:null},{inkDistance:1.5001},{surface:'loading',loading:true},
       {supported:false},{route:'stale-route'},{geometry:'stale-geometry'},{distanceM:sample.distanceM+1},
       {controls:[{enabled:false,hit:true}]},{controls:[{enabled:true,hit:false}]}])
