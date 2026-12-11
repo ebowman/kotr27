@@ -1,5 +1,128 @@
 # Routes experience — prototype review record
 
+## Final exact-build qualification — `kotr27-ux1.6` (2026-12-11)
+
+**Implementer acceptance: ready for independent root + `.6` review; no product
+blocker found.** These are agent-operated Chrome walkthroughs and inspected
+compositor screenshots, **not human participant sessions or evidence of delight**.
+No production code changed during qualification; no deployment is claimed.
+
+Owner provenance: live closed `kotr27-ux1.7` records the owner's
+2026-12-11T13:31:51Z overall design approval, the explicit climbing-refinement
+request, independent refinement PASS and published prototype commit
+`ecd2bddebfabff7ec449a169fc7e0654a45b2891`. The subsequent
+19:07:21Z “I love this. Finish the feature, and integrate it into the main site,
+and then publish it” authorizes faithful integration, not fabricated final
+user feedback. Compared with that prototype's retained desktop/mobile climb
+captures, the built root preserves the paper/green hierarchy, readable route
+identity/metrics, selected-list emphasis, quiet contextual traces, primary
+Preview and progressively disclosed comparison/climbing. Production branding,
+real map controls, inline data warnings and the actual player replace the
+design-only controls/simulation. No material design divergence was observed.
+
+### Whole-product observations
+
+- **Novice task:** “Shortest first” puts Warm-up first: **19.7 km, 83 m**.
+  Selecting Vicentine Hills Standard explains **19.7 km shorter, 792 m less
+  climbing** than Long without opening advanced metrics. Standard shows
+  66.9 km/998 m; Long 86.6 km/1,789 m. These are processed route facts, not
+  promises of ease, safety or suitability. Browsing alone left saved choices
+  untouched. All seven real names/traces were present; no duplicate selector
+  or separate All routes destination remains.
+- **Expert task:** Compare suggests Vicentine Long; both profiles use
+  **0–90 km / 0–1,300 m**, unchanged during disclosure and climb inspection.
+  Standard has four measured climbs, Long eight. Long's climb 4 starts
+  **19.3 km**, lasts **5.5 km**, gains **292 m**, averages **5.3%**; its
+  **19.3–24.8 km** segment was visibly shaded on the Long profile and white
+  on the map while Standard remained selected. Later Long climbs begin
+  50.0 and 59.3 km. The explicit own-start/whole-ride caveat prevents treating
+  the 792 m difference as one shared-road segment. See profile/map and
+  Back to chosen climb provided a usable round trip.
+- **Preview/return task:** the real player entered paused with the correct
+  ride at zero. Visible-profile keyboard seeks reached 500 m at both widths
+  with 200% root text; Back restored selection, partner, expanded climb,
+  ordering and Preview focus; same-ride Preview retained 500 m. Release
+  journeys separately checked scrubbed progress, different-ride zero,
+  A→B→A zero, list scroll and normalized diagram framing. Actual-provider
+  owner checks restored geographic camera and released each WebGL context
+  before the other renderer started; the scheduler was reused, not duplicated,
+  with no hidden frame/progress or repeated route-bundle requests on Back.
+- **Input/readability:** desktop pointer, emulated 375px touch and native
+  keyboard events worked; reduced motion was enabled. At 200% root text,
+  names/cards wrap, common profile endpoints remain legible and the document
+  does not overflow horizontally. Mobile requires ordinary page scrolling to
+  reach the seven choices below the diagram; selected-ride and climb-return
+  links avoid searching back through it. Enlarged player controls/telemetry
+  use their existing scroll regions; its native route select truncates long
+  text. These are observed constraints, not a new design blocker.
+- **Degraded states:** exact-root delayed selected geometry showed “Loading
+  distance & climbing…” and disabled Preview. A controlled Long-profile 503
+  produced **6 of 7 ready**, an unavailable comparison without invented values,
+  and an unavailable selected trace; other rides remained usable. Explicit
+  Retry restored seven ready and the same selected Long. Component checks
+  additionally exercised named overlap choices, keyboard partner changes,
+  empty/missing inventory, and latched basemap failure/Retry.
+
+Observed probe corrections: subtracting rounded displayed totals incorrectly
+predicted 791 m; actual processed totals are 1789.4349667−997.5380454 =
+791.8969213 m, correctly displayed as 792 m. A session probe initially focused
+the hidden Help range instead of the visible profile; another omitted the
+partial-status explanatory suffix. Corrected probes pass without changing
+production or weakening assertions. Nonprogress recovery: **0/2 consumed**.
+
+### Reproducible evidence and limits
+
+Production baseline: `43dd7aa256bbedb837eae1ffddb8967da96d77e0`,
+`epic/ux1-rider-experience`. In the commands below, `E` is the retained external
+directory
+`/Users/eric.bowman/.copilot/session-state/c466b4bf-506f-4d42-86e6-3b9b65774575/files/ux16-evidence`.
+Both builds were made in fresh destinations; **all 48 files**, including
+manifests, match each other and the independently reviewed `.5` final artifact.
+The actual entry was served at `/kotr27/`; `/preview/routes/` is only a redirect.
+
+| Actual command | Outcome |
+| --- | --- |
+| `node tools/build-release.mjs "$E/artifact-final"`; `node tools/build-release.mjs "$E/artifact-repeat"` | Two fresh seven-route artifacts |
+| `KOTR_INTEGRATION_BUILD="$E/artifact-final" EVIDENCE_DIR="$E" node --test tests/release.mjs` | **8/8**: exact-byte desktop/mobile journeys, deterministic graph/privacy allowlist, warm URL release changes and installed-worker retirement |
+| `node --test "$E/qualification.mjs"` | **4/4**: 48-file equality, novice/expert/enlarged-text real-player journeys at both widths, exact-root loading/503/retry |
+| `EVIDENCE_DIR="$E/component" node --test tests/route-overview-browser.mjs` | **11 passed**, **1 optional standalone live-provider skip**; component fixtures, not the integrated player |
+| `KOTR_INTEGRATION_BUILD="$E/artifact-final" node --test --test-name-pattern='built Routes \|built owner lifecycle\|playback choices\|playback rider settings\|built transactional scrub' tests/rider-home.mjs` | **13/13**, including subtests: real SDK/context ownership, terrain outage/failure/Retry/deadline fencing, pointer/touch/keyboard scrub, direct URLs, stored/corrupt/denied preferences |
+| `node --test tests/route-overview.mjs` | **16/16**: ≤2 route loads, shared ownership/cancellation, corrupt data, pinned revision/geometry/recipe and rollover |
+| `node "$E/inventory.mjs"`; `git diff --check` | Evidence hashes recorded; whitespace PASS |
+
+The player/resource suite instruments served modules in memory to observe the
+**real** owner/SDK and inject faults; it is not labelled byte-identical visual
+evidence. Release and supplemental journey captures serve unmodified artifact
+bytes. Their 2D-only browsing/player network logs contain no third-party
+requests. Prior independent `.5` **193/193** pure regression evidence is reused
+because every production artifact byte is unchanged; that broad suite was not
+rerun. No obsolete Explore tests were repaired.
+
+Artifact: `E/artifact-final/`, release **`ee75aa782c3178f9204e8169`**.
+SHA-256 identities:
+
+- `index.html`: `9ba4543490000ff3e18079d9d249d5499b10ee9f8be16b20fd521324344773d6`
+- `offline-release.json`: `b6bdefae278558dae6b35ab46546c0f7d04eea53a319beaf83573cdba0e557ee`
+- `artifact-sha256.json` (all 48 file hashes): `58c438f07b655465276b975cf875b7b2408797c70125fcb361bcd3ba39e85430`
+- `evidence-sha256.json` (74 capture/network/probe evidence files): `eecae649150ba19efad7b208276071e7554f8002ba3aad342c1b7f55373fd3db`
+
+Representative **inspected** captures in `E`: `1280-release-entry.png`,
+`375-release-entry.png`, `1280-expert-pair.png`, `1280-expert-linked-map.png`,
+`375-release-climb-items.png`, `375-200percent-selected.png`,
+`375-200percent-profile.png`, `375-release-player.png`,
+`375-200percent-real-player.png`, and `375-data-{loading,partner-unavailable,selected-unavailable}.png`.
+`{1280,375}-journey.json` records actual labels, climbing facts, positions and
+network; `component/375-overlap.png` records the separately tested named chooser.
+The hash inventory identifies every retained capture.
+
+**Limits:** native Safari was unavailable and is **not qualified**; no settings
+repair/probe or fallback was attempted. Emulated touch is not physical-device
+testing; root-font 200% is not native browser zoom or screen-reader validation.
+Existing `oan`, `.6` and `pui` limitations remain separate, not silently passed.
+All owned browser/server helpers exited. Unrelated work, especially
+`docs/final-qualification.md`, was preserved. Final independent review,
+commit/task finalization and authorized publication remain with the parent.
+
 ## Production integration — `kotr27-ux1.5`
 
 The root now mounts the approved view instead of the old hero/day/variant picker.
