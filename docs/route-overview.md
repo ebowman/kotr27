@@ -1,5 +1,97 @@
 # Routes experience — prototype review record
 
+## Production map contract — `kotr27-ux1.3`
+
+`mountRouteOverviewMap` from `js/route-overview-map.mjs` returns synchronously:
+
+```js
+const map = mountRouteOverviewMap({
+  container, catalog: store.catalog, entries: consumer.entries(),
+  active, partner, section, twoDOnly,
+  onSelect(pin) { /* update the screen's selected ride, never start playback */ },
+  onState({mode, reason, camera}) { /* optional browsing-state observation */ },
+});
+map.update({entries, active, partner, section, twoDOnly});
+const browsingCamera = map.snapshot().camera;
+map.dispose(); // synchronous: BEFORE mounting preview's Mapbox renderer
+// Back: a new mount with camera: browsingCamera; provider opt-in is not restored.
+```
+
+- Inputs use the `.1` model / `.2` shared inventory unchanged. No fetch, analysis
+  cache, persistence, player state, marker, DEM or playback clock is added.
+  `section` is an exact `.1` detail section (identity, section ID, start/end
+  metres), restricted to the active/partner. Missing/stale geometry is explicit;
+  valid endpoints use the existing `positionAt` helper. All other traces remain.
+- The approved prototype's shared projection, green canvas, subdued group
+  colours, selected halo, dashed Long context and numbered group labels are
+  retained. Strokes and HTML labels do not shrink with the geographic viewBox.
+  All source segments participate in hit-testing, including coincident starts.
+  Overlap buttons name every candidate; the native labelled chooser offers the
+  same keyboard/touch selection. `onSelect` emits `{routeId, revisionId}`; echo
+  it to the linked screen. External selection uses `update({active})`.
+- The first available inventory establishes a camera. Later inventory,
+  selection, hover and section inspection never refit it. `fitAll()` and
+  `focusRoute()` (also visible buttons) deliberately frame current geometry.
+  Late routes outside the frame remain available in the chooser and Fit all.
+  Keep a mount on one catalog/pack; dispose and remount on pack rollover.
+- Inline Mapbox disclosure sits beside the actual **Show map background**
+  button; there is no consent/demo dialog. Only that intent, `showBackground()`
+  called for equivalent user intent, or explicit **Retry** loads the existing
+  pinned SDK and configured token. Pass the main screen's live `twoDOnly` choice;
+  this module does not read or overwrite preferences. Turning it on cancels and
+  removes a provider renderer; turning it off does not start one.
+- One flat, north-up Mapbox enhances the same surface with a single GeoJSON
+  collection and shared context/selected/section layers. Standard attribution is
+  retained. Native map gestures are disabled: ordinary touch, wheel and keyboard
+  page scrolling remain available; framing is through the explicit controls.
+  Loading keeps the diagram and choices usable. SDK/config/WebGL/provider/context
+  failure (or a 20-second loading timeout) latches the diagram until explicit
+  retry, never retried by data/selection/resize.
+- `snapshot()` returns `{mode, reason, camera}` (`diagram|loading|ready|failed`);
+  camera contains geographic bounds, usable on Back without provider intent.
+  `dispose()`/optional abort `signal` removes DOM/map listeners, observer, timer
+  and context; late SDK completion cannot mount. A replacement overview disposes
+  the previous overview. The integrating screen **must** dispose the player
+  before mounting this view and dispose this view before creating the player;
+  this module intentionally does not take over an unrelated player.
+- Test-only `loadSDK(signal)` injection returns `{gl, token}`; the production
+  default reuses `assets/terrain.js` and `js/config.js`. `loadTimeoutMs` allows a
+  bounded deterministic timeout test. Neither option alters global configuration.
+
+Validation: `node --test tests/route-overview-browser.mjs` passes **6 browser
+tests** (seventh, real-provider test is opt-in); model/loader/comparison/analysis
+regressions pass **73/73**. Native Chrome checks cover seven verified routes,
+named overlaps, real keyboard/type-ahead and mobile touch/scroll, pinned sections,
+stable late inventory/camera, 2D-only, one context/collection, failures/retry,
+timeout and stale/disposed imports. `REAL_PROVIDER=1 node --test
+--test-name-pattern='optional actual' tests/route-overview-browser.mjs` separately
+passed against the actual configured Mapbox provider: north-up, pitch zero,
+no terrain and no DEM sources; disposal detaches its canvas and releases its
+actual WebGL context. No token/config changes or proxy bypass.
+
+Captures in session `files/ux13-evidence/` were inspected at 1280px, 375px and
+200% root text: readable selected/context hierarchy and unclipped group labels;
+mobile uses ordinary vertical scrolling. These are agent-operated Chrome checks,
+not physical-device, Safari or human usability qualification. Earlier browser
+fixture failures were incorrect catalog ordering, missing native Enter text and
+platform-specific select-arrow behavior; native type-ahead now checks the exact
+Warm-up selection without retries. The test readiness poll now handles a
+not-yet-created document body, and real cleanup checks retain the canvas/context
+before Mapbox deletes its own references. The production zoom-label clipping found
+while inspecting captures was corrected. No prototype/player/main-page/release
+integration is included in this bead; `.4` owns the next screen integration.
+
+Independent-review correction: the desktop 200% containment check could run
+before the renderer's ResizeObserver adjusted labels when captures were disabled.
+The test now awaits actual stage resize delivery and its following frame before
+the unchanged containment assertion. It never polls for a passing assertion or
+uses a sleep/screenshot as a layout barrier; a 60-frame watchdog fails an absent
+resize and cleans up the test observer. The renderer is unchanged.
+Three consecutive full runs of `env -u EVIDENCE_DIR -u REAL_PROVIDER node --test
+tests/route-overview-browser.mjs` each passed **6/6**, with only the optional
+real-provider test skipped. Syntax and whitespace checks passed. Existing real
+provider evidence remains applicable; no provider/renderer code changed.
+
 ## Production loader contract — `kotr27-ux1.2`
 
 `await createRouteOverviewLoader({pack, readAsset})` from
