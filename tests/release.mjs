@@ -23,6 +23,9 @@ async function source(t) {
   await mkdir(join(src,'prototypes/rider-first'),{recursive:true});
   for (const file of ['app.mjs','style.css'])
     await cp(new URL('../prototypes/rider-first/'+file,import.meta.url),join(src,'prototypes/rider-first',file));
+  await mkdir(join(src,'prototypes/routes-experience'),{recursive:true});
+  for (const file of ['index.html','app.mjs','style.css'])
+    await cp(new URL('../prototypes/routes-experience/'+file,import.meta.url),join(src,'prototypes/routes-experience',file));
   await writeFile(join(src,'js/config.js'),'window.KOTR_CONFIG = {};');
   return {tmp,src};
 }
@@ -62,21 +65,39 @@ test('release/offline graph omits placeholder, pins every import, preserves seve
   await writeFile(join(src,'assets/private.txt'),'not public');
   await writeFile(join(src,'assets/semonzo.gpx'),'retired and deliberately invalid');
   await writeFile(join(src,'js/example-catalog.mjs'),'throw Error("must not import retired catalog")');
+  for (const path of ['prototypes/routes-experience/test.mjs','prototypes/routes-experience/serve.mjs',
+    'prototypes/rider-first/private.txt'])
+    await writeFile(join(src,path),'must not publish');
   await build(src,out);await build(src,repeat);
   const names=(await readdir(out,{recursive:true})).filter(n=>extname(n));
   assert.deepEqual(names,(await readdir(repeat,{recursive:true})).filter(n=>extname(n)));
   assert.ok(!names.some(n=>retired.test(n)||/private|fixture|prototype|relief|\.svg$|\.webp$/.test(n)));
-  assert.ok(!names.some(n=>/explore\.html|site-shell|offline-(?:view|client|storage)|ride-relive|local-route|recorded-replay|comparison|trip-planner|preferences-view/.test(n)));
+  assert.ok(!names.some(n=>/explore\.html|site-shell|offline-(?:view|client|storage)|ride-relive|local-route|recorded-replay|plan-comparison|trip-planner|preferences-view/.test(n)));
+  assert.deepEqual(names.filter(n=>n.startsWith('preview/')).map(n=>n.replace(/\.[a-f0-9]{24}\./,'.')).sort(),
+    ['preview/routes/app.mjs','preview/routes/index.html','preview/routes/style.css']);
+  assert.ok(!names.includes('assets/route-pack.json'));
+  const previewOnly=/^(?:preview\/|js\/(?:route-comparison|trip-route-graphics)\.)/;
   const manifest=JSON.parse(await readFile(join(out,'offline-release.json')));
   assert.equal(manifest.routes.length,7);
   assert.deepEqual(manifest.routes.map(r=>r.id).sort(),pack.pack.catalog.routes.map(r=>r.id).sort());
   assert.ok(!manifest.resources.some(r=>retired.test(r.path)));
   assert.ok(!manifest.common.some(p=>retired.test(p)));
+  assert.ok(!manifest.resources.some(r=>previewOnly.test(r.path)));
+  assert.ok(!manifest.common.some(p=>previewOnly.test(p)));
+  const preview=await readFile(join(out,'preview/routes/index.html'),'utf8');
+  assert.doesNotMatch(preview,/unpublished/i);
+  assert.match(preview,/href="\.\.\/\.\.\/"/);
+  for(const [,path] of preview.matchAll(/(?:src|href)="\.\/([^"]+\.(?:mjs|css))"/g))
+    assert.ok(names.includes('preview/routes/'+path));
+  const app=await readFile(join(out,names.find(n=>/^preview\/routes\/app\./.test(n))),'utf8');
+  const pointer=app.match(/'assets\/route-pack\.[a-f0-9]{24}\.json'/)?.[0].slice(1,-1);
+  assert.ok(pointer && names.includes(pointer),'preview binds a published hashed pointer');
+  assert.doesNotMatch(app,/'assets\/route-pack\.json'/);
   for(const [path,bytes] of pack.files)assert.deepEqual(await readFile(join(out,path)),bytes,path);
   for(const path of names) {
     const bytes=await readFile(join(out,path));
     assert.deepEqual(bytes,await readFile(join(repeat,path)),path);
-    if(path.includes('/'))assert.ok(path.includes(hash(bytes))||path.includes(hash(bytes).slice(0,24)),path);
+    if(path.includes('/')&&!path.endsWith('.html'))assert.ok(path.includes(hash(bytes))||path.includes(hash(bytes).slice(0,24)),path);
     if(!/\.(?:mjs|js)$/.test(path))continue;
     const text=bytes.toString();
     assert.doesNotMatch(text,/createSemonzoPlaybackRoute|estimateExampleTime|exampleProfile|window\.startTerrain|loadExampleTrack/);
@@ -97,7 +118,9 @@ test('every shipped module edit invalidates exactly its transitive graph and the
   const {tmp,src}=await source(t), out=join(tmp,'baseline');await build(src,out);
   const names=(await readdir(out,{recursive:true})).filter(n=>extname(n));
   const logical=n=>n.replace(/\.[a-f0-9]{24}\./,'.');
-  const sourceFile=n=>n==='js/rider-home.mjs'?'prototypes/rider-first/app.mjs':n;
+  const sourceFile=n=>n==='js/rider-home.mjs'?'prototypes/rider-first/app.mjs':
+    n==='preview/routes/app.mjs'?'prototypes/routes-experience/app.mjs':n;
+  const previewOnly=n=>/^(?:preview\/|js\/(?:route-comparison|trip-route-graphics)\.)/.test(n);
   const modules=names.filter(n=>/\.(?:mjs|js)$/.test(n)&&n.includes('/'));
   const edges=new Map();
   for(const path of modules) {
@@ -117,11 +140,103 @@ test('every shipped module edit invalidates exactly its transitive graph and the
     while(size!==changed.size);
     const after=await readdir(next,{recursive:true});
     assert.deepEqual(modules.filter(p=>!after.includes(p)).map(logical).sort(),[...changed].sort(),file);
-    for(const entry of ['index.html'])
-      assert.notDeepEqual(await readFile(join(out,entry)),await readFile(join(next,entry)),`${file} → ${entry}`);
-    for(const path of names.filter(p=>p.includes('/')&&!changed.has(logical(p))))
+    const same=async path=>assert.deepEqual(await readFile(join(out,path)),await readFile(join(next,path)),`${file} preserves ${path}`);
+    if(previewOnly(file)) {
+      await same('index.html'); await same('offline-release.json');
+    } else assert.notDeepEqual(await readFile(join(out,'index.html')),await readFile(join(next,'index.html')),`${file} → playback entry`);
+    if(changed.has('preview/routes/app.mjs'))
+      assert.notDeepEqual(await readFile(join(out,'preview/routes/index.html')),await readFile(join(next,'preview/routes/index.html')),`${file} → preview entry`);
+    else await same('preview/routes/index.html');
+    for(const path of names.filter(p=>p.includes('/')&&!p.endsWith('.html')&&!changed.has(logical(p))))
       assert.deepEqual(await readFile(join(out,path)),await readFile(join(next,path)),`${file} preserves ${path}`);
   }
+});
+
+for(const width of [1280,375]) test(`published Routes preview loads the pinned graph and compare/return journey at ${width}px under Pages prefix`,async t=>{
+  const {tmp,src}=await source(t),out=join(tmp,'public');await build(src,out);
+  const names=(await readdir(out,{recursive:true})).filter(n=>extname(n));
+  const allowed=new Set(names), requests=[], failures=[], network=[];
+  const types={'.html':'text/html','.mjs':'text/javascript','.js':'text/javascript',
+    '.css':'text/css','.json':'application/json','.gpx':'application/xml'};
+  const server=createServer(async(req,res)=>{
+    const url=new URL(req.url,'http://localhost');
+    const path=url.pathname.slice('/kotr27/'.length)+(url.pathname.endsWith('/')?'index.html':'');
+    if(!url.pathname.startsWith('/kotr27/')||!allowed.has(path))return res.writeHead(404).end();
+    requests.push(path);
+    res.writeHead(200,{'Content-Type':types[extname(path)],'Cache-Control':'no-store'}).end(await readFile(join(out,path)));
+  });
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  t.after(async()=>{
+    await new Promise((resolve,reject)=>{server.close(e=>e?reject(e):resolve());server.closeAllConnections();});
+    assert.equal(server.listening,false);t.diagnostic('Owned release loopback listener closed');
+  });
+  const base=`http://127.0.0.1:${server.address().port}/kotr27/`;
+  const b=await browser(t,m=>{
+    if(m.method==='Network.requestWillBeSent')network.push(m.params.request.url);
+    if(m.method==='Network.responseReceived'&&m.params.response.status>=400&&
+      !m.params.response.url.endsWith('/favicon.ico'))failures.push(m.params.response);
+  },{diagnostic:(event,data)=>t.diagnostic(`${event} ${JSON.stringify(data)}`)});
+  await b.cmd('Page.enable');await b.cmd('Network.enable');
+  await b.cmd('Emulation.setDeviceMetricsOverride',{width,height:960,deviceScaleFactor:1,mobile:width<600});
+  await b.cmd('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+  await b.cmd('Page.navigate',{url:base+'preview/routes/'});
+  await until(()=>b.js(`document.body.dataset.ready==='true'`));
+  assert.equal(await b.js(`document.querySelectorAll('[data-choice]').length`),7);
+  assert.equal(await b.js(`document.querySelectorAll('[data-trace]').length`),7);
+  assert.match(await b.js(`document.querySelector('#status').textContent`),/7 of 7 rides ready/);
+  assert.ok(await b.js(`document.documentElement.scrollWidth<=innerWidth`));
+  const click=async selector=>{
+    const p=await b.js(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+    for(const type of ['mousePressed','mouseReleased'])
+      await b.cmd('Input.dispatchMouseEvent',{type,...p,button:'left',clickCount:1});
+  };
+  await click('[data-choice="rwgps-57873019"]');await click('#compare');
+  assert.equal(await b.js(`document.querySelector('#partner').value`),'rwgps-57873112');
+  assert.match(await b.js(`document.querySelector('#delta').textContent`),/5.7 km longer with 1,049 m more climbing/);
+  assert.deepEqual(await b.js(`Array.from(document.querySelectorAll('#profiles [data-scale]'),e=>e.dataset.scale)`),['70000/0/1800','70000/0/1800']);
+  const evidence=process.env.EVIDENCE_DIR;
+  if(evidence) {
+    await mkdir(evidence,{recursive:true});
+    const {cssContentSize:r}=await b.cmd('Page.getLayoutMetrics');
+    const full=await b.cmd('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,
+      clip:{x:0,y:0,width:r.width,height:r.height,scale:1}});
+    await writeFile(join(evidence,`${width}-release-compare-full.png`),Buffer.from(full.data,'base64'));
+    await b.js(`document.querySelector('#comparison').scrollIntoView({block:'start'})`);
+    const detail=await b.cmd('Page.captureScreenshot',{format:'png'});
+    await writeFile(join(evidence,`${width}-release-compare.png`),Buffer.from(detail.data,'base64'));
+  }
+  await click('#advanced summary');await click('[data-climb="rwgps-57873019/0"]');
+  await click('#focus');
+  const context=()=>b.js(`({route:document.querySelector('#ride-title').textContent,partner:document.querySelector('#partner').value,
+    camera:document.querySelector('#map').getAttribute('viewBox'),advanced:document.querySelector('#advanced').open})`);
+  const before=await context();
+  await click('#preview');
+  assert.equal(await b.js(`document.querySelector('#ride-preview').open`),true);
+  assert.match(await b.js(`document.querySelector('#position').textContent`),/Paused at 0.0/);
+  await click('#back');assert.deepEqual(await context(),before);
+  assert.equal(await b.js(`document.activeElement.id`),'preview');
+  await b.js(`document.querySelector('#partner').value='rwgps-57874121';document.querySelector('#partner').dispatchEvent(new Event('change',{bubbles:true}))`);
+  assert.match(await b.js(`document.querySelector('#delta').textContent`),/Warm-up/);
+  assert.ok(requests.some(p=>/^assets\/route-pack\.[a-f0-9]{24}\.json$/.test(p)));
+  assert.ok(!requests.includes('assets/route-pack.json'));
+  const pack=await readRoutePack(await realpath(src));
+  for(const path of pack.files.keys())assert.ok(requests.includes(path),`runtime fetched verified ${path}`);
+  assert.ok(!requests.includes('offline-worker.js')&&!requests.includes('offline-release.json'));
+  // Every module requested by the preview belongs to its exact pure closure.
+  assert.deepEqual([...new Set(requests.filter(p=>p.endsWith('.mjs')).map(p=>p.replace(/\.[a-f0-9]{24}\./,'.')))].sort(),
+    ['js/route-analysis-loader.mjs','js/route-analysis.mjs','js/route-catalog.mjs',
+      'js/route-comparison.mjs','js/route-pack-contract.mjs','js/trip-route-graphics.mjs','preview/routes/app.mjs'].sort());
+  for(const path of ['assets/route-pack.json','prototypes/routes-experience/app.mjs',
+    'preview/routes/test.mjs','preview/routes/serve.mjs','docs/route-overview.md','prototypes/rider-first/index.html'])
+    assert.equal((await fetch(base+path)).status,404,path);
+  if(evidence)await writeFile(join(evidence,`${width}-release-network.json`),JSON.stringify(network,null,2));
+  assert.ok(network.every(u=>u.startsWith(base)||u.endsWith('/favicon.ico')),'no third-party preview traffic');
+  assert.equal(await b.js(`document.querySelector('.masthead a').pathname`),'/kotr27/');
+  await click('.masthead a');
+  await until(()=>b.js(`document.getElementById('fly')?.disabled===false`));
+  assert.equal(await b.js(`location.pathname`),'/kotr27/');
+  assert.equal(await b.js(`document.querySelector('#player-route').options.length`),7);
+  assert.deepEqual(failures,[]);assert.deepEqual(b.exceptions,[]);
 });
 
 test('ordinary warm Pages URL switches releases; unchanged, failed and offline probes retain usable explicit choices',async t=>{

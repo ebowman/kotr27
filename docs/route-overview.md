@@ -1,0 +1,453 @@
+# Routes experience — prototype review record
+
+**Decision: awaiting owner design approval.** This is the `kotr27-ux1.7`
+design preview, not epic completion. Publication for evaluation is authorized;
+approval of the design is not. Acceptance criterion 3 is **not passed**;
+`.1–.6` remain blocked. Review 1 found four criterion-2 blockers; all four
+corrective regressions now pass on the current source. The earlier Chrome
+bootstrap error no longer reproduces. Fresh independent review is still
+required; no review PASS is inferred from implementation tests.
+
+The subsequent independent review passed the publication changes and criterion 1,
+but retained a criterion-2 validation blocker after a **4/7** source run.
+The input-synchronization correction below addresses that contradiction;
+criterion 2 awaits fresh independent review, and criterion 3 still requires
+owner approval.
+
+## Authorized public preview — 11 December 2026
+
+The owner said **“go ahead and just push it live so I can play with it”**.
+This supersedes the unpublished-only restriction for owner evaluation, not the
+design-approval gate or downstream implementation block. The separately labelled
+entry is `/kotr27/preview/routes/` on the same Pages origin
+(`https://ebowman.github.io/kotr27/preview/routes/` for the repository Pages URL).
+This handoff prepares that artifact; it does **not** assert that deployment has
+occurred. The parent must independently review, commit and publish.
+
+The release builder emits only preview HTML, content-hashed runtime/style and
+two additional pure helpers. Existing catalog/analysis/pack modules and verified
+seven-route bytes are reused. The preview runtime binds the **hashed** pack
+pointer; no raw `assets/route-pack.json`, server, tests, docs, unrelated prototype
+trees or private files ship. Relative imports and fetches resolve under the Pages
+repository prefix. Main home/player source and UI are unchanged. A comparison
+against the HEAD builder using the actual project inputs found **all 41 prior
+artifact files byte-identical**, including home HTML, production modules,
+offline manifest and retirement worker; exactly five preview files were added.
+The preview is not added to offline installation and registers no worker.
+
+Current validation commands (all passed; no retry or recovery needed):
+
+```sh
+EVIDENCE_DIR=<session>/files/ux17-publish-evidence \
+  node --test tests/release.mjs
+EVIDENCE_DIR=<session>/files/ux17-publish-evidence/source \
+  node --test prototypes/routes-experience/test.mjs
+node --test tests/route-analysis.mjs tests/route-comparison.mjs tests/trip-route-graphics.mjs
+node --check tools/build-release.mjs
+node --check tests/release.mjs
+node --check prototypes/routes-experience/app.mjs
+git diff --check
+```
+
+Results: **8/8 release**, **7/7 prototype**, **62/62 helper** tests; syntax and
+whitespace checks passed. Release checks cover deterministic hashes and exact
+dependency closure, all seven verified routes through the hashed pointer,
+desktop/375px compare/change-partner/advanced/paused-preview/return journeys at
+the prefixed URL, Back to main with seven production choices, no third-party
+preview requests or runtime exceptions, no source leaks, unchanged offline
+contracts, warm-release behavior and installed legacy-worker retirement.
+The source suite retains all four corrective regressions, 200% text, reduced
+motion, loading/partial/error/retry and overlapping-route selection.
+
+Evidence is outside the repository at
+`/Users/eric.bowman/.copilot/session-state/c466b4bf-506f-4d42-86e6-3b9b65774575/files/ux17-publish-evidence/`:
+
+- `1280-release-compare.png`, `375-release-compare.png` and corresponding
+  `*-release-compare-full.png`: built preview, not a source-page substitute.
+  Inspected directly: selected ride is clear, both profiles use labelled
+  0–70 km / 0–1,800 m axes, comparison copy wraps without horizontal overflow,
+  and the preview label/back link reflow on mobile. The mobile comparison
+  needs vertical scrolling to see both profiles; full captures show both.
+- `1280-release-network.json`, `375-release-network.json`: preview page traffic.
+- `source/`: regenerated current-source corrective and journey captures.
+- `artifact/`: retained actual-source release for independent review; its preview
+  bytes match those used for the release captures (the fixture only replaces
+  production configuration).
+
+Owned loopback listeners closed, isolated Chrome processes exited and temporary
+profiles/build fixtures were removed by test cleanup. No persistent server,
+commit, push, merge, bead write or downstream implementation was performed.
+Nonprogress recovery allowance remains **0/2 consumed**. This is agent-operated
+Chrome evidence, **not native Safari qualification, physical-device testing,
+human usability evidence or owner approval**.
+
+## Publication review correction — queued dialog close versus test input
+
+The reviewer observed paused progress `0` instead of `1` after browsing without
+preview, and no overlap chooser at either width. The publication diff itself
+passed review. These failed assertions are not dismissed as successful checks.
+
+**Established cause:** source tests treated a CDP mouse/key acknowledgement and
+the immediate removal of a dialog's `open` attribute as completed dismissal.
+Native `close()` queues a later `close` event. The app's listener then restores
+browsing scroll/focus, potentially **after the test has aimed its next input**.
+The original passing capture runs introduced extra rendering opportunities;
+their success did not establish reliable synchronization.
+
+Two instrumented diagnostic runs (7/7 and filtered 3/3) did not reproduce the
+reviewer's failures directly, but their actual event traces showed close handlers
+running after later Fit/click actions. To establish causality rather than infer
+it from passing reruns, a controlled negative-control experiment activated Back
+and aimed the next action within one JavaScript task, then awaited the **real
+native queued close event** before dispatching native pointer input at that
+now-stale point. No fake close event or direct model-state mutation was used:
+
+- At 900px, scroll changed **127 → 41**. The same point changed from Asolo's
+  button to **Vicentine Hills · Long**; the pointer selected that different ride,
+  so its next preview correctly started at **0**, not Asolo's retained **1**.
+- At 1280px, scroll changed **356 → 63**; at 375px, **424 → 93**. Both points
+  initially hit the map and no longer did after close restoration. Both stale
+  clicks left the overlap chooser closed.
+
+This is a controlled event-order diagnostic, not a human walkthrough or a claim
+that those exact coordinates were captured in the reviewer's run. It reproduces
+both reported failure mechanisms with the unchanged app. The production
+behavior was not modified to accommodate automation.
+
+Only `prototypes/routes-experience/test.mjs` and this record change in this pass:
+
+- Register the actual dialog `close` listener **before** dismissal and await it
+  before the next action. Assert the preview's restored focus.
+- Aim real pointer input only when target geometry is identical across
+  consecutive animation frames and browser hit-testing confirms the target.
+  The geographic overlap click uses the same check on the map, still targeting
+  the actual trace start. There are no fixed sleeps or repeated input attempts.
+- Retain every behavioral assertion, adding explicit checks that the keyboard
+  scrub reached `1` and that both intended browsing selections actually occurred.
+- Optional `INPUT_TRACE_DIR` records bounded event/aim/focus/scroll diagnostics
+  outside the repository. It is not needed for the passing no-capture run.
+
+Current correction validation:
+
+```sh
+node --test prototypes/routes-experience/test.mjs
+node --test tests/release.mjs
+EVIDENCE_DIR=<session>/files/ux17-publish-evidence/input-corrected \
+INPUT_TRACE_DIR=<session>/files/ux17-publish-evidence/input-corrected/traces \
+  node --test prototypes/routes-experience/test.mjs
+node --check prototypes/routes-experience/test.mjs
+git diff --check
+```
+
+Results: **7/7 without captures or tracing**, unchanged release **8/8**, then
+**7/7 with captures and traces**; syntax/whitespace checks passed. Corrected traces
+show the actual close event before the next aim, including both overlap journeys.
+Inspected `input-corrected/900-preview-inspection-resumes.png` shows Asolo paused
+at 0.1 km (slider `1`); `1280-overlap.png` and `375-overlap.png` show the readable
+seven named choices. Existing reset, stable camera, section feedback, 200% text,
+keyboard, reduced-motion and error assertions remain passing.
+
+Evidence within the existing external `ux17-publish-evidence/` directory:
+`input-before/`, `input-no-layout/` (observational traces);
+`input-cause/{900,1280,375}-queued-close.json` (controlled negative controls);
+`input-corrected/` (final captures and `traces/`). All owned loopback servers and
+Chrome profiles/processes were cleaned up. No application, build, release-test,
+bead, Git state or unrelated file change is part of this correction.
+No new discovered work; nonprogress recovery allowance remains **0/2 consumed**.
+Fresh independent review and explicit owner design approval remain pending.
+
+## Run and review
+
+From the physical project root:
+
+```sh
+node prototypes/routes-experience/serve.mjs
+```
+
+Open `http://127.0.0.1:4177/prototypes/routes-experience/`. Stop with Ctrl-C.
+`PORT=4180` can select another loopback port. No build, dependency installation,
+Mapbox token, deployment or production page change is needed. The server exposes
+only the prototype's page/styles/import graph and verified public pack bytes;
+it does not serve repository directories, tests, configuration or private routes.
+No review server is left running by the implementer.
+
+Suggested owner review: choose a shorter ride; compare Standard and Long; inspect
+a climb; preview and return. Review both a desktop window and 375px width. The
+owner must approve this specific hierarchy and loop before engineering proceeds.
+Agent checks below are not human usability trials or approval.
+
+## Design decisions
+
+- One Routes destination: seven named choices, one selected ride, one geographic
+  diagram and one primary **Preview ride** action. Warm paper, forest green,
+  restrained group colours and serif headings follow the existing rider language.
+- The selected ride and its action precede the diagram on mobile; the seven
+  choices form a full list, not a checkbox matrix. Desktop keeps choices beside
+  the selected ride and diagram. A **Selected ride & preview** link returns from
+  the list without another route picker or duplicate primary action.
+- Distance and climbing lead. **Shortest first** is optional. Factual same-group
+  differences answer the trade-off without easy/hard, safety or suitability claims.
+- **Compare with** suggests the catalog's same-group Standard/Long partner.
+  The chooser can directly select another ride. Two vertically aligned profiles
+  share distance and elevation scales computed from **only that pair**. Positions
+  are distance from each start, not assertions of shared locations.
+- All loaded traces remain in one north-up diagram. The selected trace is thicker
+  and brighter; quiet Long traces are dashed. Group markers match named legend
+  entries. Nearby/overlapping traces open named choices rather than taking the
+  topmost line. The ordinary button list is the equivalent keyboard path.
+  Selection never starts preview or changes the camera. Fit all / Focus route
+  are deliberate; touch scrolling is not captured.
+- Climb/gradient detail stays in the same page, behind a disclosure. A climb
+  button marks its actual segment white on the diagram without moving the camera.
+  The explicit return link makes this usable on a narrow, scrolling page.
+- Native modal dialogs support Escape and focus containment. Preview retains the
+  browsing DOM, partner, detail, marked section, camera and scroll; Back restores
+  Preview button focus. Only the same current preview ride retains its paused
+  scrub position. Previewing a different ride resets to zero, including A → B → A;
+  merely browsing another choice does not change the current preview ride.
+  No preference storage is written.
+
+## Real data and interpretation
+
+The local source page reads `assets/route-pack.json`; the public build instead
+binds its content-hashed pointer. Both verify the hash-pinned manifest, then use
+`loadRouteAnalysis` and the existing pack contract for all seven public routes.
+Two loader workers share this prototype's one analysis map. No invented route
+fixtures, terrain, numbers or place markers are used. The server separately
+validates the complete pack before exposing its allowlisted files.
+
+Names come from the catalog with source prefixes/underscores removed. “Standard”
+means the catalog's `short` variant (not a newly approved organizer label).
+Group membership comes from the catalog, not the prior prototype's shifted day
+labels. No calendar is asserted.
+
+| Ride | Derived distance | Processed climbing |
+| --- | ---: | ---: |
+| Warm-up | 19.7 km | 83 m |
+| Vicentine Hills · Standard | 66.9 km | 998 m |
+| Vicentine Hills · Long | 86.6 km | 1,789 m |
+| Asolo · Standard | 57.5 km | 707 m |
+| Monte Grappa · Long | 63.2 km | 1,756 m |
+| Brentha Valley · Standard | 53.4 km | 681 m |
+| Brentha Valley · Long | 85.2 km | 1,723 m |
+
+Horizontal haversine distance and the existing 250 m elevation-window recipe
+are reused without recalibration. Deltas are calculated before rounding:
+Asolo is **5.7 km shorter / 1,049 m less climbing** than Monte Grappa;
+Vicentine Standard is **19.7 km shorter / 792 m less climbing** than Long.
+Source-listed totals differ and are not silently mixed with processed profiles.
+Public exports were observed 24 November 2026; provider revision/calendar and road
+conditions are not verified.
+
+All seven analyses contain sparse-point warnings, disclosed alongside the ride.
+Both Brentha sources have absolute window gradients above 25%, flagged inline
+without treating those values as verified road gradients. The Standard source
+has a particularly extreme processed uphill window (68.4%); detail keeps the
+caution visible. Climbs reuse the existing 500 m / 30 m gain / 3% average
+threshold. “8% or more” distance sums qualifying uphill windows; it is not an
+instantaneous grade measurement.
+
+## Initial agent walkthroughs and refinements
+
+These were **agent-operated Chrome walkthroughs**, not novice/expert participants.
+No human quotes, timing claims, testimonials or approvals are inferred.
+
+1. **Shorter ride:** keyboard-selected Shortest first, found Warm-up at 19.7 km,
+   then selected Asolo and read its 5.7 km / 1,049 m trade-off against Monte Grappa.
+   Selecting Monte Grappa kept the map framing and did not enter preview.
+2. **Climbing comparison:** opened Compare with on Monte Grappa; Asolo was
+   suggested. Both profiles used 0–70 km / 0–1,800 m axes despite the other five
+   routes. Opened detail and marked Monte Grappa's 10.75–20.5 km section
+   (displayed 10.8–20.5 km), about 853 m gain / 8.7% average, on its trace.
+   Changed the partner directly to Warm-up. No geographic correspondence between
+   equal-distance profile positions is claimed.
+3. **Preview/return:** focused the route deliberately, opened the paused
+   simulation, used the keyboard scrubber, returned with Escape and Back.
+   Tests verified route, partner, open disclosure, marked climb, camera, exact
+   browsing scroll and restored button focus; reopening retained paused position.
+4. **Resilience/access:** opened overlapping-route choices from the real shared
+   start; dismissed with Escape; selected through keyboard buttons; rehearsed
+   unavailable map background and confirmed selection did not retry it.
+   Used 375px touch scrolling across the map, reduced-motion preference,
+   200% root text sizing and a disclosed long-name layout stress string.
+   Real HTTP 503 tests cover whole-collection and one-route failure; clearing the
+   single-route fault and pressing Retry restores its genuine analysis.
+
+Concrete refinements from inspection: the first layout buried Preview below the
+map/list, so the selected card now leads; missing-route map copy incorrectly said
+“highlighted”, now explicitly “selected trace unavailable”; list rebuilding now
+restores keyboard button focus; heading anchors are focusable. Initial screenshots
+were inspected for route emphasis, legible equal axes, overflow, dialogs and
+large-text wrapping. At 200% the page is intentionally taller, not compressed.
+That initial inspection missed the large-text **preview** ticks and the three
+transition edge cases subsequently found by independent review.
+
+Test-harness corrections were also necessary: native key events needed their
+text payload, the first scale expectation incorrectly guessed 1,600 m instead of
+the verified 1,800 m, and overlap targeting needed to scroll the SVG canvas rather
+than its path into view. Earlier runs failed those assertions; they are not
+reported as passes. No nonprogress recovery attempts were consumed (allowance: 2).
+
+## Corrective pass 1 — historical findings and validation error
+
+This section records the earlier failed validation; the current passing run and
+captures above supersede its final-source bootstrap blocker, not its history.
+
+The live bead remained `in_progress`, assigned to Eric Bowman, with unchanged
+scope. The parent's `ux17-corrective1-start.json` baseline was verified before
+edits; its newer bead notes supersede the original snapshot.
+
+Four focused regressions were added through real public controls and the existing
+Chrome helper. Against the unfixed page all four failed. The initial filtered
+invocation accidentally registered no matching top-level tests; that result was
+discarded, registration corrected, then the four failing tests actually ran.
+
+Implemented corrections:
+
+1. **Progressive camera stability:** retain the geographic x/y functions and
+   expand available bounds as verified inventory arrives. Do not replace the
+   coordinate system underneath the camera. A test holds Warm-up's real geometry
+   request, focuses Vicentine, releases the request and compares rendered
+   bounding boxes plus five screen-space samples, not just camera values.
+2. **Truthful section feedback:** derive the live message from the section drawn
+   on the map, and invalidate it when it leaves the selected/comparison pair.
+   Partner change, route change, closing comparison and reopening the suggested
+   comparison all assert zero white paths, zero pressed climb buttons and empty
+   feedback after invalidation.
+3. **Current preview identity:** replace the per-route position dictionary with
+   one current preview position. Keyboard scrub tests cover A → A resume,
+   A → B → A zero reset, and browsing B without preview before returning to A.
+4. **Large-text ticks:** a narrow typographic container moves the full elevation
+   range above the plot and shows only the full-axis distance endpoints below.
+   The optional midpoint tick is omitted, not concatenated or wrapped. Data and
+   pair scales are unchanged. Tests check visible tick separation and single-line
+   value/unit labels, not just page overflow.
+
+The first corrected run (`ux17-c1-green1`) passed **7/7** tests: four new
+regressions plus the original three journeys. Inspected captures showed Vicentine
+at **344.334 px wide both before and after** late Warm-up arrival, identical x/y/
+height and **0 px delta at all five samples**. The 375px/200% preview showed
+`Elevation: 0–400 m`, distinct `0 km` / `60 km`, and a readable real Asolo profile.
+This is agent evidence, not owner approval.
+
+Inspection also found a coupled regression: retaining geographic units shrank
+Fit-all map marker labels. A final narrow adjustment gives markers screen-sized
+text/circles, proportional Fit-all padding, and redraws markers on window resize.
+It adds a rendered marker-size assertion. **That final adjustment has not received
+browser validation or a new capture.**
+
+Final commands:
+
+```sh
+node --check prototypes/routes-experience/app.mjs
+node --check prototypes/routes-experience/serve.mjs
+node --check prototypes/routes-experience/test.mjs
+EVIDENCE_DIR=/Users/eric.bowman/.copilot/session-state/c466b4bf-506f-4d42-86e6-3b9b65774575/files/ux17-impl-evidence/corrective1 \
+  node --test prototypes/routes-experience/test.mjs
+node --test tests/route-analysis.mjs tests/route-comparison.mjs tests/trip-route-graphics.mjs
+```
+
+Syntax passed; reused-helper tests again passed **62/62**. The final seven browser
+tests could not bootstrap Chrome: `Chrome DevTools pipe transport closed`, no
+startup targets, empty stderr, before any page loaded. Two unchanged single-test
+retries using `--test-name-pattern='Corrective: late inventory'` failed identically.
+No provider, model, browser setting, security setting or automation transport was
+changed. Browser retries are **2/2 consumed**; stop pending operator disposition.
+Nonprogress recovery allowance remains **0/2 consumed**. Four reported behaviors
+were corrected and passed the earlier focused run, but this final-source
+validation blocker prevents reporting criterion 2 or the bead as passed.
+
+Evidence under `…/files/ux17-impl-evidence/corrective1/`:
+
+- `1280-progressive-focus-before.png`, `1280-progressive-focus-after.png`,
+  `progressive-focus.json`: stable rendered geography from the passing run.
+- `1280-section-cleared.png`: comparison after invalidating the marked section.
+- `900-preview-A-B-A.png`: Asolo returns paused at zero after previewing Vicentine.
+- `375-text-200-preview-bottom.png`, `text-200-preview-ticks.json`: readable
+  large-text full-axis labels, inspected directly.
+- Standard desktop/mobile/compare/advanced captures were regenerated too.
+
+These captures precede the final marker-only adjustment; do not treat them as
+exact-final-source qualification. `corrective1-before/` retains the unfixed
+regression captures. Width-named network files were overwritten by failed
+bootstrap runs and are **not** traffic evidence for the earlier passing run.
+
+Every invocation reported owned loopback closure and owned Chrome exit/profile
+cleanup, including failed bootstraps (whose exit code was reported as null, not
+0). No user browser/server was targeted and no persistent review server remains.
+Only `app.mjs`, `style.css`, `test.mjs` and this document changed in this pass;
+the prototype HTML/server, production, Beads and foreign work were not edited.
+Final read-only fingerprint verification against `ux17-corrective1-start` reported
+exactly those four paths and `changed_state: []`; HEAD, branch, index, current bead
+record and all other file bytes matched. A process-ID check found none of the
+passing-run or failed-retry owned Chrome processes remaining. Syntax and changed-
+file whitespace checks passed after the final source adjustment.
+
+## Initial validation (historical; not the final corrective source)
+
+```sh
+node --check prototypes/routes-experience/app.mjs
+node --check prototypes/routes-experience/serve.mjs
+node --check prototypes/routes-experience/test.mjs
+EVIDENCE_DIR=/Users/eric.bowman/.copilot/session-state/c466b4bf-506f-4d42-86e6-3b9b65774575/files/ux17-impl-evidence \
+  node --test prototypes/routes-experience/test.mjs
+node --test tests/route-analysis.mjs tests/route-comparison.mjs tests/trip-route-graphics.mjs
+```
+
+Results: syntax checks passed; **3/3 focused browser tests passed** in installed
+Google Chrome, using the repository CDP helper and isolated owned profiles;
+**62/62 reused-helper tests passed**. No separate lint configuration/dependency
+was introduced. Browser tests assert no page third-party requests, no runtime
+exceptions, no persistent ride storage, no horizontal overflow at 375px or 200%
+text, and 404 for repository/test paths outside the server allowlist. This is
+focused prototype validation, not release qualification or native Safari evidence.
+
+Evidence directory is the `EVIDENCE_DIR` above. Representative captures:
+
+- `1280-browse.png`, `375-browse.png`: integrated first impression.
+- `1280-compare.png`, `375-compare.png`: real contrasting pair, labelled axes.
+- `1280-advanced.png`, `375-advanced.png`: climb choice and geographic highlight.
+- `1280-preview.png`, `375-preview.png`: actual viewport/modal captures.
+- `1280-overlap.png`, `375-overlap.png`: named shared-road candidates.
+- `1280-text-200.png`, `375-text-200.png`: full-page text-only enlargement.
+- `1280-map-unavailable.png`, `375-map-unavailable.png`: disclosed provider demo.
+- `900-loading.png`, `900-partial.png`: explicitly labelled design rehearsals.
+- `900-collection-unavailable.png`, `900-actual-partial.png`: real HTTP failures.
+- `1280-network.json`, `375-network.json`, `900-network.json`: observed page URLs.
+
+The initial final focused run closed its three loopback listeners and owned Chrome PIDs
+9521, 9590 and 9634, with exit code 0 and temporary-profile removal reported.
+Earlier validation runs also completed their owned cleanup. No existing browser
+or user server was targeted. Source changes are confined to the new prototype
+directory and this document; no commit, task-state write, publication or downstream
+implementation is part of this handoff.
+
+Initial preservation was verified with the parent's read-only fingerprint helper:
+`python3 …/files/oan-check.py verify ux17-claimed-20261210` plus the six exact
+changed paths. It reported only those six new files and `changed_state: []`:
+HEAD, branch, index, bead record and every pre-existing file (including passive
+Beads export and foreign edits) matched the claimed baseline. The shell has
+`python3`, not a `python` alias; the initial alias invocation did not run.
+
+## Deliberate prototype limits
+
+- Map background is a **disclosed unavailable-state demonstration**, never a
+  successful provider connection. There are no tiles, provider retries on selection
+  or third-party traffic. Retry explicitly reopens the disclosure/demo.
+- Preview is a **paused design simulation** with real geometry/elevation and a
+  manual scrubber, not the production player, real-time animation or navigation.
+  It does not integrate production URL/preferences/player lifecycle.
+- View context survives preview/return in this page, not reload. No direct route
+  deep links, pan/zoom renderer or production cache architecture are implemented.
+  Publication adds only the isolated preview release graph described above.
+  Focus route may crop other routes until Fit all.
+- Loading/partial rehearsals are labelled in-page; actual fetch failures use the
+  same unavailable UI. An unavailable route stays named in the list but has no
+  fabricated trace or metrics.
+- Long-name stress uses explicitly labelled test text, never invented geography.
+  Chrome device emulation is not physical-phone or human usability evidence.
+  Safari was neither probed nor repaired.
+
+**Owner decision still required:** approve or give concrete feedback on this
+specific integrated browsing/comparison/preview experience. Until then leave
+`.7` unfinished and production work blocked.

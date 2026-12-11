@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Routes · Kings of the Road</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <header class="masthead"><span class="brand">Kings of the <i>Road</i></span><span>Routes</span><small>Design preview · <a href="../../">Back to main site</a></small></header>
+  <main id="browse">
+    <div class="intro"><div><p class="eyebrow">Bassano del Grappa &amp; beyond</p><h1>Find your ride.</h1></div><p>Seven ways out.<br> Take a closer look before you roll.</p></div>
+    <p id="status" role="status">Gathering the seven public rides…</p>
+    <button id="continue" hidden>Continue loading real routes</button>
+    <div class="workspace">
+      <section class="selected" aria-labelledby="ride-title" aria-busy="true">
+        <p class="eyebrow">Your selected ride</p>
+        <h2 id="ride-title" tabindex="-1">A ride is on its way</h2>
+        <div id="ride-summary"></div>
+        <div class="actions"><button class="primary" id="preview" disabled>Preview ride <span aria-hidden="true">↗</span></button><button id="compare" disabled aria-expanded="false" aria-controls="comparison">Compare with…</button></div>
+        <p class="quiet">Preview is a paused design simulation, not the live player.</p>
+      </section>
+      <section class="atlas" aria-labelledby="map-title">
+        <div class="atlas-heading"><h2 id="map-title" tabindex="-1">One place. Seven rides.</h2><span>North ↑</span></div>
+        <svg id="map" viewBox="0 0 680 360" role="img" aria-label="North-up geographic route diagram. Choose a trace by touch or use the equivalent ride list."></svg>
+        <p id="map-caption">Route diagram · no map background</p>
+        <div class="map-tools"><button id="fit">Fit all</button><button id="focus" disabled>Focus route</button><button id="background">Show map background</button></div>
+        <p id="map-note" class="quiet">Tap a trace to choose. Shared roads offer named choices. Use the ride list with a keyboard.</p>
+      </section>
+      <section class="choices" aria-labelledby="choices-title">
+        <div class="section-heading"><h2 id="choices-title">The rides</h2><label>Order <select id="sort"><option value="group">By ride group</option><option value="distance">Shortest first</option></select></label></div>
+        <div id="route-list"></div>
+        <a class="selection-link" href="#ride-title">Selected ride &amp; preview ↑</a>
+        <p class="quiet">Distance · climbing<br>Calculated from the published routes.</p>
+      </section>
+    </div>
+    <section id="comparison" hidden aria-labelledby="compare-title">
+      <div class="section-heading"><div><p class="eyebrow">A little perspective</p><h2 id="compare-title">Two rides, side by side.</h2></div><button id="close-compare">Close comparison</button></div>
+      <label class="partner-label">Compare selected ride with <select id="partner"></select></label>
+      <p id="delta" class="comparison-copy"></p>
+      <p id="axes" class="quiet"></p>
+      <div id="profiles"></div>
+    </section>
+    <details id="advanced"><summary>Climbs &amp; gradient detail</summary><p>Choose a climb to mark its position on the route diagram. These are measured sections, not navigation directions.</p><div id="climbs"></div><p id="section-status" role="status"></p><a href="#map-title">See the route diagram ↑</a></details>
+    <details class="help"><summary>About the route numbers</summary><p>Distance follows the published GPS line. Climbing and profiles use elevation sampled in 250 m distance windows, so they differ from organizer totals and can miss short ramps. Comparisons use this same method for both rides. They are not difficulty or safety ratings.</p><p>Public Ride with GPS exports, observed 24 November 2026. Route groups are source labels, not a verified calendar. “Standard” is the source’s short variant. No road conditions, facilities or navigation are verified. Sparse source points and unusually steep elevation are flagged on the relevant ride.</p></details>
+    <footer><p>Design preview · awaiting owner approval</p><details><summary>Review prototype states</summary><p>These labelled demonstrations use real routes, with deliberately held loading or one omitted analysis. No provider or player success is simulated as real.</p><a href="?demo=loading">Rehearse loading</a> · <a href="?demo=partial">Rehearse missing analysis</a> · <a href="./">Reset</a></details></footer>
+  </main>
+  <dialog id="candidates" aria-labelledby="candidate-title"><h2 id="candidate-title">Shared roads. Which ride?</h2><p>These routes pass close to this point.</p><div id="candidate-list"></div><button data-close="candidates">Cancel</button></dialog>
+  <dialog id="map-consent" aria-labelledby="consent-title"><h2 id="consent-title">A little more context?</h2><p>A real background would contact a map provider, sharing your IP address and map area. This prototype makes no provider requests.</p><p>Try the unavailable-background design instead. All routes and comparisons stay usable.</p><button id="try-background">Try unavailable-background demo</button><button data-close="map-consent">Not now</button></dialog>
+  <dialog id="ride-preview" aria-labelledby="preview-title">
+    <button id="back">← Back to routes</button><p class="eyebrow">Design simulation · paused</p><h2 id="preview-title"></h2><p>This is the proposed preview handoff, not the production player. Scrub the real route; nothing starts automatically.</p>
+    <svg id="preview-map" viewBox="0 0 680 360" role="img" aria-label="Selected ride geometry and paused position"></svg>
+    <label for="seek">Position on this ride</label><input id="seek" type="range" min="0" max="1000" value="0"><p id="position"></p><div id="preview-profile"></div>
+  </dialog>
+</body>
+</html>

@@ -54,6 +54,8 @@ async function writeRelease(root, out, routePack) {
   const publicNames = {
     'prototypes/rider-first/app.mjs':'js/rider-home.mjs',
     'prototypes/rider-first/style.css':'assets/rider-home.css',
+    'prototypes/routes-experience/app.mjs':'preview/routes/app.mjs',
+    'prototypes/routes-experience/style.css':'preview/routes/style.css',
   };
   // Dependency-first allowlist. Specifiers in modules resolve from that
   // module (including lazy official terrain imports).
@@ -82,22 +84,27 @@ async function writeRelease(root, out, routePack) {
       '../../js/profile-gradient.mjs','../../js/rider-scenario.mjs'],
     'js/home-entry.mjs': ['../prototypes/rider-first/app.mjs'],
   };
-  for (const [file, deps] of Object.entries(graph)) {
-    let data = await readFile(join(root, file));
-    for (const spec of deps) {
-      const dir = spec.startsWith('assets/') ? '.' : dirname(file);
-      const name = names.get(join(dir, spec));
-      if (!name) throw Error(`Unresolved release dependency: ${file} → ${spec}`);
-      const rewritten = relative(dirname(publicNames[file] || file),name).split(sep).join('/');
-      data = replace(data.toString(), spec, rewritten.startsWith('.') ? rewritten : './'+rewritten);
+  async function publishModules(graph) {
+    for (const [file, deps] of Object.entries(graph)) {
+      let data = await readFile(join(root, file));
+      if (file === 'prototypes/routes-experience/app.mjs')
+        data = replace(data.toString(), "'assets/route-pack.json'", `'${packEntry}'`);
+      for (const spec of deps) {
+        const dir = spec.startsWith('assets/') ? '.' : dirname(file);
+        const name = names.get(join(dir, spec));
+        if (!name) throw Error(`Unresolved release dependency: ${file} → ${spec}`);
+        const rewritten = relative(dirname(publicNames[file] || file),name).split(sep).join('/');
+        data = replace(data.toString(), spec, rewritten.startsWith('.') ? rewritten : './'+rewritten);
+      }
+      const ext = extname(file);
+      const publicFile = publicNames[file] || file;
+      const name = `${publicFile.slice(0, -ext.length)}.${digest(data)}${ext}`;
+      names.set(file, name);
+      await mkdir(join(out, dirname(name)), {recursive:true});
+      await writeFile(join(out, name), data);
     }
-    const ext = extname(file);
-    const publicFile = publicNames[file] || file;
-    const name = `${publicFile.slice(0, -ext.length)}.${digest(data)}${ext}`;
-    names.set(file, name);
-    await mkdir(join(out, dirname(name)), {recursive:true});
-    await writeFile(join(out, name), data);
   }
+  await publishModules(graph);
   const check = await readFile(new URL('./entry-check.js', import.meta.url), 'utf8');
   for (const [entry, scripts] of Object.entries({
     'index.html':['js/home-entry.mjs','prototypes/rider-first/style.css'],
@@ -132,6 +139,22 @@ async function writeRelease(root, out, routePack) {
   await writeFile(join(out,'offline-release.json'),canonical(offline)+'\n');
   await writeFile(join(out,'offline-worker.js'),
     await readFile(new URL('./playback-retirement-worker.js',import.meta.url)));
+  // Owner-evaluation preview only. Emit after the production entry/manifest so
+  // its graph neither changes playback freshness nor joins offline installation.
+  // Exact pure dependency closure; no prototype directory copying or discovery.
+  await publishModules({
+    'js/route-comparison.mjs': [],
+    'js/trip-route-graphics.mjs': [],
+    'prototypes/routes-experience/style.css': [],
+    'prototypes/routes-experience/app.mjs': [
+      '../../js/route-analysis-loader.mjs','../../js/route-pack-contract.mjs',
+      '../../js/route-catalog.mjs','../../js/route-comparison.mjs','../../js/trip-route-graphics.mjs',
+    ],
+  });
+  let preview = await readFile(join(root,'prototypes/routes-experience/index.html'),'utf8');
+  for (const file of ['app.mjs','style.css'])
+    preview = replace(preview, './'+file, './'+basename(names.get('prototypes/routes-experience/'+file)));
+  await writeFile(join(out,'preview/routes/index.html'),preview);
   await writeFile(join(out, '.nojekyll'), '');
 }
 
