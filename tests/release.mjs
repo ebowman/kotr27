@@ -185,10 +185,29 @@ for(const width of [1280,375]) test(`published Routes preview loads the pinned g
   assert.equal(await b.js(`document.querySelectorAll('[data-trace]').length`),7);
   assert.match(await b.js(`document.querySelector('#status').textContent`),/7 of 7 rides ready/);
   assert.ok(await b.js(`document.documentElement.scrollWidth<=innerWidth`));
+  const asyncJS=async expression=>{
+    const r=await b.cmd('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});
+    assert.ok(!r.exceptionDetails,JSON.stringify(r.exceptionDetails));return r.result.value;
+  };
   const click=async selector=>{
-    const p=await b.js(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+    if(selector==='#back')await b.js(`window.releaseDialogClosed=new Promise(resolve=>document.querySelector('#ride-preview').addEventListener('close',resolve,{once:true}))`);
+    const p=await asyncJS(`(async()=>{
+      const e=document.querySelector(${JSON.stringify(selector)});e.scrollIntoView({block:'center'});
+      return new Promise((resolve,reject)=>{
+        let previous,frames=0;
+        function frame(){
+          const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+          const state=JSON.stringify([r.x,r.y,r.width,r.height,scrollX,scrollY]);
+          if(state===previous && e.checkVisibility() && e.contains(document.elementFromPoint(x,y)))return resolve({x,y});
+          if(++frames===60)return reject(Error('Target did not become stable and hit-testable'));
+          previous=state;requestAnimationFrame(frame);
+        }
+        requestAnimationFrame(frame);
+      });
+    })()`);
     for(const type of ['mousePressed','mouseReleased'])
       await b.cmd('Input.dispatchMouseEvent',{type,...p,button:'left',clickCount:1});
+    if(selector==='#back')await asyncJS('window.releaseDialogClosed.then(()=>true)');
   };
   await click('[data-choice="rwgps-57873019"]');await click('#compare');
   assert.equal(await b.js(`document.querySelector('#partner').value`),'rwgps-57873112');
@@ -206,6 +225,23 @@ for(const width of [1280,375]) test(`published Routes preview loads the pinned g
     await writeFile(join(evidence,`${width}-release-compare.png`),Buffer.from(detail.data,'base64'));
   }
   await click('#advanced summary');await click('[data-climb="rwgps-57873019/0"]');
+  assert.match(await b.js(`document.querySelector('[data-climb="rwgps-57873019/0"]').textContent`),/Starts at 10.8 km.*9.8 km climbing.*853 m.*8.7% average.*16.9% over 250 m/);
+  assert.equal(await b.js(`document.querySelector('[data-map-climb]').dataset.mapClimb`),'rwgps-57873019');
+  assert.equal(await b.js(`document.querySelector('[data-profile-climb]').dataset.profileClimb`),'rwgps-57873019');
+  assert.match(await b.js(`document.querySelector('#climbing-context').textContent`),/whole-ride difference.*not an extra shared-road segment/);
+  assert.deepEqual(await b.js(`Array.from(document.querySelectorAll('#profiles [data-scale]'),e=>e.dataset.scale)`),['70000/0/1800','70000/0/1800']);
+  await click('#climb-rwgps-57873019-0-profile');
+  assert.equal(await b.js(`document.activeElement.id`),'profile-rwgps-57873019');
+  if(evidence) {
+    const shot=await b.cmd('Page.captureScreenshot',{format:'png'});
+    await writeFile(join(evidence,`${width}-release-climb-profile.png`),Buffer.from(shot.data,'base64'));
+  }
+  await click('[data-return-climb]');
+  assert.equal(await b.js(`document.activeElement.id`),'climb-rwgps-57873019-0');
+  if(evidence) {
+    const shot=await b.cmd('Page.captureScreenshot',{format:'png'});
+    await writeFile(join(evidence,`${width}-release-climb-items.png`),Buffer.from(shot.data,'base64'));
+  }
   await click('#focus');
   const context=()=>b.js(`({route:document.querySelector('#ride-title').textContent,partner:document.querySelector('#partner').value,
     camera:document.querySelector('#map').getAttribute('viewBox'),advanced:document.querySelector('#advanced').open})`);
@@ -217,6 +253,8 @@ for(const width of [1280,375]) test(`published Routes preview loads the pinned g
   assert.equal(await b.js(`document.activeElement.id`),'preview');
   await b.js(`document.querySelector('#partner').value='rwgps-57874121';document.querySelector('#partner').dispatchEvent(new Event('change',{bubbles:true}))`);
   assert.match(await b.js(`document.querySelector('#delta').textContent`),/Warm-up/);
+  assert.equal(await b.js(`document.querySelectorAll('[data-profile-climb], [data-map-climb]').length`),0);
+  assert.equal(await b.js(`document.querySelector('#section-status').textContent`),'');
   assert.ok(requests.some(p=>/^assets\/route-pack\.[a-f0-9]{24}\.json$/.test(p)));
   assert.ok(!requests.includes('assets/route-pack.json'));
   const pack=await readRoutePack(await realpath(src));

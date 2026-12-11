@@ -147,7 +147,7 @@ async function writeRelease(root, out, routePack) {
     'js/trip-route-graphics.mjs': [],
     'prototypes/routes-experience/style.css': [],
     'prototypes/routes-experience/app.mjs': [
-      '../../js/route-analysis-loader.mjs','../../js/route-pack-contract.mjs',
+      '../../js/route-analysis-loader.mjs','../../js/route-pack-contract.mjs','../../js/route-analysis.mjs',
       '../../js/route-catalog.mjs','../../js/route-comparison.mjs','../../js/trip-route-graphics.mjs',
     ],
   });

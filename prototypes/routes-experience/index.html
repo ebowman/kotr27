@@ -20,11 +20,13 @@
         <div id="ride-summary"></div>
         <div class="actions"><button class="primary" id="preview" disabled>Preview ride <span aria-hidden="true">↗</span></button><button id="compare" disabled aria-expanded="false" aria-controls="comparison">Compare with…</button></div>
         <p class="quiet">Preview is a paused design simulation, not the live player.</p>
+        <a id="climbing-link" class="selection-link" href="#advanced">What is the climbing like? ↓</a>
       </section>
       <section class="atlas" aria-labelledby="map-title">
         <div class="atlas-heading"><h2 id="map-title" tabindex="-1">One place. Seven rides.</h2><span>North ↑</span></div>
         <svg id="map" viewBox="0 0 680 360" role="img" aria-label="North-up geographic route diagram. Choose a trace by touch or use the equivalent ride list."></svg>
         <p id="map-caption">Route diagram · no map background</p>
+        <div id="map-section" hidden><p id="map-section-label"></p><button id="map-return">Back to chosen climb ↓</button></div>
         <div class="map-tools"><button id="fit">Fit all</button><button id="focus" disabled>Focus route</button><button id="background">Show map background</button></div>
         <p id="map-note" class="quiet">Tap a trace to choose. Shared roads offer named choices. Use the ride list with a keyboard.</p>
       </section>
@@ -42,9 +44,16 @@
       <p id="axes" class="quiet"></p>
       <div id="profiles"></div>
     </section>
-    <details id="advanced"><summary>Climbs &amp; gradient detail</summary><p>Choose a climb to mark its position on the route diagram. These are measured sections, not navigation directions.</p><div id="climbs"></div><p id="section-status" role="status"></p><a href="#map-title">See the route diagram ↑</a></details>
+    <details id="advanced">
+      <summary>What is the climbing like?</summary>
+      <p id="climbing-context">Distances below are from this ride’s start. Choose a climb to see the same section on the map and elevation profile.</p>
+      <p id="section-status" role="status"></p>
+      <div id="single-profile"></div>
+      <div id="climbs"></div>
+      <details class="help"><summary>How these climbs are measured</summary><p>Climbs are continuous uphill sections of at least 500 m, gaining at least 30 m, averaging at least 3%. Smaller rises still count towards total climbing. Grades and ascent use 250 m elevation windows (the final window may be longer), not instantaneous road gradients. Short ramps may be missed. These are measured sections, not navigation directions, difficulty ratings or estimates of rider effort.</p></details>
+    </details>
     <details class="help"><summary>About the route numbers</summary><p>Distance follows the published GPS line. Climbing and profiles use elevation sampled in 250 m distance windows, so they differ from organizer totals and can miss short ramps. Comparisons use this same method for both rides. They are not difficulty or safety ratings.</p><p>Public Ride with GPS exports, observed 24 November 2026. Route groups are source labels, not a verified calendar. “Standard” is the source’s short variant. No road conditions, facilities or navigation are verified. Sparse source points and unusually steep elevation are flagged on the relevant ride.</p></details>
-    <footer><p>Design preview · awaiting owner approval</p><details><summary>Review prototype states</summary><p>These labelled demonstrations use real routes, with deliberately held loading or one omitted analysis. No provider or player success is simulated as real.</p><a href="?demo=loading">Rehearse loading</a> · <a href="?demo=partial">Rehearse missing analysis</a> · <a href="./">Reset</a></details></footer>
+    <footer><p>Design preview · climbing detail refinement</p><details><summary>Review prototype states</summary><p>These labelled demonstrations use real routes, with deliberately held loading or one omitted analysis. No provider or player success is simulated as real.</p><a href="?demo=loading">Rehearse loading</a> · <a href="?demo=partial">Rehearse missing analysis</a> · <a href="./">Reset</a></details></footer>
   </main>
   <dialog id="candidates" aria-labelledby="candidate-title"><h2 id="candidate-title">Shared roads. Which ride?</h2><p>These routes pass close to this point.</p><div id="candidate-list"></div><button data-close="candidates">Cancel</button></dialog>
   <dialog id="map-consent" aria-labelledby="consent-title"><h2 id="consent-title">A little more context?</h2><p>A real background would contact a map provider, sharing your IP address and map area. This prototype makes no provider requests.</p><p>Try the unavailable-background design instead. All routes and comparisons stay usable.</p><button id="try-background">Try unavailable-background demo</button><button data-close="map-consent">Not now</button></dialog>

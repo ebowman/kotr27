@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { browser, until } from '../../tests/browser.mjs';
 import { serve } from './serve.mjs';
+import { loadRouteAnalysis } from '../../js/route-analysis-loader.mjs';
 
 const evidence=process.env.EVIDENCE_DIR;
 const inputEvidence=process.env.INPUT_TRACE_DIR;
@@ -167,9 +168,11 @@ test('Corrective: late inventory arrival preserves rendered geographic framing',
     const snapshot=()=>f.js(`({
       feedback:document.querySelector('#section-status').textContent,
       white:document.querySelectorAll('#map path[stroke="#fff"]').length,
-      pressed:document.querySelectorAll('[data-climb][aria-pressed=true]').length
+      pressed:document.querySelectorAll('[data-climb][aria-pressed=true]').length,
+      profile:document.querySelectorAll('[data-profile-climb]').length,
+      mapLabel:document.querySelector('#map-section-label').textContent
     })`);
-    const empty=async()=>assert.deepEqual(await snapshot(),{feedback:'',white:0,pressed:0});
+    const empty=async()=>assert.deepEqual(await snapshot(),{feedback:'',white:0,pressed:0,profile:0,mapLabel:''});
     await f.click('[data-choice="rwgps-57873112"]');
     await f.click('#compare'); await f.click('#advanced summary'); await f.click(mark);
     assert.equal((await snapshot()).white,1);
@@ -363,4 +366,141 @@ test('Disclosed loading, partial data, actual HTTP failure and retry',async t=>{
   await f.click('#retry-data');
   await until(()=>f.js(`document.querySelectorAll('[data-trace]').length===7`));
   assert.equal(await f.js(`document.querySelector('#preview').disabled`),false);
+});
+
+async function realAnalysis(f,id) {
+  const pack=JSON.parse(f.files.get(JSON.parse(f.files.get('assets/route-pack.json')).path));
+  const r=pack.catalog.routes.find(r=>r.id===id);
+  return loadRouteAnalysis({pack,routeId:id,revisionId:r.currentRevisionId,readAsset:async path=>f.files.get(path)});
+}
+async function assertClimbFacts(f,id) {
+  const a=await realAnalysis(f,id);
+  const actual=await f.js(`Array.from(document.querySelectorAll('[data-climb^="${id}/"]'),e=>e.textContent)`);
+  assert.equal(actual.length,a.climbs.length);
+  for(const [i,c] of a.climbs.entries()) {
+    const peak=a.windows.filter(w=>w.startM>=c.startM && w.endM<=c.endM)
+      .reduce((best,w)=>!best || w.gradePercent>best.gradePercent ? w : best,null);
+    for(const fact of [
+      `Starts at ${(c.startM/1000).toFixed(1)} km`,
+      `${(c.distanceM/1000).toFixed(1)} km climbing`,
+      `↑ ${Math.round(c.ascentM).toLocaleString('en-GB')} m`,
+      `${c.gradePercent.toFixed(1)}% average`,
+      `${peak.gradePercent.toFixed(1)}% over ${Math.round(peak.endM-peak.startM)} m`,
+      `at ${(peak.startM/1000).toFixed(1)}–${(peak.endM/1000).toFixed(1)} km`,
+    ]) assert.ok(actual[i].includes(fact),`${id} climb ${i+1}: ${fact}`);
+  }
+  const summary=await f.js(`document.querySelector('[data-climb-route="${id}"] .climb-summary').textContent`);
+  assert.ok(summary.includes(`${Math.round(a.processedTotals.ascentM).toLocaleString('en-GB')} m`));
+  if(a.climbs.length)assert.ok(summary.includes(`${Math.round(a.climbs.reduce((s,c)=>s+c.ascentM,0)).toLocaleString('en-GB')} m`));
+  return a;
+}
+for(const width of [1280,375]) test(`Climbing facts and linked keyboard inspection ${width}px`,async t=>{
+  const f=await fixture(t,width);
+  await f.go(); await f.ready();
+  await f.click('#climbing-link');
+  assert.equal(await f.js(`document.activeElement.parentElement.id`),'advanced');
+  assert.equal(await f.js(`document.querySelector('#advanced').open`),true);
+  assert.equal(await f.js(`document.querySelectorAll('#single-profile svg').length`),1);
+  const a=await assertClimbFacts(f,'rwgps-57873183');
+  await f.capture('climbing-single',true);
+  const climb='[data-climb="rwgps-57873183/2"]';
+  const camera=await f.js(`document.querySelector('#map').getAttribute('viewBox')`);
+  await f.js(`document.querySelector('${climb}').focus()`);
+  await f.key('Enter','Enter',13);
+  assert.equal(await f.js(`document.activeElement.dataset.climb`),'rwgps-57873183/2');
+  assert.equal(await f.js(`document.querySelector('#map').getAttribute('viewBox')`),camera);
+  assert.deepEqual(await f.js(`(()=>{const g=document.querySelector('[data-profile-climb]');return {id:g.dataset.profileClimb,start:Number(g.dataset.start),end:Number(g.dataset.end)};})()`),
+    {id:'rwgps-57873183',start:a.climbs[2].startM,end:a.climbs[2].endM});
+  const [distance,low,high]=(await f.js(`document.querySelector('#single-profile [data-scale]').dataset.scale`)).split('/').map(Number);
+  const samples=[{distanceM:0,elevationM:a.windows[0].startElevationM},...a.windows.map(w=>({distanceM:w.endM,elevationM:w.endElevationM}))];
+  const expectedPath='M'+samples.filter(p=>p.distanceM>=a.climbs[2].startM && p.distanceM<=a.climbs[2].endM)
+    .map(p=>`${(p.distanceM/distance*600).toFixed(2)},${(130-(p.elevationM-low)/(high-low)*130).toFixed(2)}`).join('L');
+  assert.equal(await f.js(`document.querySelector('[data-profile-climb] path').getAttribute('d')`),expectedPath,'actual processed elevation segment, not just a marker');
+  assert.match(await f.js(`document.querySelector('#section-status').textContent`),/Vicentine Hills · Standard.*Climb 3/);
+  await f.key('Tab','Tab',9); await f.key('Enter','Enter',13);
+  assert.equal(await f.js(`document.activeElement.id`),'profile-rwgps-57873183');
+  assert.ok(await f.js(`(()=>{const r=document.activeElement.getBoundingClientRect();return r.top>=0 && r.bottom<=innerHeight})()`),'profile and return link are in view');
+  await f.capture('climbing-single-profile',true);
+  await f.click('[data-return-climb]');
+  assert.equal(await f.js(`document.activeElement.dataset.climb`),'rwgps-57873183/2');
+  await f.click(`${climb} + .climb-links button:last-child`);
+  assert.equal(await f.js(`document.activeElement.id`),'map-title');
+  assert.ok(await f.js(`(()=>{const p=document.querySelector('[data-map-climb]').getBoundingClientRect(),m=document.querySelector('#map').getBoundingClientRect();return p.width>0 && p.left>=m.left && p.right<=m.right && p.top>=m.top && p.bottom<=m.bottom})()`),'explicit map link frames the actual segment');
+  await f.capture('climbing-map',true);
+  await f.click('#map-return');
+  assert.equal(await f.js(`document.activeElement.dataset.climb`),'rwgps-57873183/2');
+  // Inspect the comparison ride without changing selected ride, scale or preview identity.
+  await f.click('[data-choice="rwgps-57873112"]'); await f.click('#compare');
+  await assertClimbFacts(f,'rwgps-57873112'); await assertClimbFacts(f,'rwgps-57873019');
+  assert.match(await f.js(`document.querySelector('#climbing-context').textContent`),/1,049 m less climbing.*whole-ride difference.*not an extra shared-road segment/);
+  const pairScale=await f.js(`Array.from(document.querySelectorAll('#profiles [data-scale]'),e=>e.dataset.scale)`);
+  const peer='[data-climb="rwgps-57873019/0"]';
+  await f.click(peer);
+  assert.equal(await f.js(`document.querySelectorAll('#single-profile svg').length`),0);
+  assert.equal(await f.js(`document.querySelectorAll('[data-profile-climb]').length`),1);
+  assert.equal(await f.js(`document.querySelector('[data-profile-climb]').dataset.profileClimb`),'rwgps-57873019');
+  assert.deepEqual(await f.js(`Array.from(document.querySelectorAll('#profiles [data-scale]'),e=>e.dataset.scale)`),pairScale);
+  assert.equal(await f.js(`document.querySelector('[data-choice][aria-pressed=true]').dataset.choice`),'rwgps-57873112');
+  await f.capture('climbing-compare-items',true);
+  await f.click(`${peer} + .climb-links button:first-child`);
+  await f.capture('climbing-compare-profile',true);
+  await f.click('[data-return-climb]');
+  await f.js(`document.documentElement.style.fontSize='200%'`);
+  await f.js(`document.querySelector('${peer}').scrollIntoView({block:'start'})`);
+  await f.capture('climbing-text-200-items',true);
+  assert.ok(await f.js(`document.documentElement.scrollWidth<=innerWidth`));
+  await f.click(`${peer} + .climb-links button:first-child`);
+  assert.equal(await f.js(`document.activeElement.id`),'profile-rwgps-57873019');
+  await f.capture('climbing-text-200-profile',true);
+  await f.click('[data-return-climb]');
+  assert.equal(await f.js(`document.activeElement.dataset.climb`),'rwgps-57873019/0');
+  await f.js(`document.documentElement.style.fontSize=''`);
+  await f.click('#preview');
+  assert.match(await f.js(`document.querySelector('#preview-title').textContent`),/Asolo/);
+  assert.match(await f.js(`document.querySelector('#position').textContent`),/Paused at 0.0/);
+  await f.click('#back');
+  assert.equal(await f.js(`document.querySelector('[data-profile-climb]').dataset.profileClimb`),'rwgps-57873019');
+  await f.click('#close-compare');
+  assert.equal(await f.js(`document.querySelectorAll('[data-profile-climb], [data-map-climb]').length`),0);
+  assert.equal(await f.js(`document.querySelector('#section-status').textContent`),'');
+});
+
+test('Climbing facts for all routes, no-climb and unavailable partner/selected states',async t=>{
+  const f=await fixture(t,375);
+  await f.go(); await f.ready(); await f.click('#climbing-link');
+  const ids=await f.js(`Array.from(document.querySelectorAll('[data-choice]'),e=>e.dataset.choice)`);
+  for(const id of ids) {
+    await f.click(`[data-choice="${id}"]`);
+    await assertClimbFacts(f,id);
+  }
+  await f.click('[data-choice="rwgps-57874121"]');
+  assert.match(await f.js(`document.querySelector('#climbs').textContent`),/No sustained climbs.*still has.*smaller rises/);
+  assert.equal(await f.js(`document.querySelectorAll('[data-climb], [data-profile-climb], [data-map-climb]').length`),0);
+  await f.click('#compare');
+  assert.equal(await f.js(`document.querySelectorAll('#profiles svg').length`),2,'no-climb ride still has a comparison profile');
+  await f.capture('climbing-no-climbs');
+  // Omit the actual suggested partner asset; no manufactured replacement facts.
+  const pack=JSON.parse(f.files.get(JSON.parse(f.files.get('assets/route-pack.json')).path));
+  const peer=pack.catalog.routes.find(r=>r.id==='rwgps-57873019');
+  f.setFault(peer.revisions.find(r=>r.id===peer.currentRevisionId).geometry.path);
+  await f.go('?climb-partner-failure=1'); await f.ready();
+  await f.click('[data-choice="rwgps-57873112"]');
+  await f.click('#compare'); await f.click('#climbing-link');
+  assert.match(await f.js(`document.querySelector('[data-climb-route="rwgps-57873019"]').textContent`),/detail unavailable/);
+  assert.equal(await f.js(`document.querySelectorAll('#profiles svg').length`),0);
+  assert.equal(await f.js(`document.querySelectorAll('#single-profile svg').length`),1);
+  await f.click('[data-climb="rwgps-57873112/0"]');
+  assert.equal(await f.js(`document.querySelector('[data-profile-climb]').dataset.profileClimb`),'rwgps-57873112');
+  await f.capture('climbing-missing-partner');
+  await f.click('[data-choice="rwgps-57873019"]');
+  assert.match(await f.js(`document.querySelector('#delta').textContent`),/selected ride’s profile is unavailable/);
+  assert.equal(await f.js(`document.querySelectorAll('[data-profile-climb], [data-map-climb]').length`),0);
+  assert.equal(await f.js(`document.querySelector('#section-status').textContent`),'');
+  await f.click('[data-climb="rwgps-57873112/0"]');
+  await f.click('#climb-rwgps-57873112-0-profile');
+  assert.equal(await f.js(`document.activeElement.id`),'profile-rwgps-57873112','available partner retains a usable profile when selected data is missing');
+  await f.click('[data-return-climb]');
+  await f.click('#close-compare');
+  assert.match(await f.js(`document.querySelector('#climbs').textContent`),/detail unavailable/);
+  assert.equal(await f.js(`document.querySelectorAll('#single-profile svg, [data-climb]').length`),0);
 });

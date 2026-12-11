@@ -1,5 +1,69 @@
 # Routes experience — prototype review record
 
+## Current delta — owner-approved climbing refinement, 11 December 2026
+
+The owner approved the deployed overall design at 13:31:51Z: **“quite a nice
+design, I approve”**, while calling **“Climbs & gradient detail”** under-developed.
+At 18:23:18Z they authorized implementing and publishing that fix. This supersedes
+the pending-approval statements in the historical handoffs below; it does not
+authorize downstream epic implementation. This refinement awaits fresh independent
+review and parent publication, not another approval questionnaire.
+
+“What is the climbing like?” now has a direct link from the selected ride,
+route-level climbing summaries and chronological climb cards: start distance,
+length, ascent, average grade and the steepest actual measured window with its
+location/length. Method thresholds remain in a secondary disclosure; sparse-data
+and extreme-grade warnings remain visible. Comparison explains the measured
+whole-ride difference and each ride’s own climbing sections, never an attributed
+extra shared-road segment.
+
+Selecting a card marks the same interval on the map and its elevation profile,
+without changing selected ride, pair scales or camera. Explicit **See profile**
+and **See on map** controls move focus/scroll; the latter deliberately frames the
+climb. Both offer **Back to chosen climb**. One available ride reuses the existing
+profile renderer; a complete pair retains its two common-scale profiles. Missing
+data, no-climb rides, route/partner changes and comparison closure clear invalid
+highlights and explain availability. Paused-preview return remains intact.
+The only build change is one explicit dependency edge for the already-shipped
+`route-analysis.mjs` `positionAt` helper, used to clip map endpoints correctly.
+
+Actual final checks:
+
+- `EVIDENCE_DIR=<session>/files/ux17-climbs-evidence/source node --test prototypes/routes-experience/test.mjs`:
+  **10/10**, including all seven existing regressions; facts checked against real
+  analyses for all seven routes, keyboard/focus/return, missing partner/selected
+  data, no climbs, selection resets, desktop/375px and 200% text.
+- `EVIDENCE_DIR=<session>/files/ux17-climbs-evidence/release node --test tests/release.mjs`:
+  **8/8**, including both public `/kotr27/preview/routes/` journeys with linked
+  climb inspection, hashed imports, production return and unchanged offline graph.
+- `node --check` on prototype app/test, release test and build script;
+  `git diff --check`: passed. No shared calculation/helper source changed.
+- `node tools/build-release.mjs <session>/files/ux17-climbs-evidence/artifact`:
+  retained actual build. Against the previous retained publication artifact,
+  **43/46 files are byte-identical**; only preview HTML/runtime/style changed,
+  with no removed files (`artifact-comparison.json`).
+
+During implementation the first source run was **7/10**: stronger assertions
+caught a hidden comparison profile retaining its highlight after closure; fixed
+by clearing that content. The first release run was **5/8**: the new direct helper
+import lacked a hashed dependency edge; the one-line allowlist correction fixed
+the graph and both public-page loads. Final runs above pass without relaxed
+assertions or blind input retries. Native dialog-close synchronization and
+frame-stable hit-testing are retained, also used for the release journey.
+
+Evidence: `/Users/eric.bowman/.copilot/session-state/c466b4bf-506f-4d42-86e6-3b9b65774575/files/ux17-climbs-evidence/`.
+Inspected `source/{1280,375}-climbing-*` captures for single-route profile, chosen
+comparison climb, framed map and 200% text; also `release/*-release-climb-*`.
+Cards wrap without clipped facts, selected segments are visible, and mobile
+profile/map return controls are reachable. Pair profiles require vertical
+scrolling on mobile; 200% text retains elevation range and distance endpoints.
+These are agent-operated Chrome checks, not Safari, physical-device or human
+usability tests. All owned browser processes/listeners closed. No bead writes,
+commit, push or live deployment in this pass; no discovered beads or remaining
+implementation blockers. Nonprogress recovery allowance: **0/2 consumed**.
+
+## Earlier publication and review handoffs (historical)
+
 **Decision: awaiting owner design approval.** This is the `kotr27-ux1.7`
 design preview, not epic completion. Publication for evaluation is authorized;
 approval of the design is not. Acceptance criterion 3 is **not passed**;

@@ -4,6 +4,7 @@ import { verifyAsset } from '../../js/route-catalog.mjs';
 import { comparisonRow, comparisonScales, profileSamples } from '../../js/route-comparison.mjs';
 import { createCatalog } from '../../js/route-catalog.mjs';
 import { tripAtlasProjection } from '../../js/trip-route-graphics.mjs';
+import { positionAt } from '../../js/route-analysis.mjs';
 
 const $ = id => document.getElementById(id);
 const NS = 'http://www.w3.org/2000/svg';
@@ -94,15 +95,21 @@ function choose(r) {
 }
 function geometry(r, p = projection, range) {
   const pts = analysis(r).points;
-  const filtered = range ? pts.filter(v=>v.distanceM>=range.startM && v.distanceM<=range.endM) : pts;
+  const filtered = range ? [positionAt(analysis(r),range.startM),
+    ...pts.filter(v=>v.distanceM>range.startM && v.distanceM<range.endM),
+    positionAt(analysis(r),range.endM)] : pts;
   const step = range ? 1 : Math.max(1,Math.floor(filtered.length/1800));
   return filtered.filter((_,i)=>i%step===0 || i===filtered.length-1).map(v=>[p.x(v.lon),p.y(v.lat)]);
 }
 function drawMap() {
   const ready = routes.filter(analysis);
-  if (section && section.route!==selected && (!comparing || section.route!==partner)) section=null;
+  if (section && (!analysis(section.route)?.climbs.includes(section.climb) ||
+      section.route!==selected && (!comparing || section.route!==partner))) section=null;
+  const marked=section ? `${label(section.route)}, ${km(section.climb.startM)}–${km(section.climb.endM)} km · Climb ${analysis(section.route).climbs.indexOf(section.climb)+1}` : '';
   $('section-status').textContent=section ?
-    `Marked in white on the diagram: ${label(section.route)}, ${km(section.climb.startM)}–${km(section.climb.endM)} km. Camera unchanged; use Fit all if the section is outside the current view.` : '';
+    `Showing ${marked}. White on the map; shaded and outlined on its elevation profile. Your selected ride is unchanged.` : '';
+  $('map-section').hidden=!section;
+  $('map-section-label').textContent=section ? `White section: ${marked}.` : '';
   if (!ready.length) return;
   // Keep one geographic coordinate system, including during progressive loading.
   // New routes expand the available bounds, not the projection under the camera.
@@ -131,7 +138,7 @@ function drawMap() {
     svg('path',{d,stroke:mapColors[group(r)],'stroke-width':r===selected?3.5:1.6,opacity:r===selected?1:.5,
       'stroke-dasharray':type(r)==='Long' && r!==selected ? '6 3' : '', 'data-trace':r.id},canvas);
   }
-  if (section) svg('path',{d:pointPath(geometry(section.route,projection,section.climb)),stroke:'#fff','stroke-width':6},canvas);
+  if (section) svg('path',{d:pointPath(geometry(section.route,projection,section.climb)),stroke:'#fff','stroke-width':6,'data-map-climb':section.route.id},canvas);
   const rect=canvas.getBoundingClientRect();
   const markerUnit=1/Math.min(rect.width/camera[2],rect.height/camera[3]);
   for (let i=0;i<4;i++) {
@@ -150,15 +157,19 @@ function drawMap() {
     $('map-caption').after(p);
   }
 }
-function chart(r,scale) {
+function chart(r,scale,inspect=false) {
   const a=analysis(r), samples=profileSamples(a);
   const x=d=>d/scale.distanceM*600, y=h=>130-(h-scale.lowM)/(scale.highM-scale.lowM)*130;
   const d=pointPath(samples.map(p=>[x(p.distanceM),y(p.elevationM)]));
-  return `<div class="profile-frame"><div class="profile-chart" data-scale="${scale.distanceM}/${scale.lowM}/${scale.highM}"><p class="compact-elevation">Elevation: ${scale.lowM}–${scale.highM} m</p><div class="y-axis"><span>${scale.highM} m</span><span>${(scale.lowM+scale.highM)/2} m</span><span>${scale.lowM} m</span></div><svg viewBox="0 0 600 130" preserveAspectRatio="none" role="img" aria-label="${escape(label(r))}: elevation by distance, ${scale.lowM} to ${scale.highM} metres, 0 to ${scale.distanceM/1000} kilometres"><path d="M0,0H600 M0,65H600 M0,130H600" fill="none" stroke="#c9cec1"/><path d="${d}L${x(a.distanceM)},130L0,130Z" fill="${colors[group(r)]}18"/><path d="${d}" fill="none" stroke="${colors[group(r)]}" stroke-width="2"/></svg><div class="x-axis"><span>0 km</span><span>${scale.distanceM/2000} km</span><span>${scale.distanceM/1000} km</span></div></div></div>`;
+  const c=inspect && section?.route===r ? section.climb : null;
+  const mark=c ? `<g data-profile-climb="${r.id}" data-start="${c.startM}" data-end="${c.endM}"><rect x="${x(c.startM)}" y="0" width="${x(c.endM-c.startM)}" height="130" fill="#dfb767" fill-opacity=".35"/><path d="${pointPath(samples.filter(p=>p.distanceM>=c.startM && p.distanceM<=c.endM).map(p=>[x(p.distanceM),y(p.elevationM)]))}" fill="none" stroke="#193f34" stroke-width="5"/><path d="M${x(c.startM)},0V130 M${x(c.endM)},0V130" stroke="#193f34" stroke-dasharray="4 3"/></g>` : '';
+  return `<div class="profile-frame"${inspect ? ` id="profile-${r.id}" tabindex="-1" role="group" aria-label="${escape(label(r))} elevation profile"` : ''}><div class="profile-chart" data-scale="${scale.distanceM}/${scale.lowM}/${scale.highM}"><p class="compact-elevation">Elevation: ${scale.lowM}–${scale.highM} m</p><div class="y-axis"><span>${scale.highM} m</span><span>${(scale.lowM+scale.highM)/2} m</span><span>${scale.lowM} m</span></div><svg viewBox="0 0 600 130" preserveAspectRatio="none" role="img" aria-label="${escape(label(r))}: elevation by distance, ${scale.lowM} to ${scale.highM} metres, 0 to ${scale.distanceM/1000} kilometres${c ? `; highlighted climb ${km(c.startM)}–${km(c.endM)} kilometres` : ''}"><path d="M0,0H600 M0,65H600 M0,130H600" fill="none" stroke="#c9cec1"/><path d="${d}L${x(a.distanceM)},130L0,130Z" fill="${colors[group(r)]}18"/><path d="${d}" fill="none" stroke="${colors[group(r)]}" stroke-width="2"/>${mark}</svg><div class="x-axis"><span>0 km</span><span>${scale.distanceM/2000} km</span><span>${scale.distanceM/1000} km</span></div></div>${c ? `<p class="profile-selection">${escape(label(r))} · Climb ${a.climbs.indexOf(c)+1}: ${km(c.startM)}–${km(c.endM)} km shaded. <a href="#climb-${r.id}-${a.climbs.indexOf(c)}" data-return-climb>Back to chosen climb ↓</a></p>` : ''}</div>`;
 }
 function comparePanel() {
   $('comparison').hidden = !comparing; $('compare').setAttribute('aria-expanded',String(comparing));
-  if (!comparing) return;
+  if (!comparing) {
+    $('profiles').replaceChildren(); $('delta').textContent=''; $('axes').textContent=''; return;
+  }
   const old = partner;
   $('partner').replaceChildren();
   for (const r of routes.filter(r=>r!==selected)) {
@@ -168,37 +179,85 @@ function comparePanel() {
   if (partner) $('partner').value=partner.id;
   const pair=[selected,partner];
   if (!pair.every(r=>r && analysis(r))) {
-    $('delta').textContent='The other ride’s profile is unavailable. Choose a different comparison partner.';
+    $('delta').textContent=!analysis(selected) ? 'The selected ride’s profile is unavailable. Choose another ride or retry its data.' :
+      'The other ride’s profile is unavailable. Choose a different comparison partner.';
     $('profiles').replaceChildren(); $('axes').textContent=''; return;
   }
   const scale=comparisonScales(pair.map(row));
   $('delta').textContent=difference(selected,partner);
   $('axes').textContent=`Same scale for these two rides: 0–${scale.distanceM/1000} km distance · ${scale.lowM}–${scale.highM} m elevation. Read left to right from each ride’s start, not as shared locations.`;
-  $('profiles').innerHTML=pair.map(r=>`<div class="profile-row"><div class="profile-name" style="--route-color:${colors[group(r)]}"><strong>${escape(label(r))}</strong><small>${km(analysis(r).distanceM)} km · ${metres(analysis(r).processedTotals.ascentM)} m climbing</small>${warnings(r)}</div>${chart(r,scale)}</div>`).join('');
+  $('profiles').innerHTML=pair.map(r=>`<div class="profile-row"><div class="profile-name" style="--route-color:${colors[group(r)]}"><strong>${escape(label(r))}</strong><small>${km(analysis(r).distanceM)} km · ${metres(analysis(r).processedTotals.ascentM)} m climbing</small>${warnings(r)}</div>${chart(r,scale,true)}</div>`).join('');
+}
+function singleProfile() {
+  // Reuse the pair chart; never add another independently scaled profile to a pair.
+  const r=analysis(selected) ? selected : comparing && analysis(partner) ? partner : null;
+  $('single-profile').innerHTML=r && (!comparing || !analysis(selected) || !analysis(partner)) ?
+    `<h3>${escape(label(r))} · elevation</h3>${chart(r,comparisonScales([row(r)]),true)}` : '';
+}
+function returnToClimb() {
+  if (!section) return;
+  $('advanced').open=true;
+  const b=$(`climb-${section.route.id}-${analysis(section.route).climbs.indexOf(section.climb)}`);
+  b?.focus(); b?.scrollIntoView({block:'center'});
+}
+function seeProfile(r) {
+  const target=$(`profile-${r.id}`);
+  target?.focus({preventScroll:true}); target?.scrollIntoView({block:'center'});
 }
 function climbDetails() {
-  const pair = comparing && partner && analysis(partner) ? [selected,partner] : [selected];
+  const focused=$('climbs').contains(document.activeElement) ? document.activeElement.id : null;
+  const pair = comparing && partner ? [selected,partner] : [selected];
+  $('climbing-context').textContent=comparing && analysis(selected) && analysis(partner) ?
+    `${difference(selected,partner)} That is a whole-ride difference, not an extra shared-road segment. Each ride’s main climbs are listed below; distances start at its own beginning.` :
+    'Distances below are from this ride’s start. Choose a climb to see the same section on the map and elevation profile.';
+  singleProfile();
   $('climbs').replaceChildren();
-  for (const r of pair.filter(r=>r && analysis(r))) {
+  for (const r of pair.filter(Boolean)) {
     const a=analysis(r), box=document.createElement('section'); box.className='climb-group';
+    box.dataset.climbRoute=r.id;
+    if (!a) {
+      box.innerHTML=`<h3>${escape(label(r))}</h3><p>Climbing detail ${failed.has(r.id) ? 'unavailable' : 'loading'} for this ride. No climb locations or grades are shown.</p>`;
+      $('climbs').append(box); continue;
+    }
     const steep=a.windows.filter(w=>w.gradePercent>=8).reduce((s,w)=>s+w.endM-w.startM,0);
-    const highest=Math.max(...a.windows.map(w=>w.gradePercent));
-    box.innerHTML=`<h3>${escape(label(r))}</h3><p class="quiet">${km(steep)} km in uphill windows at 8% or more. Highest window: ${highest.toFixed(1)}% (250 m method, final window may be longer).</p>${warnings(r)}`;
-    const buttons=document.createElement('div'); buttons.className='climb-buttons'; box.append(buttons);
-    if (!a.climbs.length) buttons.textContent='No sustained climbs meet this method’s threshold (500 m, 30 m gain, 3% average).';
+    const gain=a.climbs.reduce((s,c)=>s+c.ascentM,0), longest=a.climbs.reduce((best,c)=>!best || c.distanceM>best.distanceM ? c : best,null);
+    box.innerHTML=`<h3>${escape(label(r))}${comparing ? `<small>${r===selected ? 'Selected ride' : 'Comparison ride'}</small>` : ''}</h3><p class="climb-summary">${longest ?
+      `${a.climbs.length} measured climb${a.climbs.length===1?' accounts':'s account'} for ${metres(gain)} m of the ride’s ${metres(a.processedTotals.ascentM)} m climbing; the rest comes from smaller rises. The longest starts ${km(longest.startM)} km into the ride and lasts ${km(longest.distanceM)} km.` :
+      `No sustained climbs meet this method’s threshold. The ride still has ${metres(a.processedTotals.ascentM)} m of climbing from smaller rises.`}</p><p class="quiet">Across the whole ride: ${km(steep)} km measured at 8% uphill or steeper.</p>${warnings(r)}`;
+    box.querySelector('h3').id=`climbs-label-${r.id}`;
+    box.setAttribute('aria-labelledby',`climbs-label-${r.id}`);
+    const buttons=document.createElement('ol'); buttons.className='climb-buttons'; box.append(buttons);
     for (const [i,c] of a.climbs.entries()) {
+      const windows=a.windows.filter(w=>w.startM>=c.startM && w.endM<=c.endM);
+      const peak=windows.reduce((best,w)=>!best || w.gradePercent>best.gradePercent ? w : best,null);
+      const item=document.createElement('li');
       const b=document.createElement('button'); b.dataset.climb=`${r.id}/${i}`;
-      b.textContent=`${km(c.startM)}–${km(c.endM)} km · ↑ ${metres(c.ascentM)} m · ${c.gradePercent.toFixed(1)}%`;
+      b.id=`climb-${r.id}-${i}`;
+      b.setAttribute('aria-describedby',`climbs-label-${r.id}`);
+      b.innerHTML=`<strong>Climb ${i+1} <span>Starts at ${km(c.startM)} km</span></strong><span>${km(c.distanceM)} km climbing · ↑ ${metres(c.ascentM)} m · ${c.gradePercent.toFixed(1)}% average</span><small>${peak ? `Steepest measured stretch: ${peak.gradePercent.toFixed(1)}% over ${metres(peak.endM-peak.startM)} m, at ${km(peak.startM)}–${km(peak.endM)} km.` : 'Steeper-stretch detail unavailable.'}</small><span class="climb-action">Show on profile &amp; map</span>`;
       b.setAttribute('aria-pressed',String(section?.route===r && section?.climb===c));
       b.onclick=()=>{
         section={route:r,climb:c};
-        for (const button of $('climbs').querySelectorAll('button')) button.setAttribute('aria-pressed',String(button===b));
-        drawMap();
+        for (const button of $('climbs').querySelectorAll('[data-climb]')) button.setAttribute('aria-pressed',String(button===b));
+        drawMap(); comparePanel(); singleProfile();
       };
-      buttons.append(b);
+      const links=document.createElement('div'); links.className='climb-links';
+      const profile=document.createElement('button'); profile.textContent='See profile ↑'; profile.onclick=()=>seeProfile(r);
+      profile.id=`${b.id}-profile`;
+      const map=document.createElement('button'); map.textContent='See on map ↑'; map.onclick=()=>{
+        const pts=geometry(r,projection,c), xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]);
+        const x=Math.min(...xs),y=Math.min(...ys);
+        camera=[x-22,y-22,Math.max(...xs)-x+44,Math.max(...ys)-y+44];
+        $('map').dataset.interacted='true'; drawMap();
+        $('map-title').focus({preventScroll:true}); $('map-title').scrollIntoView({block:'start'});
+      };
+      map.id=`${b.id}-map`;
+      links.append('Shown on both. ',profile,map);
+      item.append(b,links); buttons.append(item);
     }
     $('climbs').append(box);
   }
+  if (focused) $(focused)?.focus({preventScroll:true});
 }
 function refresh() { routeList(); selectedCard(); drawMap(); comparePanel(); climbDetails(); }
 async function load(r) {
@@ -243,7 +302,10 @@ $('focus').onclick=()=>{
   camera=[x-22,y-22,Math.max(...xs)-x+44,Math.max(...ys)-y+44]; drawMap();
 };
 $('sort').onchange=routeList;
-$('compare').onclick=()=>{comparing=true; partner=suggested(selected)||routes.find(r=>r!==selected && analysis(r)); comparePanel(); drawMap(); climbDetails(); $('comparison').scrollIntoView({block:'start'}); $('partner').focus({preventScroll:true});};
+$('climbing-link').onclick=e=>{e.preventDefault(); $('advanced').open=true; $('advanced').querySelector('summary').focus(); $('advanced').scrollIntoView({block:'start'});};
+$('map-return').onclick=returnToClimb;
+document.addEventListener('click',e=>{if(e.target.closest('[data-return-climb]')) {e.preventDefault(); returnToClimb();}});
+$('compare').onclick=()=>{comparing=true; section=null; partner=suggested(selected)||routes.find(r=>r!==selected && analysis(r)); comparePanel(); drawMap(); climbDetails(); $('comparison').scrollIntoView({block:'start'}); $('partner').focus({preventScroll:true});};
 $('close-compare').onclick=()=>{comparing=false; section=null; refresh(); $('compare').focus();};
 $('partner').onchange=()=>{partner=routes.find(r=>r.id===$('partner').value); section=null; comparePanel(); climbDetails(); drawMap();};
 $('background').onclick=()=>{$('map-consent').showModal();};

@@ -18,6 +18,26 @@ dialog{background:var(--paper);color:var(--ink);border:0;border-radius:4px;paddi
 .profile-frame{container-type:inline-size;min-width:0}
 .compact-elevation{display:none;font-size:.75rem;margin:0 0 .5rem}
 .x-axis span,.y-axis span{white-space:nowrap}
+.climb-group{margin:1.6rem 0 2rem}
+.climb-group h3{border-left:4px solid var(--ink);padding-left:.75rem}
+.climb-group h3 small{display:block;font-weight:400;color:var(--muted)}
+.climb-buttons{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,25rem),1fr));gap:.75rem;padding:0;list-style:none}
+.climb-buttons li{min-width:0}
+.climb-buttons [data-climb]{width:100%;height:100%;font-size:.9rem;padding:1rem;display:flex;flex-direction:column;align-items:flex-start}
+.climb-buttons li:has([aria-pressed=true]) [data-climb]{height:auto}
+.climb-buttons [data-climb] strong,.climb-buttons [data-climb]>span,.climb-buttons small{display:block}
+.climb-buttons strong span{display:block;font-weight:400}
+.climb-buttons small{margin-top:.5rem;font-size:.8rem}
+.climb-action{margin-top:.7rem;text-decoration:underline;text-underline-offset:3px}
+.climb-links{display:none;gap:.5rem;flex-wrap:wrap;align-items:center;padding:.7rem 0;font-size:.8rem}
+[aria-pressed=true]+.climb-links{display:flex}
+.profile-selection{font-size:.85rem}
+.profile-selection a{display:inline-block;padding:.65rem 0}
+#section-status:empty{display:none}
+#section-status{border-left:3px solid var(--gold);padding:.6rem .8rem}
+#single-profile{max-width:900px;margin:1.5rem 0}
+#map-section{border-top:1px solid #799084;padding:.5rem 0;font-size:.85rem}
+#map-return{border-color:#799084}
 /* Large text needs plot width, not crowded labels in the remaining side gutter.
    Keep the full elevation range and distance endpoints; omit only the middle
    distance tick when there is not enough typographic room for all three. */
