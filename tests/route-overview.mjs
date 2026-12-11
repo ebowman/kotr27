@@ -1,14 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { readRoutePack } from '../tools/route-pack.mjs';
 import { createAnalysisStore } from '../js/trip-planner.mjs';
 import { createCatalog } from '../js/route-catalog.mjs';
 import { analysisRecipe, analyzeRoute } from '../js/route-analysis.mjs';
 import { comparisonRow, comparisonScales } from '../js/route-comparison.mjs';
 import { routeOverview } from '../js/route-overview-model.mjs';
+import { createRouteOverviewLoader } from '../js/route-overview-loader.mjs';
 
-const {pack} = await readRoutePack('.');
+const {pack, files} = await readRoutePack('.');
 const catalog = createCatalog(pack.catalog);
 const routes = [...catalog.data.routes].sort((a,b) => a.name.localeCompare(b.name, 'en'));
 const load = createAnalysisStore(pack, p => readFile(p));
@@ -222,4 +224,352 @@ test('model has no input, catalog, selection or playback mutation, including thr
   result.details[0].climbs[0].section.startM = -1;
   result.profiles[0].samples[0].elevationM = -999;
   assert.deepEqual({...input, catalog:catalog.data}, before);
+});
+
+const gate = () => {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return {promise, resolve};
+};
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+async function until(check) {
+  for (let i = 0; i < 1000; i++) {
+    if (check()) return;
+    await tick();
+  }
+  assert.fail('Expected observable loader progress');
+}
+// Delay actual approved geometry bytes, not a fake analysis implementation.
+function controlledReader({ignoreAbort = false} = {}) {
+  const controls = new Map(routes.map(r => [r.id, gate()]));
+  const starts = [], reads = [], signals = new Map();
+  let inFlight = 0, peak = 0;
+  const readAsset = async (path, signal) => {
+    assert.ok(files.has(path), 'only an existing first-party pinned asset may be read');
+    reads.push(path);
+    const route = routes.find(r => r.revisions[0].geometry.path === path);
+    if (route) {
+      starts.push(route.id); signals.set(route.id, signal);
+      inFlight++; peak = Math.max(peak, inFlight);
+      const canceled = gate();
+      const abort = () => canceled.resolve();
+      signal.addEventListener('abort', abort, {once:true});
+      try {
+        if (ignoreAbort) await controls.get(route.id).promise;
+        else await Promise.race([controls.get(route.id).promise, canceled.promise]);
+        if (!ignoreAbort) signal.throwIfAborted();
+      } finally {
+        inFlight--;
+        signal.removeEventListener('abort', abort);
+      }
+    }
+    return files.get(path);
+  };
+  return {readAsset, starts, reads, signals, peak:() => peak,
+    allow:r => controls.get(r.id).resolve(),
+    allowAll:() => controls.forEach(g => g.resolve())};
+}
+
+test('loader: metadata first, selected ready before slow inventory, <=2 loads and explicit preview jumps queue', async t => {
+  const io = controlledReader();
+  const store = await createRouteOverviewLoader({pack, readAsset:io.readAsset});
+  t.after(() => { store.dispose(); io.allowAll(); });
+  assert.equal(io.reads.length, 0, 'metadata does not request route assets');
+  const snapshots = [];
+  const selected = pin(routes[2]);
+  const browsing = store.browse({selected, onChange:e => snapshots.push(e)});
+  const preview = store.consumer();
+  const selectedResult = preview.request(selected);
+  assert.equal(browsing.entries().length, 7);
+  assert.ok(browsing.entries().every(e => e.status === 'loading'));
+  assert.ok(routeOverview({catalog:store.catalog, entries:browsing.entries(), active:selected})
+    .rides.every(r => r.label && r.status === 'loading'));
+  await until(() => io.starts.length === 2);
+  // The shared validator hashes metadata in catalog order before reading bytes;
+  // first byte arrival can differ from the order the two loads were started.
+  assert.ok(io.starts.includes(selected.routeId), 'selected is in the first two loads, not behind the inventory');
+  const urgentRoute = routes.find(r => !io.starts.includes(r.id) && r.id !== selected.routeId);
+  const urgent = preview.request(pin(urgentRoute));
+  io.allow(routes[2]);
+  const result = await selectedResult;
+  assert.equal(result.status, 'ready');
+  assert.equal(result.analysis.recipe, analysisRecipe);
+  assert.equal(io.starts.filter(id => id === selected.routeId).length, 1);
+  assert.ok(browsing.entries().some(e => e.status === 'loading'));
+  assert.equal(routeOverview({catalog:store.catalog, entries:browsing.entries(), active:selected}).active.status, 'ready');
+  await until(() => io.starts.length === 3);
+  assert.equal(io.starts[2], urgentRoute.id, 'preview takes the next slot, without preempting live work');
+  io.allow(urgentRoute);
+  assert.equal((await urgent).status, 'ready');
+  assert.ok(browsing.entries().some(e => e.status === 'loading'), 'preview never waits for all routes');
+  io.allowAll();
+  await until(() => browsing.entries().every(e => e.status === 'ready'));
+  assert.equal(io.starts.length, 7);
+  assert.equal(io.reads.length, 14, 'each route uses the existing geometry/profile verifier once');
+  assert.ok(io.peak() <= 2);
+  assert.ok(snapshots.some(es => es.some(e => e.status === 'ready') && es.some(e => e.status === 'loading')));
+  const before = io.reads.length;
+  const again = store.browse({selected});
+  assert.strictEqual((await again.request(selected)).analysis, result.analysis);
+  assert.equal(io.reads.length, before, 'repeat browsing and preview share the same verified result');
+  assert.ok(Object.isFrozen(result.analysis.windows[0]));
+});
+
+test('loader: leaving browsing drops queued work, not a preview-owned fetch; late completions stay detached', async t => {
+  const io = controlledReader({ignoreAbort:true});
+  const store = await createRouteOverviewLoader({pack, readAsset:io.readAsset});
+  t.after(() => { store.dispose(); io.allowAll(); });
+  let updates = 0;
+  const selected = pin(routes[2]);
+  const browse = store.browse({selected, onChange:() => updates++});
+  const preview = store.consumer();
+  const pending = preview.request(selected);
+  await until(() => io.starts.length === 2);
+  const other = routes.find(r => io.starts.includes(r.id) && r.id !== selected.routeId);
+  browse.dispose();
+  const count = updates;
+  assert.equal(io.signals.get(selected.routeId).aborted, false);
+  assert.equal(io.signals.get(other.id).aborted, true);
+  io.allow(routes[2]);
+  assert.equal((await pending).status, 'ready');
+  io.allow(other);
+  await tick(); await tick();
+  assert.equal(updates, count, 'even abort-ignoring I/O cannot update the disposed consumer');
+  assert.equal(io.starts.length, 2, 'five abandoned queued routes never start');
+  assert.equal(io.reads.filter(p => p === other.revisions[0].profile.path).length, 0);
+});
+
+test('loader: concurrency bound includes blocked profile verification, not just geometry fetches', async t => {
+  const barriers = new Map(routes.map(r => [r.id, gate()]));
+  const started = [], profiles = [];
+  let browsing, peak = 0;
+  const store = await createRouteOverviewLoader({pack, readAsset:async path => {
+    const geometry = routes.find(r => r.revisions[0].geometry.path === path);
+    if (geometry) {
+      started.push(geometry.id);
+      const pending = started.filter(id => browsing.entries().find(e => e.routeId === id).status === 'loading');
+      peak = Math.max(peak, pending.length);
+      assert.ok(pending.length <= 2, 'limit covers the complete load, through analysis publication');
+    }
+    const profile = routes.find(r => r.revisions[0].profile.path === path);
+    if (profile) {
+      profiles.push(profile.id);
+      await barriers.get(profile.id).promise;
+    }
+    return files.get(path);
+  }});
+  t.after(() => { store.dispose(); barriers.forEach(b => b.resolve()); });
+  browsing = store.browse({selected:pin(routes[2])});
+  await until(() => profiles.length === 2);
+  await tick(); await tick();
+  assert.equal(started.length, 2, 'fast geometry reads do not free slots while profiles are blocked');
+  barriers.get(routes[2].id).resolve();
+  assert.equal((await browsing.request(pin(routes[2]))).status, 'ready');
+  await until(() => profiles.length === 3);
+  barriers.forEach(b => b.resolve());
+  await until(() => browsing.entries().every(e => e.status === 'ready'));
+  assert.equal(peak, 2);
+});
+
+test('loader: independent abort, already-aborted signals, release/partner changes and quick Back', async t => {
+  const io = controlledReader();
+  const store = await createRouteOverviewLoader({pack, readAsset:io.readAsset});
+  t.after(() => { store.dispose(); io.allowAll(); });
+  const controller = new AbortController(), selection = pin(routes[0]);
+  let staleUpdates = 0;
+  const a = store.consumer({signal:controller.signal, onChange:() => staleUpdates++});
+  const b = store.consumer();
+  const rejected = assert.rejects(a.request(selection), {name:'AbortError'});
+  const live = b.request(selection);
+  await until(() => io.starts.length === 1);
+  controller.abort();
+  const before = staleUpdates;
+  await rejected;
+  assert.equal(io.signals.get(selection.routeId).aborted, false);
+  io.allow(routes[0]);
+  assert.equal((await live).status, 'ready');
+  assert.equal(staleUpdates, before);
+  const canceled = store.consumer({signal:controller.signal, onChange:() => assert.fail('aborted callback')});
+  await assert.rejects(canceled.request(pin(routes[1])), {name:'AbortError'});
+  const changing = store.consumer();
+  const oldPartner = assert.rejects(changing.request(pin(routes[1])), {name:'AbortError'});
+  changing.release(pin(routes[1])); // queued cancellation, before any asset read
+  const newPartner = changing.request(pin(routes[2]));
+  io.allow(routes[2]);
+  assert.equal((await newPartner).status, 'ready');
+  await oldPartner;
+  assert.ok(!io.starts.includes(routes[1].id));
+  const back = store.browse({selected:selection});
+  assert.strictEqual((await back.request(selection)).analysis, (await live).analysis);
+  back.dispose();
+});
+
+test('loader: ignored abort still occupies a slot; same-pin reentry cannot accept the orphan completion', async t => {
+  const io = controlledReader({ignoreAbort:true});
+  const store = await createRouteOverviewLoader({pack, readAsset:io.readAsset});
+  t.after(() => { store.dispose(); io.allowAll(); });
+  const a = store.consumer();
+  const p = assert.rejects(a.request(pin(routes[0])), {name:'AbortError'});
+  const q = assert.rejects(a.request(pin(routes[1])), {name:'AbortError'});
+  await until(() => io.starts.length === 2);
+  a.dispose();
+  await Promise.all([p,q]);
+  const b = store.consumer();
+  const fresh = b.request(pin(routes[0]));
+  await tick();
+  assert.equal(io.starts.length, 2, 'abort-ignoring I/O cannot make room for a third physical load');
+  io.allowAll();
+  assert.equal((await fresh).status, 'ready');
+  assert.equal(io.starts.filter(id => id === routes[0].id).length, 2, 'fresh request, not orphan result');
+  assert.ok(io.peak() <= 2);
+});
+
+test('loader: corrupt GPX/profile give individual latched errors; only deliberate retry loads again', async t => {
+  for (const format of ['geometry','profile']) {
+    let broken = true, badReads = 0;
+    const revision = routes[0].revisions[0];
+    const store = await createRouteOverviewLoader({pack, readAsset:async path => {
+      if (path === revision[format].path) {
+        badReads++;
+        if (broken) return new TextEncoder().encode('corrupt private URL must not leak');
+      }
+      return files.get(path);
+    }});
+    t.after(() => store.dispose());
+    const browse = store.browse({selected:pin(routes[0])});
+    const bad = await browse.request(pin(routes[0]));
+    assert.equal(bad.status, 'error');
+    assert.match(bad.reason, /Retry/);
+    assert.doesNotMatch(bad.reason, /private URL/);
+    await until(() => browse.entries().every(e => e.status !== 'loading'));
+    assert.equal(browse.entries().filter(e => e.status === 'ready').length, 6);
+    const again = store.browse();
+    assert.strictEqual(await again.request(pin(routes[0])), bad);
+    assert.equal(badReads, 1, 'no retry loop or automatic retry on entry');
+    broken = false;
+    const stale = assert.rejects(browse.request(pin(routes[0])), {name:'AbortError'});
+    const one = browse.request(pin(routes[0]), {retry:true});
+    const two = again.request(pin(routes[0]), {retry:true});
+    await stale; // cached error must not arrive after its explicit replacement began
+    assert.strictEqual((await one).analysis, (await two).analysis);
+    assert.equal(badReads, 2);
+    assert.equal(again.entries().find(e => e.routeId === routes[0].id).status, 'ready');
+  }
+});
+
+test('loader: all failures are explicit and settled; all withdrawn metadata needs no asset reads', async t => {
+  let attempts = 0;
+  const store = await createRouteOverviewLoader({pack, readAsset:async () => {
+    attempts++; throw Error('offline');
+  }});
+  t.after(() => store.dispose());
+  const browse = store.browse();
+  await until(() => browse.entries().every(e => e.status === 'error'));
+  assert.equal(attempts, 7);
+  store.browse();
+  await tick(); await tick();
+  assert.equal(attempts, 7);
+  const withdrawn = structuredClone(pack);
+  for (const r of withdrawn.catalog.routes) {
+    r.currentRevisionId = null; r.revisions = []; r.status = 'withdrawn';
+  }
+  withdrawn.catalog.annotations = [];
+  for (const s of withdrawn.routes) {
+    s.revisionId = s.source = s.computed = s.fitEncodedDistanceM = null;
+    s.pointCount = s.sourceCueCount = 0;
+    for (const k of Object.keys(s.availability)) s.availability[k] = 'withdrawn';
+  }
+  for (const c of withdrawn.changeReport.changes) {
+    c.kind = 'withdrawn'; c.beforeRevisionId = c.afterRevisionId = null;
+    c.beforeTotals = c.afterTotals = null; c.annotationsNeedReview = false;
+    c.annotationIds = []; c.invalidated = [];
+  }
+  const empty = await createRouteOverviewLoader({pack:withdrawn, readAsset:() => assert.fail('withdrawn read')});
+  t.after(() => empty.dispose());
+  assert.ok(empty.browse().entries().every(e => e.status === 'error' && e.reason));
+  await assert.rejects(empty.consumer().request(pin(routes[0])), /Current public route/);
+});
+
+test('loader: exact geometry/recipe/revision pins, public provenance validation and immutable pack ownership', async t => {
+  const input = structuredClone(pack);
+  const io = controlledReader();
+  const store = await createRouteOverviewLoader({pack:input, readAsset:io.readAsset});
+  t.after(() => { store.dispose(); io.allowAll(); });
+  input.catalog.events[0].provenance.source = 'mutated after creation';
+  const c = store.consumer(), selection = pin(routes[0]);
+  io.allowAll();
+  const result = await c.request(selection);
+  assert.deepEqual(result.analysis.sourceTotals.provenance, pack.catalog.events[0].provenance);
+  for (const wrong of [
+    {...selection, revisionId:'stale'}, {...selection, geometrySha256:'0'.repeat(64)},
+    {...selection, recipe:'other'}, {routeId:selection.routeId},
+  ]) await assert.rejects(c.request(wrong), /matching identity/);
+  assert.equal(io.starts.length, 1, 'cached availability never authorizes a mismatched pin');
+  for (const edit of [
+    p => { p.catalog.routes[0].rights.redistribution = 'unknown'; },
+    p => { p.catalog.routes[0].revisions[0].provenance.source = 'unbound provenance'; },
+    p => { p.catalog.routes[0].revisions[0].geometrySha256 = '0'.repeat(64); },
+    p => { p.catalog.routes[0].revisions[0].profile.recipe = 'other'; },
+  ]) {
+    const invalid = structuredClone(pack); edit(invalid);
+    await assert.rejects(createRouteOverviewLoader({pack:invalid, readAsset:() => assert.fail('invalid metadata read')}));
+  }
+});
+
+// Produce a new valid identity/profile binding around the existing real bytes.
+// This mirrors the publisher's identity encoding, not its geometry/parser logic.
+function revisedFixture() {
+  const next = structuredClone(pack), nextFiles = new Map(files);
+  const route = next.catalog.routes.find(r => r.id === routes[0].id), rev = route.revisions[0];
+  const summary = next.routes.find(r => r.routeId === route.id), oldId = rev.id;
+  rev.provenance.source += ' — revised test provenance';
+  const canonical = value => JSON.stringify(value, (_, v) => v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.keys(v).sort().map(k => [k,v[k]])) : v);
+  const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+  const identity = {producer:next.producer, recipe:'route-raw-profile-v1', routeId:route.id,
+    geometrySha256:rev.geometrySha256, source:summary.source, provenance:rev.provenance, rights:rev.rights};
+  const encoded = (canonical(identity)+'\n').replace(/[\u007f-\uffff]/g,
+    c => '\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
+  route.currentRevisionId = rev.id = summary.revisionId = route.id+'-v-'+hash(encoded);
+  for (const ref of [rev.geometry, rev.profile, ...rev.downloads]) ref.revisionId = rev.id;
+  const profile = JSON.parse(files.get(rev.profile.path));
+  profile.revisionId = rev.id;
+  const bytes = Buffer.from(JSON.stringify(profile));
+  rev.profile.sha256 = hash(bytes); rev.profile.path = `assets/route-profile-${hash(bytes)}.json`;
+  nextFiles.set(rev.profile.path, bytes);
+  const change = next.changeReport.changes.find(c => c.routeId === route.id);
+  Object.assign(change, {kind:'revised', beforeRevisionId:oldId, afterRevisionId:rev.id,
+    annotationsNeedReview:true, annotationIds:[], invalidated:['saved-plans','offline-packs','profile','climbs','pois','cues']});
+  return {pack:next, readAsset:async path => nextFiles.get(path), selection:pin(route)};
+}
+
+test('loader: pack rollover disposes old callbacks/results and never reuses old revision or provenance', async t => {
+  const io = controlledReader({ignoreAbort:true});
+  const old = await createRouteOverviewLoader({pack, readAsset:io.readAsset});
+  t.after(() => { old.dispose(); io.allowAll(); });
+  let oldUpdates = 0;
+  const owner = old.consumer({onChange:() => oldUpdates++});
+  const pending = assert.rejects(owner.request(pin(routes[0])), {name:'AbortError'});
+  await until(() => io.starts.length === 1);
+  old.dispose();
+  const count = oldUpdates;
+  const fixture = revisedFixture();
+  const next = await createRouteOverviewLoader(fixture);
+  t.after(() => next.dispose());
+  const current = next.consumer(), result = await current.request(fixture.selection);
+  assert.equal(result.status, 'ready');
+  assert.equal(result.analysis.revisionId, fixture.selection.revisionId);
+  assert.notEqual(result.analysis.revisionId, routes[0].currentRevisionId);
+  await assert.rejects(current.request(pin(routes[0])), /Current public route/);
+  io.allowAll();
+  await pending; await tick(); await tick();
+  assert.equal(oldUpdates, count);
+  assert.throws(() => old.consumer(), {name:'AbortError'});
+  // Same route pin but a different enclosing pack must not reuse source metadata.
+  const metadata = structuredClone(pack);
+  metadata.catalog.events[0].provenance.source += ' — updated event evidence';
+  const third = await createRouteOverviewLoader({pack:metadata, readAsset:async path => files.get(path)});
+  t.after(() => third.dispose());
+  assert.deepEqual((await third.consumer().request(pin(routes[0]))).analysis.sourceTotals.provenance,
+    metadata.catalog.events[0].provenance);
 });

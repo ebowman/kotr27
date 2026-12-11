@@ -1,5 +1,62 @@
 # Routes experience — prototype review record
 
+## Production loader contract — `kotr27-ux1.2`
+
+`await createRouteOverviewLoader({pack, readAsset})` from
+`js/route-overview-loader.mjs` owns **one** bounded analysis store for a verified
+public pack. Supply the existing hash-verified manifest and allowlisted
+`readAsset(path, signal)` boundary. The loader snapshots and validates metadata
+without asset reads; it exposes `catalog` and pinned `inventory` immediately
+after that validation, not after all route analyses. No fetch implementation,
+provider request, storage, parser, dependency or UI is added.
+
+- `store.browse({selected?, onChange?, signal?})` returns a consumer and queues
+  the public inventory: selected pin first, remaining routes progressively.
+  At most two complete route loads (including validation/derivation) are active.
+  Metadata-only unavailable/withdrawn rows remain explicit errors without reads.
+- `store.consumer({onChange?, signal?})` creates an explicit-only owner for
+  preview or comparison. `consumer.request({routeId, revisionId}, {retry?})`
+  promotes that route ahead of queued inventory and resolves its own
+  `{routeId, revisionId, geometrySha256, recipe, status, reason, analysis?}`
+  entry without waiting for other rides. Optional geometry/recipe pins must
+  match too. No missing/stale pin fallback. It never preempts another live load.
+- `consumer.entries()` returns current entries for `routeOverview`; `onChange`
+  receives those snapshots in coalesced microtasks, initially and as owned
+  requests change. Names/vocabulary come from the existing model and catalog.
+  Entries/analyses are immutable shared results, keyed by the complete
+  route/revision/geometry/analysis-recipe identity. `loadRouteAnalysis` remains
+  the only byte validator/parser/deriver, including its scheduling yield.
+- Data failures **resolve** explicit `status:'error'` entries with a safe reason;
+  invalid pins reject. Failures stay cached through new consumers and repeated
+  browsing. Only `request(pin, {retry:true})` retries; simultaneous retries
+  coalesce. Ready data is never reloaded by that flag.
+- `consumer.release(pin)` cancels that owner's interest (e.g. former comparison
+  partner); `consumer.dispose()` or its abort signal cancels all its interest.
+  Pending requests reject `AbortError`; handle it at the UI boundary. No further
+  callback reaches that consumer. Queued work with no owners is removed; active
+  work is aborted only when no owner needs it. An abort-ignoring reader retains
+  its slot until it settles, and its stale result cannot enter the cache/UI.
+  Reader timeouts remain the existing reader's responsibility; no retry timer.
+- For Preview, acquire the preview consumer/request **before** disposing the
+  browsing consumer. Back creates a browsing consumer on the **same store**.
+  When a preview/partner choice changes, release its old request or dispose its
+  owner before requesting the new choice; already delivered values cannot be
+  retracted, so UI selection remains the caller's responsibility.
+- Pack rollover is explicit: call `store.dispose()` before creating the next
+  pack's store. This revokes all old consumers and clears results, even when
+  source/event metadata changed under otherwise identical pins. Do not run
+  stores for old/new packs concurrently. Creation never mutates caller metadata.
+
+The existing production player loader was inspected but is **unchanged** here.
+Later integration should replace its local `cache`/`loadRouteAnalysis` path with
+the shared store consumer, retaining its playback generation/paused-state
+guards and allowlisted signal-aware reader—not wrap it in a second cache.
+This module does not alter `.1` model semantics or prior shared-helper callers.
+
+Focused tests in `tests/route-overview.mjs` use real verified pack bytes with
+delayed/error/abort-aware and abort-ignoring readers, covering progressive
+readiness, shared ownership, priority, retry, repeated entry and pack rollover.
+
 ## Production model contract — `kotr27-ux1.1`
 
 `routeOverview` from `js/route-overview-model.mjs` is pure presentation, not a
