@@ -1,5 +1,49 @@
 # Routes experience — prototype review record
 
+## Production model contract — `kotr27-ux1.1`
+
+`routeOverview` from `js/route-overview-model.mjs` is pure presentation, not a
+loader or UI. Pass `{catalog, entries, active, partner?, includeDetails?}`:
+
+- `catalog` is the approved `createCatalog` result. `active` and optional
+  `partner` are explicit `{routeId, revisionId}` pins; only the current available
+  revision is accepted. No replacement, partner or playback choice is selected.
+- `entries` is an array of `{routeId, revisionId, status, analysis?}`; status is
+  `loading`, `error` or `ready`. Analyses must come from the verified pack loader.
+  This model checks catalog/analysis identity, recipe and processed consistency;
+  it does **not** authenticate bytes. Missing entries mean loading. Stale entries
+  never replace a current revision. Identical repeated responses are harmless;
+  conflicting duplicates are unavailable, independent of arrival order. Supply
+  one current state per pin, not a history of load events.
+- `rides`, `active` and `partner` provide the approved readable names,
+  Standard/Long/Warm-up vocabulary, distance and climbing in metres, availability
+  reasons and visible source warnings. Processed values carry their recipe;
+  `sourceListed` remains separate and is never substituted or calibrated.
+- `comparison` contains signed **active minus partner** differences and brief
+  factual whole-ride copy, or a reason with null copy/delta. Any two supported
+  rides may be compared. Equal and sub-display-unit differences stay truthful.
+  A partner matching the active route becomes a single-ride state with an
+  explicit “Choose a different comparison ride” reason.
+- `axes` contains the shared helper's `distanceM`, `lowM`, `highM` and visible
+  Distance/Elevation labels. `profiles` contains pinned identity and samples.
+  Both depend only on available members of the explicit pair, never hidden
+  inventory, ordering, hover or disclosure. A single available ride still has a
+  useful profile; loading completion or an explicit pair change may refit axes.
+- `includeDetails:true` adds `details` for the active/partner only; otherwise it
+  is null. “What is the climbing like?” includes the existing chronological
+  climbs, actual steepest measured stretches, source/raw totals and caveats.
+  `steepUphillDistanceM` sums actual window lengths with signed grade **>=8%**.
+  `highestFull250m` considers only full 250 m windows (floating-point tolerance
+  1e-7 m), never short tails **or the shared recipe's merged longer tail**; it is
+  null with a reason when none exist. Grades remain signed and unclamped.
+  Every climb/window `section` carries route, revision, geometry, recipe and
+  annotation identity plus section ID and start/end metres for map/profile
+  linking. It is not a navigation instruction or an attributed extra road.
+
+No fetch, storage, player mutation, UI changes or new dependencies. Shared
+comparison/analysis helpers are unchanged. Focused validation:
+`node --test tests/route-overview.mjs tests/route-comparison.mjs tests/route-analysis.mjs`.
+
 ## Current delta — owner-approved climbing refinement, 11 December 2026
 
 The owner approved the deployed overall design at 13:31:51Z: **“quite a nice
