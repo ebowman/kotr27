@@ -15,6 +15,7 @@ import {mountRouteOverviewMap,loadOverviewSDK} from '/js/route-overview-map.mjs'
 import {routeOverview} from '/js/route-overview-model.mjs';
 import {positionAt} from '/js/route-analysis.mjs';
 window.positionAt=positionAt;
+window.routeOverview=routeOverview;
 const pointer=await (await fetch('/assets/route-pack.json')).json();
 const pack=await (await fetch('/'+pointer.path)).json();
 window.store=await createRouteOverviewLoader({pack,readAsset:async path=>new Uint8Array(await (await fetch('/'+path)).arrayBuffer())});
@@ -71,7 +72,43 @@ window.detail=()=>routeOverview({catalog,entries,active:pin(routes[1]),includeDe
 mount();document.body.dataset.ready='true';
 `;
 
-async function fixture(t,width=1280,{real=false}={}) {
+const screenBootstrap=bootstrap.replace("mount();document.body.dataset.ready='true';",'')+`
+import {mountRouteOverviewView} from '/js/route-overview-view.mjs';
+import {createCatalog} from '/js/route-catalog.mjs';
+window.createCatalog=createCatalog;
+window.intents=[];
+window.rides=routeOverview({catalog,entries,active:null}).rides;
+window.named=(name,type)=>{
+  const {routeId,revisionId}=rides.find(r=>r.name.includes(name)&&r.type===type).identity;
+  return {routeId,revisionId};
+};
+window.screenMount=(options={})=>{
+  window.overview?.dispose();
+  window.overview=mountRouteOverviewView({container:document.querySelector('#screen'),catalog,entries,
+    active:named('Vicentine','Long'),onIntent:intent=>{
+      intents.push(intent);
+      if(intent.type==='preview') {
+        // Test owner boundary, NOT a simulated player. Production .5 owns this.
+        window.returnState=intent.state;overview.dispose();
+        document.querySelector('#handoff').showModal();
+      }
+      if(intent.type==='retry') {
+        consumer.request(intent.pin,{retry:true}).then(()=>overview.update({entries:consumer.entries()}));
+      }
+    },...options});
+};
+document.querySelector('#owner-back').onclick=()=>{
+  const dialog=document.querySelector('#handoff');
+  dialog.addEventListener('close',()=>{
+    // Native close restores pre-dialog focus first. Restore browsing afterwards.
+    requestAnimationFrame(()=>{screenMount({state:returnState});window.returned=true;});
+  },{once:true});
+  dialog.close();
+};
+screenMount();document.body.dataset.ready='true';
+`;
+
+async function fixture(t,width=1280,{real=false,screen=false}={}) {
   const {files,pointerBytes}=await readRoutePack('.');
   files.set('assets/route-pack.json',pointerBytes);
   async function module(path) {
@@ -81,9 +118,13 @@ async function fixture(t,width=1280,{real=false}={}) {
     for(const m of bytes.toString().matchAll(/(?:from\s*|import\()['"](\.[^'"]+)['"]/g))
       await module(posix.normalize(posix.join(posix.dirname(path),m[1])));
   }
-  for(const path of ['js/route-overview-map.mjs','js/route-overview-loader.mjs'])await module(path);
-  files.set('fixture.mjs',bootstrap);
-  files.set('index.html',`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+  for(const path of ['js/route-overview-map.mjs','js/route-overview-loader.mjs',...(screen?['js/route-overview-view.mjs']:[])])await module(path);
+  files.set('fixture.mjs',screen?screenBootstrap:bootstrap);
+  files.set('screen.css',await readFile(new URL('../prototypes/rider-first/style.css',import.meta.url)));
+  files.set('index.html',screen?`<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Routes view qualification</title><link rel="stylesheet" href="/screen.css"><main id="screen"></main>
+    <dialog id="handoff" aria-label="Owner handoff fixture"><p>Preview intent received by test owner.</p><button id="owner-back">Back to routes</button></dialog>
+    <script type="module" src="/fixture.mjs"></script></html>`:`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>Routes map qualification</title><style>
     html{font:16px system-ui}body{margin:0;background:#f5f0e4;color:#193f34}
     main{max-width:960px;margin:auto;padding:24px}h1{font:2.5rem Georgia;margin:0 0 1rem}
@@ -94,7 +135,7 @@ async function fixture(t,width=1280,{real=false}={}) {
     const path=new URL(req.url,'http://localhost').pathname.slice(1)||'index.html';
     requests.push(path);
     if(!files.has(path))return res.writeHead(404).end();
-    res.writeHead(200,{'Content-Type':({'.html':'text/html','.mjs':'text/javascript','.js':'text/javascript','.json':'application/json','.gpx':'application/xml'})[extname(path)],
+    res.writeHead(200,{'Content-Type':({'.html':'text/html','.css':'text/css','.mjs':'text/javascript','.js':'text/javascript','.json':'application/json','.gpx':'application/xml'})[extname(path)],
       'Cache-Control':'no-store'}).end(files.get(path));
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -105,7 +146,8 @@ async function fixture(t,width=1280,{real=false}={}) {
   await b.cmd('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:width<600});
   await b.cmd('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
   await b.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/${real?'?real':''}`});
-  await until(()=>b.js(`document.body?.dataset.ready==='true'`));
+  try { await until(()=>b.js(`document.body?.dataset.ready==='true'`)); }
+  catch(error) { throw Error(`${error.message}; browser exceptions: ${b.exceptions.join('; ')}`); }
   const evaluate=async expression=>{
     const r=await b.cmd('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});
     assert.ok(!r.exceptionDetails,JSON.stringify(r.exceptionDetails));return r.result.value;
@@ -116,7 +158,9 @@ async function fixture(t,width=1280,{real=false}={}) {
       const e=document.querySelector(${JSON.stringify(selector)});e.scrollIntoView({block:'center'});
       await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
       const r=e.getBoundingClientRect(),p=${trace?'e.getPointAtLength(0).matrixTransform(e.getScreenCTM())':'{x:r.x+r.width/2,y:r.y+r.height/2}'};
-      if(!document.elementFromPoint(p.x,p.y))throw Error('No hit target');return {x:p.x,y:p.y};
+      const hit=document.elementFromPoint(p.x,p.y);
+      if(!hit || (!${trace} && !e.contains(hit)))throw Error('Wrong hit target for '+${JSON.stringify(selector)}+': '+hit?.tagName+'; connected='+e.isConnected);
+      return {x:p.x,y:p.y};
     })()`);
     if(touch) {
       await b.cmd('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[p]});
@@ -124,9 +168,9 @@ async function fixture(t,width=1280,{real=false}={}) {
     } else for(const type of ['mousePressed','mouseReleased'])
       await b.cmd('Input.dispatchMouseEvent',{type,...p,button:'left',clickCount:1});
   };
-  const key=async key=>{
-    for(const type of ['keyDown','keyUp'])await b.cmd('Input.dispatchKeyEvent',{type,key,code:key==='w'?'KeyW':key,
-      windowsVirtualKeyCode:({Enter:13,ArrowDown:40,Tab:9,w:87})[key],
+  const key=async(key,{shift=false}={})=>{
+    for(const type of ['keyDown','keyUp'])await b.cmd('Input.dispatchKeyEvent',{type,key,modifiers:shift?8:0,code:key.length===1?'Key'+key.toUpperCase():key,
+      windowsVirtualKeyCode:key.length===1?key.toUpperCase().charCodeAt(0):({Enter:13,Escape:27,ArrowDown:40,ArrowUp:38,Tab:9,Home:36,End:35})[key],
       ...(type==='keyDown' && (key==='Enter'||key.length===1)?{text:key==='Enter'?'\r':key}:{})});
   };
   const capture=async name=>{
@@ -278,6 +322,14 @@ test('same-canvas explicit provider intent, one collection, stable camera, secti
   await until(()=>b.js('scrollY>0'));
   await b.js(`view.focusRoute()`);
   assert.ok(await b.js('maps[0].fits.length')>fits);
+  const routeCamera=await b.js('view.snapshot().camera');
+  await b.js('view.focusSection()');
+  assert.notDeepEqual(await b.js('view.snapshot().camera'),routeCamera);
+  assert.deepEqual(await b.js('maps[0].fits.at(-1).bounds'),await b.js('view.snapshot().camera.bounds'));
+  assert.deepEqual(await b.js('maps[0].fits.at(-1).options'),{padding:0,duration:0,bearing:0,pitch:0});
+  const sectionCamera=await b.js('view.snapshot().camera');
+  await b.js('view.update({section:null});view.focusSection()');
+  assert.deepEqual(await b.js('view.snapshot().camera'),sectionCamera,'Missing section never invents a frame');
   await b.js(`view.dispose();maps[0].emit('load');maps[0].emit('error')`);
   assert.equal(await b.js('maps[0].removed'),1);
   assert.equal(await b.js('[...maps[0].events.values()].reduce((n,s)=>n+s.size,0)'),0);
@@ -350,4 +402,313 @@ test('optional actual pinned SDK/provider qualification (not fake adapter)',{ski
   await b.js('window.realCanvas=realMap.getCanvas();window.realContext=realMap.painter.context.gl;view.dispose()');
   assert.equal(await b.js('realCanvas.isConnected'),false);
   assert.equal(await b.js('realContext.isContextLost()'),true);
+});
+
+const screenPart=name=>`[data-part="${name}"]`;
+const screenAction=name=>`[data-action="${name}"]`;
+async function zoomScreen(b) {
+  await b.evaluate(`new Promise((resolve,reject)=>{
+    const stage=document.querySelector('.om-stage'),before=stage.getBoundingClientRect().width;
+    let watchdog,settledFrame,frames=0;
+    const cleanup=()=>{observer.disconnect();cancelAnimationFrame(watchdog);cancelAnimationFrame(settledFrame);};
+    const observer=new ResizeObserver(([entry])=>{
+      if(entry.contentRect.width===before)return;
+      observer.disconnect();settledFrame=requestAnimationFrame(()=>{cleanup();resolve();});
+    });
+    const deadline=()=>{if(++frames===60){cleanup();reject(Error('Missing stage resize'));return;}watchdog=requestAnimationFrame(deadline);};
+    observer.observe(stage);watchdog=requestAnimationFrame(deadline);
+    document.documentElement.style.fontSize='32px';
+  })`);
+}
+
+for(const width of [1280,375])test(`Routes view: novice shorter trade-off, expert linked climbs and owner return ${width}px`,async t=>{
+  const b=await fixture(t,width,{screen:true});
+  const touch=width===375;
+  assert.equal(await b.js(`document.querySelectorAll('[data-choice]').length`),7);
+  assert.equal(await b.js(`document.querySelectorAll('[data-action=preview]').length`),1);
+  assert.equal(await b.js(`document.querySelectorAll('[data-action=compare]').length`),1);
+  assert.equal(await b.js(`document.querySelectorAll('input').length`),0);
+  assert.equal(await b.js(`document.querySelector('[data-part=advanced]').open`),false);
+  assert.match(await b.js(`document.querySelector('[data-part=summary]').textContent`),/longer.*more climbing/);
+  assert.equal(await b.js(`matchMedia('(prefers-reduced-motion: reduce)').matches`),true);
+  const camera=await b.js('overview.snapshot().camera');
+  await b.capture(`view-${width}-entry`);
+  const standard=await b.js(`named('Vicentine','Standard').routeId`);
+  await b.press(`[data-choice="${standard}"]`,{touch});
+  assert.match(await b.js(`document.querySelector('[data-part=summary]').textContent`),/shorter.*less climbing/);
+  assert.deepEqual(await b.js('overview.snapshot().camera'),camera,'Selection never flies the camera');
+  assert.equal(await b.js('intents.filter(i=>i.type==="preview").length'),0);
+  await b.press(screenAction('compare'),{touch});
+  assert.equal(await b.js('document.activeElement.dataset.focus'),'partner');
+  assert.match(await b.js(`document.querySelector('[data-part=partner]').selectedOptions[0].textContent`),/Vicentine.*Long/);
+  const scales=await b.js(`[...document.querySelectorAll('[data-scale]')].map(e=>e.dataset.scale)`);
+  assert.equal(scales.length,2);assert.equal(scales[0],scales[1]);
+  assert.match(await b.js(`document.querySelector('[data-part=axes]').textContent`),/own start, not as shared locations/);
+  await b.capture(`view-${width}-comparison`);
+  await b.press(screenAction('detail'),{touch});
+  assert.equal(await b.js('document.activeElement.dataset.focus'),'advanced');
+  assert.equal(await b.js(`document.querySelector('[data-part=advanced]').open`),true);
+  const detail=await b.js(`routeOverview({catalog,entries,active:overview.snapshot().active,partner:overview.snapshot().partner,includeDetails:true}).details[1].climbs[0]`);
+  assert.ok(detail);
+  await b.press('[data-climb="1/0"]',{touch});
+  assert.equal(await b.js(`document.querySelector('[data-climb="1/0"]').getAttribute('aria-pressed')`),'true',
+    JSON.stringify({state:await b.js('overview.snapshot()'),intents:await b.js('intents'),exceptions:b.exceptions}));
+  assert.match(await b.js(`document.querySelector('[data-climb="1/0"]').textContent`),/Starts at.*km climbing.*m.*average.*Steepest measured stretch/s);
+  assert.equal(await b.js('overview.snapshot().active.routeId'),standard,'Inspect partner without changing selected ride');
+  assert.deepEqual(await b.js('overview.snapshot().camera'),camera,'Selecting a climb never flies the camera');
+  assert.equal(await b.js(`document.querySelectorAll('[data-section]').length`),1);
+  assert.equal(await b.js(`document.querySelectorAll('[data-profile-section]').length`),1);
+  const mark=await b.js(`(()=>{const r=document.querySelector('[data-profile-section] rect');return {x:+r.getAttribute('x'),width:+r.getAttribute('width')};})()`);
+  const distanceM=Number(scales[0].split('/')[0]);
+  assert.ok(Math.abs(mark.x-detail.startM/distanceM*600)<1e-7);
+  assert.ok(Math.abs(mark.width-detail.distanceM/distanceM*600)<1e-7);
+  assert.deepEqual(await b.js(`[...document.querySelectorAll('[data-scale]')].map(e=>e.dataset.scale)`),scales);
+  await b.capture(`view-${width}-climbs`);
+  await b.press('[data-climb="1/0"] + .ov-climb-links [data-action=see-profile]',{touch});
+  assert.match(await b.js('document.activeElement.dataset.focus'),/^profile:/);
+  await b.capture(`view-${width}-marked-profile`);
+  await b.press('.ov-profile-selection [data-action=return-climb]',{touch});
+  assert.equal(await b.js('document.activeElement.dataset.climb'),'1/0');
+  await b.press('[data-climb="1/0"] + .ov-climb-links [data-action=see-map]',{touch});
+  assert.equal(await b.js('document.activeElement.dataset.focus'),'map-heading');
+  assert.notDeepEqual(await b.js('overview.snapshot().camera'),camera,'Only See on map deliberately frames the section');
+  await b.capture(`view-${width}-marked-map`);
+  await b.press('.ov-map-return [data-action=return-climb]',{touch});
+  assert.equal(await b.js('document.activeElement.dataset.climb'),'1/0');
+  // Native keyboard partner choice. No DOM mutation masquerades as user input.
+  await b.press(screenPart('partner'),{touch});
+  await b.key('w');await b.key('Enter');
+  await until(()=>b.js(`document.querySelector('[data-part=partner]').selectedOptions[0].textContent==='Warm-up'`));
+  assert.equal(await b.js('overview.snapshot().section'),null);
+  assert.equal(await b.js(`document.querySelectorAll('[data-scale]').length`),2);
+  assert.equal(await b.js('overview.snapshot().active.routeId'),standard);
+  await b.press(screenAction('close-compare'),{touch});
+  assert.equal(await b.js('document.activeElement.dataset.focus'),'compare');
+  assert.equal(await b.js('overview.snapshot().active.routeId'),standard);
+  await b.press(screenAction('compare'),{touch});
+  await b.press('[data-climb="0/0"]',{touch});
+  await b.press(screenAction('preview'),{touch});
+  assert.equal(await b.js('intents.filter(i=>i.type==="preview").length'),1);
+  assert.equal(await b.js('intents.at(-1).pin.routeId'),standard);
+  assert.equal(await b.js(`document.querySelectorAll('.route-overview,.overview-map').length`),0);
+  await b.press('#owner-back',{touch});
+  await until(()=>b.js('window.returned===true'));
+  const returned=await b.js('overview.snapshot()'),saved=await b.js('returnState');
+  for(const key of ['active','partner','comparing','section','camera','detail','order','listScroll','focus'])
+    assert.deepEqual(returned[key],saved[key],key);
+  assert.equal(await b.js('document.activeElement.dataset.focus'),'preview');
+  assert.equal(await b.js(`document.querySelectorAll('.overview-map').length`),1);
+  assert.equal(await b.js('sdkCalls'),0);
+  assert.equal(b.network.filter(u=>!u.startsWith('http://127.0.0.1')).length,0);
+  assert.equal(await b.js('localStorage.length'),0);
+  assert.equal(await b.js('sessionStorage.length'),0);
+  await zoomScreen(b);
+  assert.equal(await b.js('document.documentElement.scrollWidth<=innerWidth'),true);
+  await b.press(screenAction('detail'),{touch});
+  assert.equal(await b.js(`getComputedStyle(document.querySelector('.ov-climb-buttons button')).fontSize`),'28.8px');
+  assert.equal(await b.js(`(()=>{const s=document.querySelector('.om-stage').getBoundingClientRect();return [...document.querySelectorAll('.om-label')].every(e=>e.getBoundingClientRect().top>=s.top)})()`),true);
+  assert.equal(await b.js(`document.querySelectorAll('[data-scale]').length`),2);
+  await b.press('[data-climb="0/0"]',{touch});
+  assert.equal(await b.js(`document.querySelectorAll('[data-profile-section]').length`),1);
+  await b.capture(`view-${width}-200percent-climbs`);
+  await b.press('[data-climb="0/0"] + .ov-climb-links [data-action=see-profile]',{touch});
+  assert.match(await b.js('document.activeElement.dataset.focus'),/^profile:/);
+  assert.equal(await b.js('document.documentElement.scrollWidth<=innerWidth'),true);
+  await b.capture(`view-${width}-200percent-profile`);
+  await b.press(screenAction('selected'),{touch});
+  await b.capture(`view-${width}-200percent-selected`);
+  await b.js('overview.requestBack()');
+  assert.equal(await b.js('intents.at(-1).type'),'back');
+  await b.js('overview.dispose();consumer.dispose();store.dispose()');
+  assert.equal(await b.js(`document.querySelectorAll('.route-overview').length`),0);
+  assert.deepEqual(b.exceptions,[]);
+});
+
+test('Routes view: late results, deliberate sort, retry, missing pins, single ride and empty list',async t=>{
+  const b=await fixture(t,1280,{screen:true});
+  await b.js(`screenMount({entries:[]});window.originalOrder=[...document.querySelectorAll('[data-choice]')].map(e=>e.dataset.choice)`);
+  if(process.env.SORT_TRACE)await b.js(`window.sortControl=document.querySelector('[data-part=sort]');
+    window.sortTrace=[];window.sortTime=performance.now();
+    window.observeSort=(step,event)=>sortTrace.push({step,ms:Math.round(performance.now()-sortTime),
+      value:sortControl.value,active:document.activeElement.dataset.focus??document.activeElement.tagName,
+      connected:sortControl.isConnected,same:sortControl===document.querySelector('[data-part=sort]'),
+      eventTarget:event?.target.dataset.focus??event?.target.tagName,key:event?.key,trusted:event?.isTrusted});
+    window.sortObservers=[];
+    for(const type of ['pointerdown','pointerup','click','keydown','keyup','input','change','focusin','focusout']){
+      const fn=e=>observeSort(type,e);document.addEventListener(type,fn,true);sortObservers.push([type,fn]);
+    }`);
+  const observed=async(label,fn)=>{
+    if(process.env.SORT_TRACE)await b.js(`observeSort(${JSON.stringify('before '+label)})`);
+    await fn();
+    if(process.env.SORT_TRACE)await b.js(`observeSort(${JSON.stringify('after '+label)})`);
+  };
+  const dumpSort=async()=>{
+    if(!process.env.SORT_TRACE)return;
+    console.log('Sort trace:',JSON.stringify(await b.js('sortTrace')));
+    await b.js(`for(const [type,fn] of sortObservers)document.removeEventListener(type,fn,true)`);
+  };
+  const standard=await b.js(`named('Vicentine','Standard').routeId`);
+  await b.press(`[data-choice="${standard}"]`);
+  assert.equal(await b.js(`document.querySelector('[data-action=preview]').disabled`),true);
+  await observed('first pointer',()=>b.press(screenPart('sort')));
+  await observed('first s',()=>b.key('s'));
+  await observed('first Enter',()=>b.key('Enter'));
+  await until(()=>b.js(`document.querySelector('[data-part=sort]').value==='distance'`));
+  await b.js(`window.originalOrder=[...document.querySelectorAll('[data-choice]')].map(e=>e.dataset.choice)`);
+  await b.press(`[data-choice="${standard}"]`);
+  await b.js(`window.focusedRow=document.activeElement;overview.update({entries:entries.slice(0,3)});overview.update({entries})`);
+  assert.equal(await b.js('document.activeElement===focusedRow'),true);
+  assert.deepEqual(await b.js(`[...document.querySelectorAll('[data-choice]')].map(e=>e.dataset.choice)`),await b.js('originalOrder'),'Late data does not silently re-sort');
+  // Deliberate sort change is the only reorder.
+  await observed('second pointer',()=>b.press(screenPart('sort')));
+  await observed('second b',()=>b.key('b'));
+  await observed('second Enter',()=>b.key('Enter'));
+  await until(()=>b.js(`document.querySelector('[data-part=sort]').value==='group'`));
+  // Native type-ahead concatenates rapid "b" + "s" on this platform, also on
+  // a handler-free select. Refocus via real Tab/Shift-Tab for a separate choice;
+  // do not mutate .value, synthesize change, wait for screenshots or add sleeps.
+  await observed('third Escape',()=>b.key('Escape'));
+  await observed('third Tab',()=>b.key('Tab'));
+  await observed('third Shift-Tab',()=>b.key('Tab',{shift:true}));
+  assert.equal(await b.js('document.activeElement.dataset.focus'),'sort');
+  await observed('third s after refocus',()=>b.key('s'));
+  await dumpSort();
+  await until(()=>b.js(`document.querySelector('[data-part=sort]').value==='distance'`));
+  const ordered=await b.js(`[...document.querySelectorAll('[data-choice]')].map(e=>e.dataset.choice)`);
+  const expected=await b.js(`rides.toSorted((a,b)=>a.distanceM-b.distanceM).map(r=>r.identity.routeId)`);
+  assert.deepEqual(ordered,expected);
+  assert.equal(await b.js('overview.snapshot().active.routeId'),standard);
+  await b.press(screenAction('compare'));
+  await b.js(`window.pairState=overview.snapshot();overview.update({entries:entries.map(e=>e.routeId===pairState.partner.routeId?{...e,status:'error',analysis:null}:e)})`);
+  assert.equal(await b.js('document.activeElement.dataset.focus'),'partner');
+  assert.equal(await b.js(`document.querySelectorAll('[data-scale]').length`),1);
+  assert.match(await b.js(`document.querySelector('[data-part=delta]').textContent`),/unavailable/);
+  await b.press(screenAction('retry-partner'));
+  await until(()=>b.js(`document.querySelectorAll('[data-scale]').length===2`));
+  assert.equal(await b.js('intents.at(-1).type'),'retry');
+  assert.equal(await b.js('document.activeElement.dataset.focus'),'ride','Completed retry focus has a meaningful fallback');
+  await b.js(`overview.update({entries:entries.map(e=>e.routeId===pairState.active.routeId?{...e,status:'error',analysis:null}:e)})`);
+  assert.equal(await b.js(`document.querySelector('[data-action=preview]').disabled`),true);
+  await b.press(screenAction('retry-active'));
+  await until(()=>b.js(`!document.querySelector('[data-action=preview]').disabled`));
+  assert.equal(await b.js('overview.snapshot().active.routeId'),standard);
+  await b.js(`overview.update({active:{...pairState.active,revisionId:'stale'}})`);
+  assert.match(await b.js(`document.querySelector('[data-part=summary]').textContent`),/revision changed/);
+  assert.equal(await b.js(`document.querySelector('[data-action=preview]').disabled`),true);
+  assert.equal(await b.js(`document.querySelector('.om-choices select').value`),'');
+  await b.js(`screenMount({active:null})`);
+  assert.match(await b.js(`document.querySelector('[data-part=summary]').textContent`),/Choose a ride/);
+  assert.equal(await b.js(`document.querySelector('.om-choices select').value`),'');
+  assert.equal(await b.js(`document.querySelectorAll('[data-choice][aria-pressed=true]').length`),0);
+  // Warm-up has no suggested same-group variant: show a chooser, never invent one.
+  await b.js(`screenMount({active:named('Warm-up','Warm-up')})`);
+  await b.press(screenAction('compare'));
+  assert.equal(await b.js(`document.querySelector('[data-part=partner]').value`),'');
+  assert.equal(await b.js('overview.snapshot().partner'),null);
+  assert.match(await b.js(`document.querySelector('[data-part=delta]').textContent`),/Choose a ride/);
+  await b.js(`overview.restore({...overview.snapshot(),partner:overview.snapshot().active})`);
+  assert.match(await b.js(`document.querySelector('[data-part=delta]').textContent`),/different comparison ride/);
+  assert.equal(await b.js(`document.querySelectorAll('[data-scale]').length`),1);
+  await b.js(`screenMount({catalog:{...catalog,data:{...catalog.data,routes:[]}},active:null})`);
+  assert.equal(await b.js(`document.querySelectorAll('[data-choice]').length`),0);
+  assert.match(await b.js(`document.querySelector('[data-part=empty]').textContent`),/No public rides/);
+  assert.match(await b.js(`document.querySelector('[data-part=summary]').textContent`),/Retry route list/);
+  assert.equal(await b.js(`document.querySelector('.om-choices select').disabled`),true);
+  await b.press(screenAction('retry-inventory'));
+  assert.equal(await b.js('intents.at(-1).type'),'retry-inventory');
+  await b.capture('view-empty');
+  await b.js('overview.dispose();consumer.dispose();store.dispose()');
+  assert.deepEqual(b.exceptions,[]);
+});
+
+test('Routes view: map/list overlap equivalence, long names and single-profile climb return',async t=>{
+  const b=await fixture(t,375,{screen:true});
+  const camera=await b.js('overview.snapshot().camera');
+  await b.press('[data-trace]',{trace:true,touch:true});
+  assert.ok(await b.js(`document.querySelectorAll('.om-candidates button').length>=2`));
+  await b.key('Enter');
+  assert.equal(await b.js(`document.querySelector('[data-choice][aria-pressed=true]').dataset.choice`),await b.js('overview.snapshot().active.routeId'));
+  assert.match(await b.js(`document.querySelector('.om-caption').textContent`),/highlighted/);
+  assert.deepEqual(await b.js('overview.snapshot().camera'),camera);
+  const long=await b.js(`named('Monte Grappa','Long').routeId`);
+  await b.press(`[data-choice="${long}"]`,{touch:true});
+  await b.press(screenAction('detail'),{touch:true});
+  await b.press('[data-climb="0/0"]',{touch:true});
+  assert.ok(await b.js('overview.snapshot().section'),'Climb click reached the view');
+  assert.equal(await b.js(`document.querySelector('[data-climb="0/0"]').getAttribute('aria-pressed')`),'true');
+  assert.equal(await b.js(`document.querySelectorAll('[data-profile-section]').length`),1);
+  assert.equal(await b.js(`document.querySelectorAll('[data-scale]').length`),1);
+  await b.press('[data-climb="0/0"] + .ov-climb-links [data-action=see-profile]',{touch:true});
+  await b.press('.ov-profile-selection [data-action=return-climb]',{touch:true});
+  assert.equal(await b.js('document.activeElement.dataset.climb'),'0/0');
+  const warnings=await b.js(`document.querySelector('[data-part=summary]').textContent`);
+  assert.match(warnings,/25%|widely spaced/);
+  await b.js(`const data=structuredClone(catalog.data);
+    data.routes.find(r=>r.id===${JSON.stringify(long)}).name='A very long descriptive route name '+ 'Countryside'.repeat(12);
+    screenMount({catalog:createCatalog(data),active:named('Monte Grappa','Long')});`);
+  await zoomScreen(b);
+  assert.equal(await b.js('document.documentElement.scrollWidth<=innerWidth'),true);
+  await b.press(screenAction('selected'),{touch:true});
+  await b.capture('view-375-200percent-long-name');
+  await b.js('overview.dispose();consumer.dispose();store.dispose()');
+  assert.deepEqual(b.exceptions,[]);
+});
+
+test('Routes view: keyboard-only flow, missing partner, all errors and nonzero list-scroll restore',async t=>{
+  const b=await fixture(t,1280,{screen:true});
+  const tabTo=async(focus,{shift=false}={})=>{
+    for(let i=0;i<24;i++) {
+      if(await b.js(`document.activeElement.dataset.focus===${JSON.stringify(focus)}`))return;
+      await b.key('Tab',{shift});
+    }
+    assert.fail(`Keyboard did not reach ${focus}`);
+  };
+  await b.key('Tab');
+  assert.equal(await b.js('document.activeElement.dataset.focus'),'preview');
+  await b.key('Tab');await b.key('Enter');
+  assert.equal(await b.js('document.activeElement.dataset.focus'),'partner');
+  await b.key('w');await b.key('Tab');
+  assert.equal(await b.js(`document.querySelector('[data-part=partner]').selectedOptions[0].textContent`),'Warm-up');
+  await tabTo('advanced');
+  await b.key('Enter');await b.key('Tab');
+  assert.equal(await b.js('document.activeElement.dataset.climb'),'0/0');
+  await b.key('Enter');
+  assert.ok(await b.js('overview.snapshot().section'));
+  await b.key('Tab');await b.key('Enter');
+  assert.match(await b.js('document.activeElement.dataset.focus'),/^profile:/);
+  await b.key('Tab');await b.key('Enter');
+  assert.equal(await b.js('document.activeElement.dataset.climb'),'0/0');
+  await tabTo('close-compare',{shift:true});
+  await b.key('Enter');
+  assert.equal(await b.js('document.activeElement.dataset.focus'),'compare');
+  await tabTo('map:2');
+  await b.key('w');
+  assert.equal(await b.js('overview.snapshot().active.routeId'),await b.js(`named('Warm-up','Warm-up').routeId`));
+  assert.equal(await b.js(`document.querySelector('[data-choice][aria-pressed=true]').dataset.choice`),await b.js('overview.snapshot().active.routeId'));
+  assert.equal(await b.js(`intents.filter(i=>i.type==='preview').length`),0);
+  // Owner-driven missing-partner and all-error snapshots: do not substitute
+  // another partner, active pin, metric or geometry.
+  await b.js(`overview.restore({...overview.snapshot(),comparing:true,partner:{routeId:'missing',revisionId:'missing'}})`);
+  assert.match(await b.js(`document.querySelector('[data-part=delta]').textContent`),/revision changed or is unavailable/);
+  assert.equal(await b.js('overview.snapshot().partner.routeId'),'missing');
+  await b.js(`overview.update({entries:entries.map(e=>({...e,status:'error',analysis:null}))})`);
+  assert.equal(await b.js(`document.querySelectorAll('[data-scale],[data-trace]').length`),0);
+  assert.equal(await b.js(`document.querySelector('[data-action=preview]').disabled`),true);
+  assert.match(await b.js(`document.querySelector('[data-part=status]').textContent`),/0 of 7 rides ready/);
+  await b.capture('view-all-unavailable');
+  await b.js(`const longData=structuredClone(catalog.data);
+    for(const r of longData.routes)r.name+=' descriptive countryside route through the hills'.repeat(7);
+    screenMount({catalog:createCatalog(longData)});`);
+  const last=await b.js(`document.querySelector('[data-choice]:last-child').dataset.choice`);
+  await b.press(`[data-choice="${last}"]`);
+  await b.js('window.scrolledState=overview.snapshot()');
+  assert.ok(await b.js('scrolledState.listScroll>0'));
+  await b.press('[data-choice]');
+  assert.equal(await b.js(`document.querySelector('[data-part=list]').scrollTop`),0);
+  await b.js('overview.restore(scrolledState)');
+  assert.equal(await b.js('overview.snapshot().listScroll'),await b.js('scrolledState.listScroll'));
+  assert.equal(await b.js('document.activeElement.dataset.focus'),await b.js('scrolledState.focus'));
+  assert.equal(await b.js('overview.snapshot().active.routeId'),last);
+  await b.js('overview.dispose();consumer.dispose();store.dispose()');
+  assert.deepEqual(b.exceptions,[]);
 });

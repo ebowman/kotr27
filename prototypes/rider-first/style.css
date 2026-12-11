@@ -387,3 +387,127 @@ dialog p{margin:18px 0 24px}
 #player-storage-notice{font-size:.75rem;color:#ffe097}
 .journey-context{height:auto;min-height:0;padding-bottom:4px}
 #journey-scroll #cockpit{padding:0}
+
+/* Routes screen only. Keep the approved paper/green composition independent
+   of the landing/player selectors above. No player controls or global resets. */
+.route-overview{--paper:#f2efe5;--ink:#193f34;--muted:#56685f;--line:#c9cec1;max-width:1480px;margin:auto;padding:0 4% 2rem;background:var(--paper);color:var(--ink);font:1rem/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+.route-overview *{box-sizing:border-box}
+.route-overview [hidden]{display:none!important}
+.route-overview button,.route-overview select{font:inherit;color:inherit;max-width:100%;min-width:0;min-height:44px;border:1px solid var(--line);border-radius:3px;background:transparent;padding:.65rem 1rem;cursor:pointer;white-space:normal;overflow-wrap:anywhere}
+.route-overview select{background:var(--paper);padding:.4rem}
+.route-overview button:hover{background:#193f340b}
+.route-overview button:disabled{opacity:.5;cursor:default}
+.route-overview :focus-visible{outline:3px solid #b57513;outline-offset:4px}
+.route-overview a{color:inherit;text-underline-offset:4px}
+.route-overview p{margin:.7rem 0;overflow-wrap:anywhere}
+.route-overview h1{font:normal clamp(3rem,5.4vw,5rem)/1.04 Georgia,serif;letter-spacing:-.045em;margin:0;overflow-wrap:anywhere}
+.route-overview h2{font:normal 1.65rem/1.15 Georgia,serif;margin:0;overflow-wrap:anywhere}
+.route-overview h3{overflow-wrap:anywhere}
+.route-overview .ov-intro{display:flex;align-items:center;justify-content:space-between;gap:2rem;padding:2rem 0 1.3rem}
+.route-overview .ov-intro>p{color:var(--muted)}
+.route-overview .ov-eyebrow{text-transform:uppercase;letter-spacing:.13em;font-size:.75rem;font-weight:650;margin:0 0 .6rem}
+.route-overview .ov-status{font-size:.875rem;color:var(--muted)}
+.route-overview .ov-workspace{display:grid;grid-template-columns:minmax(270px,1fr) minmax(0,2.15fr);gap:1.6rem 2.5rem;align-items:start}
+.route-overview .ov-choices{grid-column:1;grid-row:1/3;min-width:0}
+.route-overview .ov-section-heading{display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;margin-bottom:1rem}
+.route-overview .ov-section-heading label{font-size:.75rem}
+.route-overview .ov-section-heading select{display:block;font-size:.8rem}
+.route-overview .ov-list{max-height:52rem;overflow:auto;scroll-padding:6px;padding:4px}
+.route-overview .ov-route-choice{width:100%;text-align:left;display:grid;grid-template-columns:1.4rem minmax(0,1fr);gap:.65rem;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:.9rem .6rem}
+.route-overview .ov-route-choice[aria-pressed=true]{background:#e3e6d9;box-shadow:inset 3px 0 var(--ink)}
+.route-overview .ov-swatch{width:.7rem;height:.7rem;display:inline-block;background:var(--route-color);border-radius:50%;margin-top:.45rem}
+.route-overview .ov-route-choice strong{display:block;font-weight:600;overflow-wrap:anywhere}
+.route-overview .ov-route-choice small{display:block;color:var(--muted);font-size:.8rem}
+.route-overview .ov-route-choice .ov-choice-state{color:var(--ink);font-weight:650}
+.route-overview .ov-quiet{font-size:.8rem;color:var(--muted)}
+.route-overview .ov-selected{grid-column:2;grid-row:1;min-width:0}
+.route-overview .ov-selected h2{font-size:2.1rem;letter-spacing:-.025em}
+.route-overview .ov-metrics{display:flex;flex-wrap:wrap;gap:1rem 2rem;margin:.7rem 0}
+.route-overview .ov-metrics strong{font-size:1.8rem;font-weight:450;letter-spacing:-.04em;white-space:nowrap}
+.route-overview .ov-metrics small{display:block;font-size:.8rem;color:var(--muted)}
+.route-overview .ov-actions{display:flex;gap:.6rem;flex-wrap:wrap;margin:1rem 0 .5rem}
+.route-overview .ov-primary{background:var(--ink);color:var(--paper);min-width:min(220px,100%);text-align:left;font-weight:600;border-color:var(--ink);display:flex;justify-content:space-between;gap:2rem}
+.route-overview .ov-primary:hover{background:#2e5749}
+.route-overview .ov-warning{border-left:3px solid #aa701a;padding:.4rem .75rem;font-size:.8rem;background:#e4b65d16}
+.route-overview .ov-ride-fact{font-size:.95rem;max-width:60ch}
+.route-overview .ov-selection-link{display:inline-block;min-height:44px;padding:.7rem 0;font-size:.85rem}
+.route-overview .ov-atlas{grid-column:2;grid-row:2;min-width:0;background:#173c32;color:var(--paper);border-radius:3px}
+.route-overview .overview-map{border-radius:3px;padding:1.15rem 1.4rem}
+.route-overview .overview-map button,.route-overview .overview-map select{color:#f5efdf;background:#214b40;border-color:#719084}
+.route-overview .overview-map :focus-visible{outline-color:#e4c77c}
+.route-overview .overview-map .om-tools button{font-size:.8rem;padding:.45rem .65rem}
+.route-overview .overview-map .om-stage{height:330px}
+.route-overview .overview-map .om-note{font-size:.8rem}
+.route-overview .ov-map-return{margin:0 1.4rem;padding:.5rem 0 1rem;border-top:1px solid #799084;font-size:.85rem}
+.route-overview .ov-map-return button{border-color:#799084}
+.route-overview .ov-comparison{border-top:1px solid var(--line);margin-top:2rem;padding-top:1.8rem}
+.route-overview .ov-partner-label{display:flex;align-items:center;flex-wrap:wrap;gap:.75rem}
+.route-overview .ov-partner-label select{flex:0 1 auto;max-width:100%}
+.route-overview .ov-comparison-copy{font:normal 1.45rem/1.4 Georgia,serif;max-width:65ch;margin:1rem 0}
+.route-overview .ov-profile-row{display:grid;grid-template-columns:minmax(160px,1fr) minmax(0,3fr);gap:1.5rem;margin:1.5rem 0;align-items:center}
+.route-overview .ov-profile-name{border-left:4px solid var(--route-color);padding-left:.8rem;overflow-wrap:anywhere}
+.route-overview .ov-profile-name strong{display:block}
+.route-overview .ov-profile-name small{font-size:.8rem}
+.route-overview .ov-profile-frame{container-type:inline-size;min-width:0}
+.route-overview .ov-profile-chart{position:relative;padding-left:4rem;padding-bottom:1.5rem;min-width:0}
+.route-overview .ov-profile-chart svg{display:block;width:100%;height:135px;overflow:visible}
+.route-overview .ov-profile-chart path{vector-effect:non-scaling-stroke}
+.route-overview .ov-y-axis{position:absolute;top:0;left:0;bottom:1.5rem;width:3.6rem;display:flex;flex-direction:column;justify-content:space-between;text-align:right;font-size:.75rem}
+.route-overview .ov-x-axis{display:flex;justify-content:space-between;position:absolute;bottom:0;left:4rem;right:0;font-size:.75rem}
+.route-overview .ov-x-axis span,.route-overview .ov-y-axis span{white-space:nowrap}
+.route-overview .ov-compact-elevation{display:none;font-size:.75rem;margin:0 0 .5rem}
+.route-overview details{border-top:1px solid var(--line);padding:1rem 0;margin-top:1rem}
+.route-overview summary{cursor:pointer;min-height:44px;padding:.5rem 0;font-weight:550}
+.route-overview details p{max-width:80ch}
+.route-overview .ov-climb-group{margin:1.6rem 0 2rem}
+.route-overview .ov-climb-group h3{font-size:1rem;border-left:4px solid var(--route-color);padding-left:.75rem}
+.route-overview .ov-climb-group h3 small{display:block;font-weight:400;color:var(--muted)}
+.route-overview .ov-climb-buttons{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,25rem),1fr));gap:.75rem;padding:0;list-style:none}
+.route-overview .ov-climb-buttons li{min-width:0}
+.route-overview .ov-climb-buttons [data-climb]{width:100%;height:100%;font-size:.9rem;padding:1rem;display:flex;flex-direction:column;align-items:flex-start;text-align:left}
+.route-overview .ov-climb-buttons li:has([aria-pressed=true]) [data-climb]{height:auto}
+.route-overview .ov-climb-buttons [data-climb] strong,.route-overview .ov-climb-buttons [data-climb]>span,.route-overview .ov-climb-buttons small{display:block}
+.route-overview .ov-climb-buttons strong span{display:block;font-weight:400}
+.route-overview .ov-climb-buttons small{margin-top:.5rem;font-size:.8rem}
+.route-overview .ov-climb-buttons [aria-pressed=true]{background:var(--ink);color:var(--paper)}
+.route-overview .ov-climb-action{margin-top:.7rem;text-decoration:underline;text-underline-offset:3px}
+.route-overview .ov-climb-links{display:none;gap:.5rem;flex-wrap:wrap;align-items:center;padding:.7rem 0;font-size:.8rem}
+.route-overview [aria-pressed=true]+.ov-climb-links{display:flex}
+.route-overview .ov-profile-selection{font-size:.85rem}
+.route-overview .ov-profile-selection button{display:inline-block;padding:.65rem;border:0;text-decoration:underline}
+.route-overview .ov-section-status:empty{display:none}
+.route-overview .ov-section-status{border-left:3px solid #dfb767;padding:.6rem .8rem}
+.route-overview [data-part=single-profile]{max-width:900px;margin:1.5rem 0}
+@media(max-width:760px){
+  .route-overview{padding:0 5% 2rem}
+  .route-overview .ov-intro{padding:1.5rem 0;display:block}
+  .route-overview .ov-intro>p{font-size:.9rem;margin-bottom:0}
+  .route-overview .ov-intro br{display:none}
+  .route-overview .ov-workspace{display:flex;flex-direction:column;gap:1.3rem}
+  .route-overview .ov-workspace>*{width:100%}
+  .route-overview .ov-selected{order:0;border-bottom:1px solid var(--line);padding-bottom:1rem}
+  .route-overview .ov-atlas{order:1}
+  .route-overview .ov-choices{order:2}
+  .route-overview .ov-list{max-height:none;overflow:visible}
+  .route-overview .ov-selected h2{font-size:1.9rem}
+  .route-overview .ov-metrics strong{font-size:1.7rem}
+  .route-overview .overview-map{padding:1rem}
+  .route-overview .overview-map .om-stage{height:235px}
+  .route-overview .ov-profile-row{display:block}
+  .route-overview .ov-profile-name{margin-bottom:1rem}
+  .route-overview .ov-profile-chart svg{height:130px}
+  .route-overview .ov-comparison-copy{font-size:1.25rem}
+  .route-overview .ov-partner-label{display:block}
+  .route-overview .ov-partner-label select{display:block;width:100%;margin-top:.4rem}
+  .route-overview .ov-primary{flex:1}
+}
+@container(max-width:18rem){
+  .route-overview .ov-profile-chart{padding:0}
+  .route-overview .ov-compact-elevation{display:block}
+  .route-overview .ov-y-axis{display:none}
+  .route-overview .ov-x-axis{position:static;margin-top:.4rem;gap:1rem}
+  .route-overview .ov-x-axis span:nth-child(2){display:none}
+}
+@media(prefers-reduced-motion:reduce){
+  .route-overview,.route-overview *{scroll-behavior:auto!important;animation:none!important;transition:none!important}
+}

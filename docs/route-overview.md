@@ -1,5 +1,82 @@
 # Routes experience — prototype review record
 
+## Production view contract — `kotr27-ux1.4`
+
+`mountRouteOverviewView` from `js/route-overview-view.mjs` mounts the approved
+Routes composition, not the entry/player owner. Load `prototypes/rider-first/style.css`;
+all new rules are scoped to `.route-overview`.
+
+```js
+let view;
+const browsing = store.browse({
+  selected: active,
+  onChange: entries => view?.update({entries}),
+});
+view = mountRouteOverviewView({
+  container, catalog: store.catalog, entries: browsing.entries(), active,
+  twoDOnly, state: savedBrowsingState, onIntent,
+});
+```
+
+- `active` and comparison pins are `{routeId, revisionId}`. The catalog is fixed
+  for a mount; pack rollover requires disposal and a new mount. No route is
+  silently selected if the active pin is absent/stale.
+- `update({entries?, active?, twoDOnly?})` consumes the **same shared inventory**;
+  it neither fetches nor parses/caches analyses. Late results update keyed list
+  buttons without moving selection or reordering rows. Sorting is deliberate,
+  using values available at that choice; later arrivals do not jump the list.
+- `onIntent` receives `{type, state, ...}`: `select`/`preview`/`retry` carry `pin`;
+  `compare` carries `partner` (or null); `detail` carries the pinned `section`;
+  `retry-inventory` asks the owner to refresh missing catalog data. The owner
+  routes retries/prioritization through its loader and handles request errors.
+  `requestBack()` emits `back` for an owner-provided back control; the view adds
+  no second navigation destination or player/Back simulation.
+- `snapshot()` returns selected/partner pins, comparison/disclosure states,
+  inspected section, explicit sort/order, list and document scroll, geographic
+  camera and a stable focus token. `restore(snapshot)` or mounting with `state`
+  restores these; invalid section highlights are cleared. Provider permission
+  is **not** restored. Unknown/hidden focus targets fall back to the ride title.
+- On Preview the owner should acquire its preview consumer/request before
+  releasing browsing ownership, and synchronously `view.dispose()` **before**
+  creating the player renderer. Back mounts/restores this view on the same
+  store after disposing the player. The view owns no player clock, paused
+  position, URL/preferences, persistence or successful-preview bookkeeping.
+  Optional `signal` also disposes all view/map listeners and observers.
+- The model owns metrics, whole-ride comparison copy, warnings, climb evidence
+  and pair axes. Profile section endpoints are interpolated on that processed
+  profile, not raw elevation. Partner-climb inspection leaves the selected
+  ride and pair scales unchanged. Selection highlights both map/profile without
+  framing; **See on map** alone calls the narrow new map `focusSection()` API.
+  Both destinations offer **Back to chosen climb**.
+- The only other map adjustment is an explicit empty/stale-selection option:
+  the native chooser no longer appears to select the first ride when the
+  owner's active pin is absent. Empty inventory disables it.
+
+Validation: the screenshot-free `node --test tests/route-overview-browser.mjs`
+passes **11 tests**, with only the optional live-provider test skipped.
+`node --test tests/route-overview.mjs tests/route-comparison.mjs
+tests/route-analysis.mjs` passes **73/73**; module syntax and `git diff --check`
+pass. The production view makes no unrequested provider/storage writes.
+Agent-operated Chrome journeys cover shorter/climbing trade-offs, two-slot
+comparison, linked climbs and return, native keyboard/touch choices, stable late
+results, explicit sorting, missing pins/partner/empty list, retry, nonzero list
+scroll restoration and owner Preview-return. Captures in session-local
+`files/ux14-evidence/` were inspected at 1280px, 375px and 200% root text:
+the paper/green hierarchy, chronological cards, common profile ranges and
+explicit map section/return are retained. Narrow large-text profiles keep
+labelled distance endpoints/elevation range; long names wrap without horizontal
+overflow. These are not release assets. Native Safari, physical devices and
+real-user validation are not claimed.
+
+Recovery evidence: two earlier speculative native sort-input changes failed.
+After explicit operator continuation, trusted event observations showed rapid
+`b` then `s` received keys but no second native input/change; a handler-free
+select reproduced it with unchanged focus/DOM identity. Real Tab/Shift-Tab
+refocus separates the choices and emits the expected native change; unchanged
+order/selection assertions and the remaining error cases pass. No production
+sorting workaround or timing sleep was added. `SORT_TRACE=1` prints the
+corrected event sequence; the session evidence records the original diagnosis.
+
 ## Production map contract — `kotr27-ux1.3`
 
 `mountRouteOverviewMap` from `js/route-overview-map.mjs` returns synchronously:

@@ -205,6 +205,13 @@ export function mountRouteOverviewMap({container, catalog, entries=[], active, p
     }
     // Keep the select itself (and keyboard focus) alive on inventory delivery.
     chooser.replaceChildren();
+    // An absent/stale selection must not look like the browser selected the
+    // first option on the owner's behalf. Empty inventory is explicit too.
+    if (!model.rides.some(r=>same(r.identity,active))) {
+      const placeholder=el('option',chooser,model.rides.length?'Choose a ride…':'No public rides available');
+      placeholder.value=''; placeholder.selected=true; placeholder.disabled=true;
+    }
+    chooser.disabled=!model.rides.length;
     for (const r of model.rides) {
       const o=el('option',chooser,r.label+(r.status==='ready'?'':` — ${r.status}`));
       o.value=r.identity.routeId; o.selected=same(r.identity,active);
@@ -350,6 +357,19 @@ export function mountRouteOverviewMap({container, catalog, entries=[], active, p
     },
     snapshot, showBackground,
     fitAll:()=>frame(routes), focusRoute:()=>frame(routes.filter(selected)),
+    // Explicit climb-inspection control only; update({section}) never reframes.
+    focusSection:()=>{
+      if (disposed || !sectionPoints.length) return;
+      const xs=sectionPoints.map(p=>p.lon), ys=sectionPoints.map(p=>p.lat);
+      const west=Math.min(...xs), east=Math.max(...xs), south=Math.min(...ys), north=Math.max(...ys);
+      const dx=Math.max(.003,(east-west)*.12), dy=Math.max(.003,(north-south)*.12);
+      desired={bounds:[[west-dx,south-dy],[east+dx,north+dy]]};
+      if (map) {
+        try { map.fitBounds(desired.bounds,{padding:0,duration:0,bearing:0,pitch:0}); }
+        catch { fail('Map camera unavailable'); }
+      }
+      render(); emit();
+    },
     dispose() {
       if (disposed) return;
       disposed=true; cancel(); resize.disconnect();
