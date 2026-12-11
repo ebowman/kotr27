@@ -54,8 +54,6 @@ async function writeRelease(root, out, routePack) {
   const publicNames = {
     'prototypes/rider-first/app.mjs':'js/rider-home.mjs',
     'prototypes/rider-first/style.css':'assets/rider-home.css',
-    'prototypes/routes-experience/app.mjs':'preview/routes/app.mjs',
-    'prototypes/routes-experience/style.css':'preview/routes/style.css',
   };
   // Dependency-first allowlist. Specifiers in modules resolve from that
   // module (including lazy official terrain imports).
@@ -67,6 +65,12 @@ async function writeRelease(root, out, routePack) {
     'js/profile-gradient.mjs': ['./route-analysis.mjs'],
     'js/route-pack-contract.mjs': ['./route-catalog.mjs'],
     'js/route-analysis-loader.mjs': ['./route-catalog.mjs','./route-analysis.mjs','./route-pack-contract.mjs'],
+    'js/route-comparison.mjs': [],
+    'js/trip-route-graphics.mjs': [],
+    'js/route-overview-model.mjs': ['./route-analysis.mjs','./route-comparison.mjs'],
+    'js/route-overview-loader.mjs': ['./route-catalog.mjs','./route-pack-contract.mjs','./route-analysis-loader.mjs','./route-analysis.mjs'],
+    'js/route-overview-map.mjs': ['./trip-route-graphics.mjs','./route-overview-model.mjs','./route-analysis.mjs','../assets/terrain.js','./config.js'],
+    'js/route-overview-view.mjs': ['./route-overview-model.mjs','./route-overview-map.mjs'],
     'js/ascent-estimator.mjs': [], 'js/rider-scenario.mjs': ['./ascent-estimator.mjs'],
     'js/route-time.mjs': ['./route-analysis.mjs','./ascent-estimator.mjs'],
     'js/ride-insights.mjs': ['./route-analysis.mjs','./route-time.mjs'],
@@ -78,7 +82,7 @@ async function writeRelease(root, out, routePack) {
     'js/terrain-presentation-state.mjs': ['./route-flyover.mjs'],
     'js/route-terrain-view.mjs': ['./route-flyover.mjs','./terrain-presentation-state.mjs','../assets/terrain.js','./config.js'],
     'prototypes/rider-first/style.css': [],
-    'prototypes/rider-first/app.mjs': ['../../js/route-analysis-loader.mjs','../../js/route-analysis.mjs',
+    'prototypes/rider-first/app.mjs': ['../../js/route-overview-loader.mjs','../../js/route-overview-view.mjs','../../js/route-analysis.mjs',
       '../../js/route-catalog.mjs','../../js/route-pack-contract.mjs','../../js/route-terrain-view.mjs','../../js/ride-simulation.mjs',
       '../../js/ride-insights.mjs','../../js/route-flyover.mjs','../../js/playback-preferences.mjs','../../js/map-diagnostics.mjs',
       '../../js/profile-gradient.mjs','../../js/rider-scenario.mjs'],
@@ -87,8 +91,6 @@ async function writeRelease(root, out, routePack) {
   async function publishModules(graph) {
     for (const [file, deps] of Object.entries(graph)) {
       let data = await readFile(join(root, file));
-      if (file === 'prototypes/routes-experience/app.mjs')
-        data = replace(data.toString(), "'assets/route-pack.json'", `'${packEntry}'`);
       for (const spec of deps) {
         const dir = spec.startsWith('assets/') ? '.' : dirname(file);
         const name = names.get(join(dir, spec));
@@ -139,22 +141,10 @@ async function writeRelease(root, out, routePack) {
   await writeFile(join(out,'offline-release.json'),canonical(offline)+'\n');
   await writeFile(join(out,'offline-worker.js'),
     await readFile(new URL('./playback-retirement-worker.js',import.meta.url)));
-  // Owner-evaluation preview only. Emit after the production entry/manifest so
-  // its graph neither changes playback freshness nor joins offline installation.
-  // Exact pure dependency closure; no prototype directory copying or discovery.
-  await publishModules({
-    'js/route-comparison.mjs': [],
-    'js/trip-route-graphics.mjs': [],
-    'prototypes/routes-experience/style.css': [],
-    'prototypes/routes-experience/app.mjs': [
-      '../../js/route-analysis-loader.mjs','../../js/route-pack-contract.mjs','../../js/route-analysis.mjs',
-      '../../js/route-catalog.mjs','../../js/route-comparison.mjs','../../js/trip-route-graphics.mjs',
-    ],
-  });
-  let preview = await readFile(join(root,'prototypes/routes-experience/index.html'),'utf8');
-  for (const file of ['app.mjs','style.css'])
-    preview = replace(preview, './'+file, './'+basename(names.get('prototypes/routes-experience/'+file)));
-  await writeFile(join(out,'preview/routes/index.html'),preview);
+  // Retain old bookmarks, never the standalone design runtime/test controls.
+  await mkdir(join(out,'preview/routes'),{recursive:true});
+  await writeFile(join(out,'preview/routes/index.html'),
+    '<!doctype html><html lang="en"><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=../../"><title>Routes</title><a href="../../">Continue to Routes</a></html>\n');
   await writeFile(join(out, '.nojekyll'), '');
 }
 

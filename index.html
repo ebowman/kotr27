@@ -20,35 +20,8 @@
       <a class="brand" href="./" aria-label="KOTR 2027 Routes">KOTR <span>2027</span></a>
       <nav aria-label="Main navigation"><button class="nav-active" id="routes-nav" aria-current="page">Routes</button></nav>
     </header>
-    <section class="hero" aria-labelledby="route-title">
-      <div class="intro">
-        <p class="eyebrow">Bassano del Grappa</p>
-        <p class="dates">May 20–24, 2027</p>
-        <div class="route-heading"><h1 id="route-title">D2 Monte<br>Grappa</h1></div>
-        <div class="route-picker">
-          <label class="sr-only" for="landing-route">Route group</label>
-          <select id="landing-route" disabled></select>
-          <div id="variants" role="group" aria-label="Route variant"></div>
-        </div>
-        <div class="metrics" aria-label="RWGPS-listed route statistics">
-          <div><strong id="distance">—</strong><span>km</span></div>
-          <div><strong id="ascent">—</strong><span>m ascent</span></div>
-          <small>RWGPS-listed</small>
-        </div>
-        <div class="entry">
-          <button class="primary" id="fly" disabled>Fly this route <span aria-hidden="true">↗</span></button>
-          <p>Mapbox receives map-area requests. 2D available in Settings.</p>
-        </div>
-      </div>
-      <figure class="geography">
-        <div class="map-heading"><span>Route outline</span><span aria-label="North is up">N ↑</span></div>
-        <svg id="landing-map" class="route-map" viewBox="0 0 640 580" role="img" aria-label="Actual route outline, north up. Not terrain imagery."></svg>
-        <figcaption>Route: Ride with GPS</figcaption>
-        <svg id="landing-profile" class="mini-profile" viewBox="0 0 640 70" role="img" aria-label="Actual route elevation profile"></svg>
-        <div class="map-footer"><span>Elevation</span><span id="peak-label"></span></div>
-      </figure>
-    </section>
-    <p id="load-status" role="status">Loading route…</p>
+    <div id="route-overview"></div>
+    <p id="load-status" role="status">Loading routes…</p>
     <p id="route-storage-notice" role="status"></p>
     <noscript>JavaScript enables route playback.</noscript>
   </main>

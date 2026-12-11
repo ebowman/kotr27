@@ -595,10 +595,10 @@ test('Routes view: late results, deliberate sort, retry, missing pins, single ri
   await b.js(`overview.update({active:{...pairState.active,revisionId:'stale'}})`);
   assert.match(await b.js(`document.querySelector('[data-part=summary]').textContent`),/revision changed/);
   assert.equal(await b.js(`document.querySelector('[data-action=preview]').disabled`),true);
-  assert.equal(await b.js(`document.querySelector('.om-choices select').value`),'');
+  assert.equal(await b.js(`document.querySelectorAll('[data-choice][aria-pressed=true]').length`),0);
   await b.js(`screenMount({active:null})`);
   assert.match(await b.js(`document.querySelector('[data-part=summary]').textContent`),/Choose a ride/);
-  assert.equal(await b.js(`document.querySelector('.om-choices select').value`),'');
+  assert.equal(await b.js(`document.querySelector('.om-choices')`),null,'Integrated list is the only route selector');
   assert.equal(await b.js(`document.querySelectorAll('[data-choice][aria-pressed=true]').length`),0);
   // Warm-up has no suggested same-group variant: show a chooser, never invent one.
   await b.js(`screenMount({active:named('Warm-up','Warm-up')})`);
@@ -613,7 +613,7 @@ test('Routes view: late results, deliberate sort, retry, missing pins, single ri
   assert.equal(await b.js(`document.querySelectorAll('[data-choice]').length`),0);
   assert.match(await b.js(`document.querySelector('[data-part=empty]').textContent`),/No public rides/);
   assert.match(await b.js(`document.querySelector('[data-part=summary]').textContent`),/Retry route list/);
-  assert.equal(await b.js(`document.querySelector('.om-choices select').disabled`),true);
+  assert.equal(await b.js(`document.querySelectorAll('[data-choice]').length`),0);
   await b.press(screenAction('retry-inventory'));
   assert.equal(await b.js('intents.at(-1).type'),'retry-inventory');
   await b.capture('view-empty');
@@ -681,8 +681,8 @@ test('Routes view: keyboard-only flow, missing partner, all errors and nonzero l
   await tabTo('close-compare',{shift:true});
   await b.key('Enter');
   assert.equal(await b.js('document.activeElement.dataset.focus'),'compare');
-  await tabTo('map:2');
-  await b.key('w');
+  await tabTo('route:'+await b.js(`named('Warm-up','Warm-up').routeId`));
+  await b.key('Enter');
   assert.equal(await b.js('overview.snapshot().active.routeId'),await b.js(`named('Warm-up','Warm-up').routeId`));
   assert.equal(await b.js(`document.querySelector('[data-choice][aria-pressed=true]').dataset.choice`),await b.js('overview.snapshot().active.routeId'));
   assert.equal(await b.js(`intents.filter(i=>i.type==='preview').length`),0);

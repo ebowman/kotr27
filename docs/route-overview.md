@@ -1,5 +1,94 @@
 # Routes experience — prototype review record
 
+## Production integration — `kotr27-ux1.5`
+
+The root now mounts the approved view instead of the old hero/day/variant picker.
+There is one route list, one primary **Preview ride** (`#fly`) and the existing
+player-only selector. A narrow prerequisite adjustment omits the map's standalone
+chooser when the linked list is present; standalone map callers retain it.
+The real in-place background button/disclosure replaces any design/demo runtime.
+
+`prototypes/rider-first/app.mjs` owns one `createRouteOverviewLoader` for the
+verified pack. `browse()` feeds entries to `mountRouteOverviewView`; selection,
+comparison and retry intents only prioritize/request that inventory. Preview
+acquires an exact pinned consumer **before** disposing the view/map and browsing
+consumer. The existing `choose()` consumes that shared result, with no private
+analysis cache or second fetch/parser path. Its generation fence, simulation,
+player settings and stable terrain retry policy remain the authorities.
+Only a successful explicit preview/player selection saves the route preference.
+Direct route links and stored selections initialize the browsing pin without
+overwriting preferences.
+
+Back pauses the same scheduler, disposes actual terrain and restores the view's
+active/partner pins, climbing disclosure/section, sort, scroll, geographic camera
+and logical focus on the same inventory. Background permission is not restored.
+Same current ride retains paused progress; a different ride starts paused at
+zero, including A → B → A. Pending SDK/data completions cannot remount or save
+after Back. The only remaining player analysis is the current ride.
+
+The dependency-first release graph ships the required hashed modules and public
+pack pointer. The isolated design runtime/assets stay source-only; the old
+`/preview/routes/` bookmark is a static redirect to the root. Retirement-worker
+behavior is unchanged. `docs/final-qualification.md` was not edited.
+
+Focused validation:
+
+- `node --test tests/release.mjs`: **8/8**, including deterministic/transitive
+  hashes, `/kotr27/` paths, the real desktop/375px compare → climb → Preview →
+  Back journey, same/different ride progress, one request per verified bundle,
+  warm release changes and real installed-worker retirement.
+- `node --test tests/route-overview-browser.mjs`: **11 passed**, one optional
+  standalone live-provider test skipped. Includes keyboard/touch, 200% text,
+  sorting, missing/error states and nonzero list-scroll restoration.
+- The focused `tests/rider-home.mjs` selection passes **24/24** and covers actual provider
+  overview → terrain ownership, context loss/disposal, pending SDK/rapid Back,
+  uncached route fencing, unsupported identity, latched failures/retry, direct
+  links/storage denial, gradient pixels, cadence, cockpit, continuity, progress,
+  and desktop/phone transactional scrubbing. No terrain proof tolerance changed.
+- `node --test tests/route-overview.mjs tests/route-comparison.mjs
+  tests/route-analysis.mjs tests/playback-preferences.mjs tests/ride-simulation.mjs
+  tests/ride-insights.mjs tests/route-flyover.mjs
+  tests/terrain-presentation-state.mjs`: **193/193**.
+
+The frozen-artifact player command was:
+
+```sh
+KOTR_INTEGRATION_BUILD="<session>/files/ux15-evidence/artifact-final" \
+node --test --test-name-pattern='built Routes |built owner lifecycle|playback choices|playback rider settings|built root: desktop|built root refuses|built gradient profile|built automatic cadence|built route progress|built cockpit:|built transactional scrub|built compact cockpit|built playback continuity|built public renderer reuse' tests/rider-home.mjs
+```
+
+Session evidence is under `files/ux15-evidence/`: `artifact-final/`, full entry,
+comparison, linked-climb/profile and real player captures at 1280/375px, per-width
+network logs and SHA-256 resource provenance. Frozen release marker:
+`ee75aa782c3178f9204e8169`; entry SHA-256:
+`9ba4543490000ff3e18079d9d249d5499b10ee9f8be16b20fd521324344773d6`.
+Inspected captures retain the paper/green hierarchy, readable mobile flow,
+same-scale profiles and approved climb cards; no fake player or duplicate
+landing remains. Exact release captures use 2D-only; separate instrumented
+owner checks use the real pinned SDK/provider and verify released WebGL contexts.
+
+Observed corrections, not hidden reruns: migrated obsolete prototype selectors
+and initial hidden-player assumptions; moved delayed-route faults before
+progressive prefetch using explicit response gates; fixed an unconsumed rejected
+invalid-route promise. Camera assertions use geographic bounds after provider
+viewport fitting, or double-precision normalized SVG coordinates rather than a
+new mount's arbitrary projection origin/float32 bounding box. Fixed release
+fixture teardown racing filesystem reads and null-guarded the new readiness
+predicate before the document exists. Native sort refocus and strict terrain
+acceptance remain unchanged. The legacy renderer resource probe now distinguishes
+the existing one-shot `verifyMarkers` paint receipt from the adapter's camera
+frame and the player's simulation frame, bounding each at one. Its prior
+aggregate assertion counted a receipt during camera transitions as a second
+clock; the terrain implementation is unchanged. Route-data failure checks now
+assert cleared overlays and the retained renderer lifetime, not the retired
+hard-dispose behavior. No speculative nonprogress recovery was needed
+(`0/2` consumed).
+
+This is integration evidence, not final `.6` qualification or real-user research.
+Broad retired Explore suites were not run. Native Safari, physical devices and
+final exact-build publication checks remain for the existing qualification work.
+No commit, task closure, push or deployment was performed here.
+
 ## Production view contract — `kotr27-ux1.4`
 
 `mountRouteOverviewView` from `js/route-overview-view.mjs` mounts the approved
@@ -99,6 +188,9 @@ map.dispose(); // synchronous: BEFORE mounting preview's Mapbox renderer
   `section` is an exact `.1` detail section (identity, section ID, start/end
   metres), restricted to the active/partner. Missing/stale geometry is explicit;
   valid endpoints use the existing `positionAt` helper. All other traces remain.
+- `routeChooser:false` omits the standalone native chooser when an owner already
+  supplies the linked accessible list (the production view does this). Trace
+  overlap candidates and explicit framing controls remain available.
 - The approved prototype's shared projection, green canvas, subdued group
   colours, selected halo, dashed Long context and numbered group labels are
   retained. Strokes and HTML labels do not shrink with the geographic viewBox.

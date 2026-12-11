@@ -218,7 +218,7 @@ export function mountRouteOverviewView({container, catalog, entries = [], active
   function mountMap(camera) {
     map?.dispose();
     map = mountRouteOverviewMap({container:part('map'),catalog,entries,active,
-      partner:comparing ? partner : null,section,camera,twoDOnly,onSelect:select});
+      partner:comparing ? partner : null,section,camera,twoDOnly,onSelect:select,routeChooser:false});
     // Stable focus tokens also cover the renderer's public controls on Back.
     for (const [i,e] of part('map').querySelectorAll('button,select').entries()) e.dataset.focus = `map:${i}`;
     const heading = part('map').querySelector('.om-caption');

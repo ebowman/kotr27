@@ -1,11 +1,12 @@
-import { loadRouteAnalysis } from '../../js/route-analysis-loader.mjs';
+import { createRouteOverviewLoader } from '../../js/route-overview-loader.mjs';
+import { mountRouteOverviewView } from '../../js/route-overview-view.mjs';
 import { positionAt } from '../../js/route-analysis.mjs';
 import { verifyAsset } from '../../js/route-catalog.mjs';
 import { validatePackPointer, validateRoutePack } from '../../js/route-pack-contract.mjs';
 import { createRideSimulation, createSimulationScheduler, rideRiderFromInput } from '../../js/ride-simulation.mjs';
 import { rideInsights, sectionName, routeProgress } from '../../js/ride-insights.mjs';
 import { routeSection, createRideCamera, rideViews, flyoverLimits } from '../../js/route-flyover.mjs';
-import { playbackPreferences, preferredRoute, routeChoice, publicRoute } from '../../js/playback-preferences.mjs';
+import { playbackPreferences, routeChoice, publicRoute } from '../../js/playback-preferences.mjs';
 import { displayMass } from '../../js/rider-scenario.mjs';
 import { installMapDiagnostics } from '../../js/map-diagnostics.mjs';
 import { gradientColumns, gradientColour, gradientScale } from '../../js/profile-gradient.mjs';
@@ -62,7 +63,8 @@ const sheetLayout = new ResizeObserver(layoutSheets);
 for (const el of [document.querySelector('.player-header'),document.querySelector('.player-status'),document.querySelector('.camera-distance'),document.querySelector('.playbar'),$('journey-hud'),$('player-surface'),$('player')])
   sheetLayout.observe(el);
 let pack, selected, analysis, inPlayer = false, playing = false, distance = 0;
-let generation = 0, routeController, terrainController, terrainHandle, terrainDeadline, frame, projection;
+let generation = 0, terrainController, terrainHandle, terrainDeadline, frame, projection;
+let inventory, browsing, overview, browsingState, previewConsumer;
 let simulation, scheduler, notice = '';
 let routeLoading = false;
 $('play').setAttribute('aria-describedby','ride-notice');
@@ -147,7 +149,6 @@ function followRider() {
 }
 returnRider.addEventListener('click',followRider);
 let camera = 'follow';
-const cache = new Map();
 const format = n => new Intl.NumberFormat('en-GB').format(Math.round(n));
 // Both the finite local preview and the public entry bind an explicit pointer.
 // Release tooling replaces it with the validated content-addressed pointer.
@@ -256,7 +257,6 @@ function drawMap(svg, rider = false) {
     const [x,y] = projection(positionAt(analysis,distance));
     svg.append(node('circle',{id:'outline-rider',cx:x,cy:y,r:8,fill:'#dfb767',stroke:'white','stroke-width':4}));
   }
-  $('peak-label').textContent = `${format(peak.elevationM)} m`;
 }
 function snapshot() {
   return {...(scrubSnapshot || (simulation?.status === 'available' ? simulation.snapshot() : {})),
@@ -696,7 +696,7 @@ function ownerFailure(reason,error) {
     evidence:'retained-proof',errorType:error?.name,errorCode:error?.code,
     route:selected,camera,view:rideCamera.view});
 }
-async function choose(id, explicit = false) {
+async function choose(id, explicit = false, pending) {
   diagnostics.record('route',{route:id});
   cancelScrub(false);
   pause();
@@ -707,58 +707,39 @@ async function choose(id, explicit = false) {
   } else stopTerrain(false);
   terrainBindingPending=!!terrainHandle;
   rideCamera.reset();
-  routeController?.abort();
-  const controller = new AbortController();routeController = controller;
+  // The shared store is the only analysis/request owner. Acquire the new pin
+  // before releasing the old consumer; shared work must not be aborted.
+  const consumer = pending?.consumer ?? inventory.consumer();
+  let result;
+  try { result = pending?.result ?? consumer.request(routePin(id)); }
+  catch (error) { result = Promise.reject(error); }
+  previewConsumer?.dispose();previewConsumer = consumer;
   analysis = null;projection = undefined;selected = id;distance = 0;
   routeLoading = true;
   selectedChapterId = undefined;highlightedChapterId = undefined;insights = undefined;
   camera = 'follow';
   $('player-map').dataset.framing = camera;
-  for (const id of ['landing-map','player-map','player-profile','landing-profile']) $(id).replaceChildren();
+  for (const id of ['player-map','player-profile']) $(id).replaceChildren();
   $('player-map').setAttribute('viewBox','0 0 640 580');
   renderInsights();
   simulation = undefined;scheduler = undefined;
   renderCockpit();
-  $('fly').disabled = true;$('play').disabled = true;
-  $('load-status').textContent = 'Loading the cleared route…';
+  $('play').disabled = true;
   presentTerrain();
   try {
-    const summary = pack.routes.find(r=>r.routeId===id);
-    if (!summary) throw Error('Unavailable preview route');
-    const next = cache.get(id) || await loadRouteAnalysis({pack,routeId:id,revisionId:summary.revisionId,
-      readAsset:path=>readAsset(path,controller.signal)});
+    const entry = await result;
     if (request !== generation) return;
+    const next = entry.analysis;
+    if (entry.status !== 'ready' || !next) throw Error(entry.reason || 'Route analysis unavailable');
     if (next.status !== 'supported') throw Error('Route analysis unavailable');
-    cache.set(id,next);
     selected = id;analysis = next;distance = 0;
     routeLoading = false;
     notice = '';buildModel(0);
-    const groupIndex = groups.findIndex(g=>g.routes.includes(id)), group = groups[groupIndex];
-    $('landing-route').value = groupIndex;
     $('player-route').value = id;
-    $('route-title').textContent = params.get('layout') === 'long-name' ?
-      `${names[id]} — long-name layout sample` : names[id];
-    $('distance').textContent = (summary.listed.distanceM/1000).toFixed(1);
-    $('ascent').textContent = format(summary.listed.gainM);
-    $('variants').replaceChildren();
-    if (group.routes.length === 1) {
-      const label = document.createElement('span');label.className = 'only';label.textContent = 'Standard only';
-      $('variants').append(label);
-    } else for (const route of group.routes) {
-      const button = document.createElement('button');
-      button.textContent = variant(route);button.setAttribute('aria-pressed',String(route===id));
-      button.addEventListener('click',async()=>{
-        await choose(route,true);
-        // Recreated variant buttons must not leave focus on the body.
-        $('variants').querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
-      });
-      $('variants').append(button);
-    }
-    drawMap($('landing-map'));drawMap($('player-map'),true);
-    profile($('landing-profile'),70);profile($('player-profile'),100);
+    drawMap($('player-map'),true);
+    profile($('player-profile'),100);
     frameRoute('follow');
     $('load-status').textContent = '';
-    $('fly').disabled = false;$('landing-route').disabled = false;
     // Only the current, successfully verified public load can change choices.
     savedSettings = routeChoice(savedSettings,id,explicit);
     const saved = preferences.save(savedSettings);
@@ -776,32 +757,76 @@ async function choose(id, explicit = false) {
     terrainBindingPending=false;
     simulation = {status:'unavailable',issues:[{code:'route-load',message:errorDetail(error)}]};
     renderCockpit();
-    $('load-status').textContent = 'Route unavailable. Reload to try this public preview again.';
+    $('load-status').textContent = 'Route unavailable. Return to Routes to retry this ride.';
     presentTerrain();
     // Never let an old route stand in for the failed requested selection.
     $('play').disabled = true;
-    $('landing-map').replaceChildren();$('player-map').replaceChildren();
-    $('player-profile').replaceChildren();$('landing-profile').replaceChildren();
-    $('route-title').textContent = 'Route unavailable';
-    $('distance').textContent = '—';$('ascent').textContent = '—';
+    $('player-map').replaceChildren();$('player-profile').replaceChildren();
   }
 }
-async function enter() {
-  if (!analysis) return;
+function routePin(id) {
+  const route = inventory.catalog.data.routes.find(r=>r.id===id);
+  if (!route) throw Error('Unavailable public ride');
+  return {routeId:id,revisionId:route.currentRevisionId};
+}
+function browse() {
+  text('load-status',''); // The view now owns per-route loading/error/retry copy.
+  browsing = inventory.browse({selected:browsingState.active,
+    onChange:entries=>overview?.update({entries})});
+  overview = mountRouteOverviewView({container:$('route-overview'),
+    catalog:inventory.catalog,entries:browsing.entries(),active:browsingState.active,
+    state:browsingState,twoDOnly:$('offline').checked,onIntent:intent=>{
+      browsingState = intent.state;
+      if (intent.type==='preview') void enter(intent.pin);
+      else if (intent.type==='select' || intent.type==='retry') {
+        void browsing.request(intent.pin,{retry:intent.type==='retry'}).catch(error=>{
+          if (error.name!=='AbortError') text('load-status','This route is unavailable.');
+        });
+      } else if (intent.type==='compare' && intent.partner) {
+        void browsing.request(intent.partner).catch(error=>{
+          if (error.name!=='AbortError') text('load-status','Comparison route unavailable.');
+        });
+      }
+    }});
+  // Keep the long-standing entry selector on the real primary control.
+  $('route-overview').querySelector('[data-action="preview"]').id = 'fly';
+}
+async function enter(pin) {
+  if (inPlayer || !overview) return;
+  // Pin equality is checked by the store, including current revision/recipe.
+  const consumer = inventory.consumer();
+  const pending = consumer.request(pin);
+  browsingState = overview.snapshot();
+  overview.dispose();overview = undefined;
+  browsing.dispose();browsing = undefined;
   inPlayer = true;$('landing').hidden = true;$('player').hidden = false;
   document.body.style.overflow = 'hidden';
   layoutSheets();
   $('back').focus({preventScroll:true});
-  await terrain();
+  if (analysis?.identity.routeId===pin.routeId && analysis.identity.revisionId===pin.revisionId) {
+    previewConsumer?.dispose();previewConsumer = consumer;
+    try { await pending; } catch (error) {
+      if (error.name!=='AbortError') text('load-status','This route is unavailable.');
+      return;
+    }
+    if (inPlayer && previewConsumer===consumer) {updatePosition(true);void terrain();}
+  } else {
+    await choose(pin.routeId,true,{consumer,result:pending});
+  }
 }
 function back() {
+  if (!inPlayer) return;
+  ++generation;
   pause();stopTerrain();inPlayer = false;
+  routeLoading = false;
   $('player').hidden = true;$('landing').hidden = false;
   $('provider-credit').hidden = true;
   document.body.style.overflow = '';
-  $('fly').focus({preventScroll:true});
+  // Reacquire browsing before releasing the player. Completed analyses remain
+  // in the bounded store; only no-longer-owned pending work may be cancelled.
+  browse();
+  previewConsumer?.dispose();previewConsumer = undefined;
 }
-$('fly').addEventListener('click',enter);
 $('back').addEventListener('click',back);
 $('retry-terrain').addEventListener('click',()=>{
   if(!terrainFailure || !analysis || routeLoading || !inPlayer || $('offline').checked)return;
@@ -812,7 +837,6 @@ $('retry-terrain').addEventListener('click',()=>{
   stopTerrain();
   void terrain();
 });
-$('landing-route').addEventListener('change',e=>choose(preferredRoute(groups[Number(e.target.value)].routes,savedSettings.variant)));
 $('player-route').addEventListener('change',e=>choose(e.target.value,true));
 $('play').addEventListener('click',()=>{
   terrainHandle?.checkpoint();
@@ -1059,7 +1083,7 @@ document.addEventListener('keydown',e=>{
   }
   back();
 });
-$('routes-nav').addEventListener('click',()=>$('landing-route').focus());
+$('routes-nav').addEventListener('click',()=>$('fly')?.focus());
 
 try {
   if (pointerURL.origin !== location.origin ||
@@ -1071,13 +1095,15 @@ try {
   await verifyAsset(pointer,bytes);
   pack = JSON.parse(new TextDecoder().decode(bytes));
   await validateRoutePack(pack,{metadataOnly:true});
-  for (const [i,g] of groups.entries()) $('landing-route').add(new Option(g.label,String(i)));
   for (const g of groups) for (const id of g.routes) $('player-route').add(new Option(`${names[id]} · ${variant(id)}`,id));
-  $('landing-route').disabled = false;
+  inventory = await createRouteOverviewLoader({pack,readAsset});
   const explicit = params.get('route');
   if (explicit && !publicRoute(explicit))
     text('storage-notice','That route link is unavailable. Showing your last valid ride.');
-  await choose(publicRoute(explicit) ? explicit : savedSettings.route,publicRoute(explicit));
+  browsingState = {active:routePin(publicRoute(explicit) ? explicit : savedSettings.route)};
+  $('player-route').value = browsingState.active.routeId;
+  text('load-status','');
+  browse();
 } catch {
   $('load-status').textContent = 'Cleared routes unavailable. Reload to try again.';
 }

@@ -1,10 +1,21 @@
-# Publishing route playback
+# Publishing Routes and ride preview
 
-The playback-only build has one public HTML entry (`index.html`), seven
-unchanged approved routes and compact device-local weight/FTP settings.
+The production build has one public HTML entry (`index.html`): the integrated
+Routes list/map, two-ride comparison and climbing disclosure hand off to the
+existing player. Seven approved route bundles and compact device-local
+weight/FTP settings are unchanged. Browsing never saves a ride; successful
+explicit Preview does. Back restores browsing context without another cache,
+player clock or concurrent map.
 `explore.html`, companion navigation, experiments and private replay are no
 longer publication inputs. The local rider-first preview redirects to the
 same markup rather than maintaining a second UI.
+
+The build's dependency-first allowlist fingerprints the overview model, shared
+loader, map and view alongside the player. The root binds the hashed public
+route-pack pointer. No standalone `prototypes/routes-experience` runtime,
+styles or test controls ship. `/preview/routes/` is only a tiny relative redirect
+to the root, preserving old bookmarks under `/kotr27/`. No new offline product
+or worker behavior is introduced.
 
 The versioned `kotr27:playback:v1` localStorage key owns only rider inputs,
 last successful public route and an independent Standard/Long preference.
@@ -82,10 +93,13 @@ python3 -m http.server --bind 127.0.0.1 --directory "$stage" 8001
 Tests need Chrome (`CHROME` can specify its executable). The rider walkthrough
 uses the real package with external requests blocked. Open
 `http://127.0.0.1:8001/kotr27/` for the packaged preview.
-Choose a day and variant, then **Fly this route**. Play, seek on the profile,
+Inspect a ride, optionally compare or reveal climbing, then **Preview ride**.
+The overview starts as a first-party diagram; **Show map background** is an
+explicit in-place Mapbox opt-in with an inline provider disclosure.
+Play, seek on the profile,
 change viewpoint, or open **Settings** to save weight/FTP or use 2D only.
 Stop the preview with Ctrl-C. Build into a **new** directory for each release.
-The playback-only candidate contains **38 files**, including one entry,
+The integrated candidate contains **48 files**, including the root and bookmark redirect,
 `.nojekyll`, the fingerprinted first-party module/data graph, seven cleared
 route bundles and offline manifest/worker. Use the validated manifest rather
 than this count as the release authority. No fixture B/withdrawal revisions
@@ -93,6 +107,13 @@ are part of a normal build. Keep screenshots
 outside that directory. Config is already browser-visible: use only the
 intended public, origin-restricted browser configuration there, never private
 credentials. The build does not need environment secrets.
+
+`kotr27-ux1.5` focused integration evidence is recorded in
+[route-overview.md](route-overview.md#production-integration--kotr27-ux15).
+Exact-build desktop/mobile captures cover the real player, not the old simulated
+preview dialog. Independent review and the subsequent `.6` release qualification
+remain required; focused integration checks are not native Safari, physical-device
+or full-suite qualification.
 
 ## Public distribution gate
 

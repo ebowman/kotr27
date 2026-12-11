@@ -55,7 +55,7 @@ const styles = `
  */
 export function mountRouteOverviewMap({container, catalog, entries=[], active, partner=null,
   section=null, camera=null, twoDOnly=false, onSelect=()=>{}, onState=()=>{},
-  loadSDK=loadOverviewSDK, signal, loadTimeoutMs=20000}) {
+  loadSDK=loadOverviewSDK, signal, loadTimeoutMs=20000, routeChooser=true}) {
   owner?.dispose();
   const doc=container.ownerDocument;
   const el=(tag,parent,text,cls) => {
@@ -83,8 +83,10 @@ export function mountRouteOverviewMap({container, catalog, entries=[], active, p
   const sectionNote=el('p',root,null,'om-note');
   const candidates=el('div',root,null,'om-candidates'); candidates.hidden=true;
   candidates.setAttribute('role','group'); candidates.setAttribute('aria-label','Routes at this point');
-  const choices=el('label',root,'Choose ride','om-choices');
-  const chooser=el('select',choices);
+  // The standalone map needs a keyboard equivalent. The integrated view already
+  // supplies the linked accessible list; do not add a second route dropdown.
+  const choices=routeChooser ? el('label',root,'Choose ride','om-choices') : null;
+  const chooser=choices ? el('select',choices) : null;
   const disclosure=el('p',root,'Optional background by Mapbox. Showing it contacts Mapbox for maps and shares your IP address and viewed area.','om-note');
   const background=el('button',root,'Show map background');
   const status=el('p',root,null,'om-note'); status.setAttribute('role','status');
@@ -204,17 +206,19 @@ export function mountRouteOverviewMap({container, catalog, entries=[], active, p
         sectionPoints=[positionAt(a,range.startM),...a.points.filter(p=>p.distanceM>range.startM && p.distanceM<range.endM),positionAt(a,range.endM)];
     }
     // Keep the select itself (and keyboard focus) alive on inventory delivery.
-    chooser.replaceChildren();
-    // An absent/stale selection must not look like the browser selected the
-    // first option on the owner's behalf. Empty inventory is explicit too.
-    if (!model.rides.some(r=>same(r.identity,active))) {
-      const placeholder=el('option',chooser,model.rides.length?'Choose a ride…':'No public rides available');
-      placeholder.value=''; placeholder.selected=true; placeholder.disabled=true;
-    }
-    chooser.disabled=!model.rides.length;
-    for (const r of model.rides) {
-      const o=el('option',chooser,r.label+(r.status==='ready'?'':` — ${r.status}`));
-      o.value=r.identity.routeId; o.selected=same(r.identity,active);
+    if (chooser) {
+      chooser.replaceChildren();
+      // An absent/stale selection must not look like the browser selected the
+      // first option on the owner's behalf. Empty inventory is explicit too.
+      if (!model.rides.some(r=>same(r.identity,active))) {
+        const placeholder=el('option',chooser,model.rides.length?'Choose a ride…':'No public rides available');
+        placeholder.value=''; placeholder.selected=true; placeholder.disabled=true;
+      }
+      chooser.disabled=!model.rides.length;
+      for (const r of model.rides) {
+        const o=el('option',chooser,r.label+(r.status==='ready'?'':` — ${r.status}`));
+        o.value=r.identity.routeId; o.selected=same(r.identity,active);
+      }
     }
     render();
   }
@@ -325,10 +329,10 @@ export function mountRouteOverviewMap({container, catalog, entries=[], active, p
     const matrix=svg.getScreenCTM();
     hit({x:e.clientX,y:e.clientY},p=>new DOMPoint(projection.x(p.lon),projection.y(p.lat)).matrixTransform(matrix));
   });
-  listen(chooser,'change',()=>choose(chooser.value));
+  if (chooser) listen(chooser,'change',()=>choose(chooser.value));
   listen(candidates,'click',e=>{
     const b=e.target.closest('button[data-route]');
-    if (b && candidates.contains(b)) {choose(b.dataset.route);chooser.focus({preventScroll:true});}
+    if (b && candidates.contains(b)) {choose(b.dataset.route);(chooser ?? caption).focus({preventScroll:true});}
   });
   listen(fit,'click',()=>frame(routes));
   listen(focus,'click',()=>frame(routes.filter(selected)));
